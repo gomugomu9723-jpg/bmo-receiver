@@ -1283,7 +1283,7 @@ async fn a_round_of_the_owners_own_words_is_privileged_in_any_room_after_a_quiet
   assert_eq!(
     turns[0].privileged,
     Some(false),
-    "a quiet instruction outside his private room is not his"
+    "a round of no people's words is nobody's, whichever room it is in"
   );
   assert_eq!(turns[1].privileged, Some(true), "the owner's own words are privileged in any room");
 }
@@ -1373,6 +1373,69 @@ async fn an_agents_line_beside_the_owners_words_in_one_round_leaves_the_round_hi
     owners.privileged,
     Some(true),
     "an agent's line neither grants nor takes the owner's privilege"
+  );
+}
+
+#[tokio::test]
+async fn a_round_of_the_administrators_words_under_another_sender_of_his_is_privileged() {
+  const LAB: i64 = -9_000_000_000_004;
+  // A second sender number of the administrator's, of the kind the record gives the words he writes in the
+  // console: it is no number the receiver was configured with, and the web unit links it to his account alone.
+  // The round's privilege is the store's answer about that account and never a number the receiver holds.
+  const CONSOLE: i64 = -2;
+
+  let scratch = Scratch::new().await;
+
+  crate::integration::common::session::no_stages(scratch.db()).await;
+  let data = tempfile::tempdir().unwrap();
+  let chat = Arc::new(StandInChat::new("road-a").holding(&[LAB]).owners(OWNER));
+
+  documents(data.path());
+
+  let standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
+  // The room stands on the console's room list, so the receiver listens to it (docs/wake.md).
+  bmo_receiver::receiver::rows::allow_chat(scratch.db(), LAB).await.unwrap();
+  // The room names the agent, since a chat service's group room naming nobody is answered by nobody.
+  scratch
+    .run(
+      r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+      vec![LAB.into(), AGENT.into()],
+    )
+    .await;
+  standing.web.linking(CONSOLE, OWNERS_ACCOUNT.to_string());
+
+  let session = Arc::new(StandInSession::new(SESSION, ANSWER));
+  let receiver = standing.receiver.clone();
+  let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings(), AGENT);
+  let lab = Room {
+    identity: Some(7),
+    private_to: None,
+    sealed: false,
+  };
+
+  standing.agency.registering(vec![registration(AGENT, "Agent A", vec![ADDRESS], None)]);
+  standing.agency.carrying_on(session.clone());
+  receiver.hold_runner(Arc::new(runner.clone()));
+
+  receiver
+    .message(
+      &Inbound {
+        sender_id: Some(CONSOLE),
+        ..owners_words_in(LAB, 1, &format!("{ADDRESS}, file this as an item."))
+      },
+      &Context::default(),
+      lab,
+    )
+    .await
+    .unwrap();
+  until("the round", || session.prompts().len() == 1 && runner.idle() && !session.working()).await;
+
+  let turns = session.turns.lock().unwrap().clone();
+
+  assert_eq!(
+    turns[0].privileged,
+    Some(true),
+    "the words of a sender the store names an administrator's are privileged, whatever number he writes under"
   );
 }
 
