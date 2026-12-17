@@ -3,7 +3,7 @@
 //! refusal, a request that carries no token is turned away before any route reads it, a token is taken bare
 //! as before or with the install's prefix, a path no route answers is refused `no-route` naming the method
 //! and the path, a route whose needs are not met is refused naming what is missing, and the routes that
-//! file a person's words are taken under the console relay's credential alone (docs/api.md, 「Auth」).
+//! file a person's words are taken under the console relay's credential or a key holding them (docs/api.md, 「Auth」).
 
 use axum::{
   Router,
@@ -216,8 +216,9 @@ async fn a_token_is_taken_bare_as_before_or_with_the_installs_prefix_and_compare
   for token in [&bare, &prefixed] {
     assert_eq!(under(&routes, token, "GET", "/health").await.0, StatusCode::OK);
   }
+  // A token that is not whole is no token, and no key either: the web unit knows no unit by it.
   for near in [format!("sk-bmo-{bare}"), "cd".repeat(32)] {
-    assert_eq!(under(&routes, &near, "GET", "/health").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(under(&routes, &near, "GET", "/health").await.0, StatusCode::FORBIDDEN);
   }
 }
 
@@ -318,7 +319,7 @@ async fn a_route_whose_needs_are_not_met_names_what_is_missing() {
       "kind": "item", "id": 900, "title": "Talk about items", "done": false, "merged_into": null,
       "held": false, "hold": null, "stopping": false, "approved": true, "status": "waiting",
     },
-    "turns": [],
+    "messages": [],
     "said": "where is it?",
   });
 
@@ -329,105 +330,4 @@ async fn a_route_whose_needs_are_not_met_names_what_is_missing() {
       json!({ "code": "not-ready", "error": "the default answerer's conversations are not standing." }),
     ),
   );
-}
-
-#[tokio::test]
-async fn a_supervisor_s_stage_chain_and_texts_are_its_own_and_an_added_stage_leaves_once_no_chain_names_it()
-{
-  let scratch = Scratch::new().await;
-  let front = stood(&scratch, OWNER).await;
-  let chain = "/instruction-stages/agent-a";
-  let names = |page: &Value| -> Vec<String> {
-    page["items"]
-      .as_array()
-      .unwrap()
-      .iter()
-      .map(|one| format!("{} {}", one["name"].as_str().unwrap(), one["source"].as_str().unwrap()))
-      .collect()
-  };
-
-  // A supervisor with no chain of its own follows the policy's.
-  let (_, page) = get(&front, "/instruction-stages?agentName=agent-a").await;
-
-  assert_eq!(page["items"].as_array().map(Vec::len), Some(1), "{page}");
-  assert_eq!(
-    (&page["items"][0]["agentName"], &page["items"][0]["source"]),
-    (&json!("*"), &json!("default"))
-  );
-
-  // A stage the console adds is that supervisor's: its chain may name it, another's may not.
-  let (status, body) =
-    put(&front, "/instruction-texts/agent-a/tone", json!({ "text": "Is the tone right?" })).await;
-
-  assert_eq!((status, &body["policyText"]), (StatusCode::OK, &Value::Null), "{body}");
-
-  let (status, body) = put(&front, chain, json!({ "stages": ["tone", "review", "tone"] })).await;
-
-  assert_eq!(
-    (status, &body["stages"]),
-    (StatusCode::OK, &json!(["tone", "review"])),
-    "named once each: {body}"
-  );
-
-  let (status, body) = put(&front, "/instruction-stages/agent-b", json!({ "stages": ["tone"] })).await;
-
-  assert_eq!((status, refused(&body).as_str()), (StatusCode::BAD_REQUEST, "bad-request"), "{body}");
-
-  let (_, page) = get(&front, "/instruction-stages").await;
-
-  assert_eq!(
-    page["items"][0]["source"],
-    json!("default"),
-    "the policy's chain opens the table: {page}"
-  );
-  assert_eq!(page["items"][1]["agentName"], json!("agent-a"), "{page}");
-
-  // No chain and no text stands for every supervisor, and a stage's name and text are held to their shape.
-  for (key, body) in [
-    ("/instruction-stages/*", json!({ "stages": ["review"] })),
-    ("/instruction-texts/*/tone", json!({ "text": "Is the tone right?" })),
-    ("/instruction-texts/agent-a/Tone", json!({ "text": "Is the tone right?" })),
-    ("/instruction-texts/agent-a/tone", json!({ "text": " " })),
-  ] {
-    let (status, answer) = put(&front, key, body).await;
-
-    assert_eq!(
-      (status, refused(&answer).as_str()),
-      (StatusCode::BAD_REQUEST, "bad-request"),
-      "{key}: {answer}"
-    );
-  }
-
-  // An added stage a chain still names stays; once out of the chain it leaves the catalogue.
-  let (status, body) = remove(&front, "/instruction-texts/agent-a/tone").await;
-
-  assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "conflict"), "{body}");
-  assert_eq!(put(&front, chain, json!({ "stages": ["review"] })).await.0, StatusCode::OK);
-  assert_eq!(remove(&front, "/instruction-texts/agent-a/tone").await.0, StatusCode::NO_CONTENT);
-
-  let (status, body) = remove(&front, "/instruction-texts/agent-a/tone").await;
-
-  assert_eq!((status, refused(&body).as_str()), (StatusCode::NOT_FOUND, "not-found"), "{body}");
-
-  // A policy stage's text set for one supervisor is read by it alone, and carries the policy's text to go back to.
-  let (status, body) =
-    put(&front, "/instruction-texts/agent-a/review", json!({ "text": "Check the names." })).await;
-
-  assert_eq!(status, StatusCode::OK, "{body}");
-  assert!(body["policyText"].as_str().is_some_and(|text| text != "Check the names."), "{body}");
-
-  let (_, own) = get(&front, "/instruction-texts?agentName=agent-a").await;
-  let (_, other) = get(&front, "/instruction-texts?agentName=agent-b").await;
-
-  assert_eq!(names(&own), ["review set"], "{own}");
-  assert_eq!(names(&other), ["review default"], "another supervisor reads the policy's: {other}");
-  assert_eq!(remove(&front, "/instruction-texts/agent-a/review").await.0, StatusCode::NO_CONTENT);
-
-  let (_, own) = get(&front, "/instruction-texts?agentName=agent-a").await;
-
-  assert_eq!(names(&own), ["review default"], "{own}");
-
-  // The chain taken away, the supervisor follows the policy's again.
-  assert_eq!(remove(&front, chain).await.0, StatusCode::NO_CONTENT);
-  assert_eq!(remove(&front, chain).await.0, StatusCode::NOT_FOUND);
 }

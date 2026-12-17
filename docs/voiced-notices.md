@@ -14,7 +14,7 @@ agent that answers the room says the line.
   the owner's included, stands in for it.
 - **A briefing goes to a private room, and to no other room unless that room's own setting asks for it.** The
   deployment briefing goes to the private room of the account owning the agent that gives it; the voice briefing's
-  switch line and a deployment's going-down and back lines to every platform administrator's. A notice turn's
+  switch line and a deployment's going-down and back lines to every platform administrator's. A notice round's
   summary is a briefing too.
 
 - **Every line the system says in a chat on its own account is a voiced notice.** The receiver does not send a
@@ -24,36 +24,28 @@ agent that answers the room says the line.
   one stands; otherwise the default answerer in a room it answers (every room that names nobody awake, and every
   room naming it among its answerers) and, in a room that names only other agents, the first of them by name. The
   row is that agent's, which only
-  its turns take, so a notice for a room the default answerer does not answer reaches the room rather than being let
+  its rounds take, so a notice for a room the default answerer does not answer reaches the room rather than being let
   go as its.
 - **The caller owns its facts.** The code that knows what happened writes what the session is told: what
-  happened, who asked for it, whether anything follows, as a code with its fields. There is no shared table of
-  wordings; the only shared piece is the frame around the facts.
-- **The frame is a marker and data.** The turn opens on `NOTICE.`, or `NOTICE, MAY SKIP.` where the line may be
-  left unsaid, then the facts whole, then what the line is for and what follows it. It carries no instruction
-  sentence: the room's block says, for each marker, that the session says the line in the room's language, plain
-  text, one short line, in this room's manner; that it says nothing about models, code, prompts, hosts or other
-  internals unless the chat is the owner's private chat; that it uses its own words, never copying the fact text
-  out; and that it answers no `<<WAIT>>` or `<<REPLY>>`, and skips only under the optional marker, in the round's
-  form, which names why (`docs/instruction.md`, 「What it is」).
-- **A notice turn is a whole turn, and its line promises nothing it leaves undone.** The turn a notice opens is a
-  round of the agent's session with its tools, like any other. Where the facts call for work — a call the agent
-  started has ended, the rest it waited out is over, a deployment it was waiting on went live — or the agent
-  had work in hand that the notice's moment lets go on, the rule has it do that work in this same turn, before
-  the line, and say in the line what it came to. The line never announces work as coming next: what it would
-  announce is done in the turn, or set as the agent's own wake for later (`docs/reminders.md`), or left unsaid.
-  The receiver opens no second turn on the strength of a notice's words: what a line means to do is never read
-  out of its words, since the receiver matches no person's language in code, so the turn the notice opened is
-  the one that carries the work.
-- **A fact queued with no intent of its own** is framed to be told and carried on: the intent says to tell the
-  chat what the system recorded and to carry on, in that turn, whatever work it calls for.
+  happened, who asked for it, whether anything follows, as one short English line. There is no shared table of
+  wordings and no frame around the facts: the row's text is the fact alone.
+- **A fact is one line the session reads on the system's grammar.** The line opens on the tag of the unit that
+  published its row, then `[time:MM-DD HH:MM]`, then the fact (`docs/messages.md`, 「The line grammar」). What the line
+  is for, whether it may be left unsaid, and what follows it are not written in each round: the chat system prompt
+  states them once for each tag. A fact queued as a string stands as it is; one that is no string stands as its
+  compact JSON.
+- **A notice round is a whole round, and its line promises nothing it leaves undone.** The round a notice opens is a
+  round of the agent's session with its tools, like any other. Where the facts call for work, the session does it
+  in that round and says in its line what it came to; it never announces work as coming next. The receiver opens no
+  second round on the strength of a notice's words: what a line means to do is never read out of its words, since
+  the receiver matches no person's language in code.
 - **Recipients and switches are the notice's own.** A voiced notice goes to exactly the chats the line is for,
   under the per-chat switches (「Operating notices per chat」), and the rest rule holds: a rest and its lifting are
   told to the owner alone, and a room's session folding says nothing to any room.
 - **Pass-through content is not a notice.** A search, browse or say result, or a session's own answer is already
   written by an agent and goes out as it is. A job's report is not among them: it is the worker's English to the
   agent, and the agent tells it (「A job's end」 below).
-- **In the owner's private chat a notice stays in the chat's record.** A turn of the system's own lines answers
+- **In the owner's private chat a notice stays in the chat's record.** A round of the system's own lines answers
   into the owner's chat's record, which the console's screen shows, and the lines the receiver says itself in
   that chat do too (`docs/unified-bmo.md`, 「The cases」).
 
@@ -61,7 +53,7 @@ agent that answers the room says the line.
 
 - **Through the instruction queue, always.** A notice is a queued instruction row, never a direct hand-off to a
   live session: the queue holds a row while the rest closes its agent's road, where a direct hand-off to a
-  session that cannot take a turn would be lost. The agency queues the job queue's notices with `POST /instructions`, as `bmo job ask` does a job's
+  session that cannot take a send would be lost. The agency queues the job queue's notices with `POST /instructions`, as `bmo job ask` does a job's
   question from the job's own process; a unit that tells a person a fact as a code and its parameters, with
   no words of its own, queues it with `POST /instructions` as a fact in that person's private room, which it
   reads off `GET /senders/{sender}/private-room` or `GET /accounts/{account}/private-room`, and tells nobody where
@@ -73,16 +65,16 @@ agent that answers the room says the line.
 - **One line per kind.** Each notice carries a kind (a setting, a rest lifted, a deploy going down). A notice of
   a kind still undelivered for that chat is replaced by the newer one, so a setting toggled twice, or a state
   that flapped, leaves one line.
-- **A notice waits until it is said.** A notice carries no expiry: it waits for a turn to take it, however long
+- **A notice waits until it is said.** A notice carries no expiry: it waits for a round to take it, however long
   that is, and a state that has moved on meanwhile replaces it by the newer notice of the same kind.
 - **Shut rooms are not woken.** A row for a chat that is not allowed is discarded and logged, never left pending.
   The owner's private chat is always deliverable.
 - **Nothing waits on a notice.** A launcher that starts a slow tool returns at once; no tool holds a room while a
-  notice is spoken. Where a session starts the tool itself, its own turn already is the notice.
+  notice is spoken. Where a session starts the tool itself, its own round already is the notice.
 
 ## What each path says
 
-- **Search and browse.** No script announces a search. The session that launches it says in the same turn, in
+- **Search and browse.** No script announces a search. The session that launches it says in the same round, in
   its own voice, that it is looking something up, or stays silent where its persona wants a quiet lookup.
   The result returns later as a quiet instruction. A run somebody stopped hands back what it had written where
   there is anything to hand back, and says nothing more.
@@ -90,32 +82,32 @@ agent that answers the room says the line.
   or continues.
   1. Before the receiver stops for a deployment, the deployment records its purpose and the items going live,
      and the receiver sends the going-down notice as it stops (「System notices」); no session is woken to say
-     it, since a turn spent on going down is a turn the owner's session reads again on every turn after it.
+     it, since a round spent on going down is a round the owner's session reads again on every send after it.
   2. After starting, the receiver queues one back notice for every platform administrator's private room naming the unit deployed, its
-     commit and subject, the item it served, and whether it cut a chat turn or a job. The unit, commit and
+     commit and subject, the item it served, and whether it cut a chat round or a job. The unit, commit and
      subject are the ones a deployment recorded as the `restart_reason` setting where one stands; where none
      does, they are the receiver's own deployment record, `deployed.json` under the deploy root its release
      stands in, where that record went live within the fresh window (`policy/restart.toml`,
      `fresh_minutes`). The same facts the deployment briefing names, so the two never contradict. When a job
      is still running or will report, the notice says so, and the session neither summarises the work nor
-     calls it finished: the job's own report does that once. A turn the restart cut is named as cut, and what
+     calls it finished: the job's own report does that once. A round the restart cut is named as cut, and what
      it had read is handed back after the restart.
   3. The back notice after a deployment rides for three minutes: the deployment's outcome fact (`deployed`, or
-     the way it stopped short) follows within seconds and opens the one turn the restart costs, with the back
+     the way it stopped short) follows within seconds and opens the one round the restart costs, with the back
      notice and the queue standing at start-up in it. A deployment that tells no outcome leaves the back notice
-     to open its own turn when the three minutes are up.
+     to open its own round when the three minutes are up.
   4. The back line is never sent verbatim. A job's line is English, as every close's reason is, and the session
      says it in the room's own language.
   5. A restart no deployment announced, one with neither a recorded reason nor a fresh deployment record, has no
      purpose to tell: its going-down notice is the restart one, and its
-     back notice opens its turn at once and says only that the agent is back from an unannounced restart.
+     back notice opens its round at once and says only that the agent is back from an unannounced restart.
   6. **What went live is briefed to the owner, not the room.** At the first round after a deployment went live,
      the deployment briefing (`docs/wake.md`, 「Quiet instructions」) goes to the private room of the account
      owning the agent, naming one clause a unit: the unit, its version, its deploy message or subject, its commit and when it went
      live, as the deployment record holds them. It asks for one short paragraph in the owner's language, in the
      agent's own words, with no talk of tools and nothing claimed of a release beyond those facts. It is the one
-     voiced briefing that is a paragraph, because it names each deployment. A turn that carries only the
-     instruction writes the brief; a turn the owner's own words opened answers him first. A release that failed
+     voiced briefing that is a paragraph, because it names each deployment. A round that carries only the
+     instruction writes the brief; a round the owner's own words opened answers him first. A release that failed
      its checks or never went live has no deployment record and is named in no brief; the deployment outcome
      notice tells that release's outcome as it happened.
 - **Rest and a run's fall.** Going to rest is a fixed line (see below), said in every platform administrator's private room as
@@ -128,31 +120,28 @@ agent that answers the room says the line.
   platform administrator's private room: the role the run ran as and the repository it ran in, with the checkout of it beside it,
   the model it fell to and the one it was launched on, its job, and whether the session its role keeps there was
   dropped or kept. A checkout no repository holds any longer is named by the checkout alone.
-- **A login's end.** The agency's `account.changed` carries its `notice`, the words its policy composes
-  with the one command the owner runs; the receiver says it in every platform administrator's private room as it stands, pass-through
-  content no session rewords.
 - **Room settings.** The owner's in-chat setting commands are acknowledged by that chat's session after the
   setting has changed, so a change that relaunches the session is acknowledged by the new one.
-- **A broken run.** A chat turn that died, or a job that failed while it worked, is handed to the default
+- **A broken run.** A chat round that died, or a job that failed while it worked, is handed to the default
   answerer's session as an order: the facts read where it broke, and an instruction to find the cause and fix it
-  at the root. A chat turn's order stands in the room it broke in where the default answerer answers that room;
-  a turn that broke in a room it does not answer — a person's own supervisor's in their room, a group's own BMO's —
+  at the root. A chat round's order stands in the room it broke in where the default answerer answers that room;
+  a round that broke in a room it does not answer — a person's own supervisor's in their room, a group's own BMO's —
   is ordered in the private room of the person the agent concerns (the account that owns it, else the owner),
   naming the agent and the room by its title, under a kind of that room's own, as a job that failed in another room is told to the owner (the agency's `docs/agent-control.md`, 「An
   item's change is told to its orderer」): the platform's operator keeps every room's broken runs in view. The
-  order carries the agent, the room's title and the cause the agency gave, never the room's words. A turn that
+  order carries the agent, the room's title and the cause the agency gave, never the room's words. A round that
   broke in a room no chat service speaks in with an account of its own is ordered in the private room as another
   room's is, and raises no order where that private room is the room itself, so an order never fails again where
-  its turn did. The agent tells
-  the owner in its own words; the receiver sends a fixed line only when the agent cannot answer at all. A turn
+  its round did. The agent tells
+  the owner in its own words; the receiver sends a fixed line only when the agent cannot answer at all. A round
   the agency's restart or the rest cut is no broken run: it raises no order, and its round is continued in the
   room it ran in once the agency answers again or the rest lifts (`docs/bmo-window.md`, 「Quiet instruction」). A round that failed, and a round that ended with nothing said, send
-  no line to their room. A turn somebody stopped says nothing anywhere: the room that was watching the agent
+  no line to their room. A round somebody stopped says nothing anywhere: the room that was watching the agent
   type hears nothing, the owner hears nothing at all, and nothing is recorded to recover from: a stop is not a
   failure.
-- **A turn past its clock.** A supervisor's turn past its clock gets no
+- **A run past its clock.** A supervisor's send past its clock gets no
   holding line in any room: the console shows the answering agent at work. The order below is for a worker's job
-  alone, in the private room of the account owning the run's agent; one naming no agent goes nowhere. A worker's turn that reached its bound (the agency's `overtime-request.created`) is
+  alone, in the private room of the account owning the run's agent; one naming no agent goes nowhere. A worker's send that reached its bound (the agency's `overtime-request.created`) is
   handed to the agent's session in that room as an order to decide on, keep or cut, never as a line to
   say; the order is withdrawn where `overtime-request.changed` comes first.
   - The order carries the ask's number, what the run is doing, its agent and run, how long it has run and since
@@ -175,12 +164,11 @@ agent that answers the room says the line.
      whole account and not a summary of it, in the same shape (a summary paragraph, the detail, a closing line of
      figures), commits, paths, commands and counts kept as they stand, followed by what the report could not say:
      a deployment it starts, the next item it launches, why a run failed, a decision the owner has to make. A fact
-     carrying a report is never answered with a skip.
+     carrying a report is always said.
   2. A room other than the owner's own that asked for the work hears one voiced line as well: that the work it
      asked for is finished, or that it is not, and what it came to for the people there.
   3. The facts of that line are the report's summary paragraph with every sentence that names the system or
-     carries code taken out whole, so the session is never handed the internals to leave out, and its frame asks
-     for nothing of the system on top of that.
+     carries code taken out whole, so the session is never handed the internals to leave out.
   4. **The report is told once.** The ending fact names the room that heard a line of it, so the agent does not
      tell that room again.
   5. A fact with no report in it is an ending the agent tells by itself, from what the fact says.
@@ -195,28 +183,29 @@ agent that answers the room says the line.
 
 ## The voice briefing
 
-A line of the default answerer's is heard as well as read: a notice turn of the private room of the account owning the agent is spoken as a
+A line of the default answerer's is heard as well as read: a notice round of the private room of the account owning the agent is spoken as a
 summary, and any agent's line can be read out whole from its chip. An answer the agent itself says aloud is no briefing
 of these: it goes out as a voice note (「An answer said aloud」). The voice engine speaks and keeps every
 briefing with its room and its line (its `docs/boundary-api.md`, 「Briefings」); the receiver decides when one is
-spoken, and the session writes what is said.
+spoken, and the agent writes what is said with the `brief` tool.
 
-- **The session writes the script the voice speaks, as written words.** Both the summary and the full reading
-  are asked of the agent's own session as a spoken script: sentences a person would say aloud, with no markup,
-  symbol, list or quotation, and names, acronyms, numbers, dates, times and units written as the line writes
-  them. No gate stands between the session and the engine: the receiver hands the engine exactly the text the
-  session wrote, its emotion line taken off, as the briefing's `text`, which the engine keeps as its transcript.
-- **The session names the emotion a briefing is said with.** The answer to a summary or a reading opens on an
-  emotion line: the label `[voice]` `emotion_label` names and one of the briefing emotions, `[voice]`
-  `emotions` (`policy/chat-round.toml`), the set the voice engine speaks with and the face draws a face for,
-  each one English word, so an emotion is never written in another language.
-  The marker's rule in the room's block lists them and asks for the one that fits what the line tells. The
-  receiver takes that line off the answer and hands its emotion to the engine as the briefing's `emotion`, which
-  the engine keeps on the briefing and its events, so a face listening shows it while the briefing plays.
-- **A briefing whose emotion is unknown goes without one.** An answer with no emotion line is spoken all the
-  same with no `emotion`; so is one whose emotion line names a word outside the set, that line still taken off;
-  and so are a line's opening spoken in place of a summary and a line spoken as it stands. The engine keeps such a briefing with no
-  emotion, and a face shows its default for it.
+- **The agent writes the script the voice speaks, as written words.** A summary or a full reading is made by
+  calling `bmo/brief` (`docs/chat-mcp.md`, 「Its entries」) in the agent's own round with `kind`, the line's
+  `message` number, `text`, an optional `title`, an optional `emotion` and an optional `chat`. `text` is the
+  spoken script: sentences a person would say aloud, with no markup, symbol, list or quotation, and names,
+  acronyms, numbers, dates, times and units written as the line writes them. How to write the script is told
+  by the entry's description, its `brief.md` manual injected into the session, and its `brief.json` schema.
+  No gate stands between the agent and the engine: the receiver hands the engine exactly `text` as the
+  briefing's `text`, which the engine keeps as its transcript.
+- **The agent names the emotion a briefing is said with.** `emotion` is one of the briefing emotions,
+  `[voice]` `emotions` (`policy/chat-round.toml`), the set the voice engine speaks with and the face draws a
+  face for, each one English word, so an emotion is never written in another language. The receiver checks it
+  against that list and refuses any other word `brief-emotion` (`docs/codes.md`, 「SendRefusal」); it hands the
+  emotion to the engine as the briefing's `emotion`, which the engine keeps on the briefing and its events, so a
+  face listening shows it while the briefing plays.
+- **A briefing with no emotion is said plainly.** Omitting `emotion` leaves the briefing without one; so does a
+  line's opening spoken in place of a summary and a line spoken as it stands. The engine keeps such a briefing
+  with no emotion, and a face shows its default for it.
 - **The engine derives the spoken words.** A briefing carries no spoken words of its own: the engine makes them
   from the text, the same words as a Korean reader says them aloud, and checks them before it speaks. Spoken
   words it cannot clear are a refusal of the briefing (`unconverted-run`), handled as every refusal of it is.
@@ -228,10 +217,11 @@ spoken, and the session writes what is said.
 ### The switches
 
 - **One switch for what BMO speaks by itself,** the receiver's setting `voice_briefing`, `on` or `off`; a missing
-  row reads as on. It governs the summaries of notice turns, which nobody asks for, and nothing else: a line's
-  full reading is asked for by a person and is made and served whichever way the switch stands. It is read before
-  a notice turn's summary is asked for, and again at the moment the summary is handed to the engine, so a script the
-  session wrote while the switch moved goes nowhere.
+  row reads as on. It governs the summaries of notice rounds, which nobody asks for, and nothing else: a line's
+  full reading is asked for by a person and is made and served whichever way the switch stands. The `brief` tool
+  reads it for `kind: "summary"`: with it off, the tool answers the policy's off line and makes nothing without
+  calling the engine. It is read again at the moment the summary is handed to the engine, so a summary handed
+  while the switch moved is stopped.
 - **Switching it off silences the summaries the engine already holds.** Right after the setting is written `off`,
   the receiver asks the engine to stop every summary of every room that has not ended (`POST /briefings/stop` with
   no room and the kind `summary`), so a summary waiting or speaking is stopped, the console's player falls silent
@@ -257,44 +247,42 @@ spoken, and the session writes what is said.
 ### Whose voice
 
 - **A voice is an agent's,** the `voice` its registration names at the agency, a voice the engine holds by that
-  name. An agent whose registration names none is never spoken: no summary is asked of its turns and its line's
+  name. An agent whose registration names none is never spoken: no summary is asked of its rounds and its line's
   reading is refused `voiceless`.
 - **Nothing is spoken without the engine.** A configuration that names no voice engine speaks nothing: no summary
   is asked for, and a reading is refused `unreachable`, as is one the engine did not take.
 
-### The summary of a notice turn
+### The summary of a notice round
 
-- **A turn qualifies** when all of these hold: it is the private room of the account owning the agent; nobody spoke in its round, so it
-  carried quiet instructions and no message of anyone; it sent a line, so a skip or a wait is not
-  spoken; the switch is on; and its agent has a voice.
+- **A round qualifies** when all of these hold: it is the private room of the account owning the agent; nobody spoke in its round, so it
+  carried quiet instructions and no message of anyone; it sent a line, so a round that said nothing is not
+  spoken; the switch is on; and its agent has a voice. The receiver records at the round's start whether it is a
+  notice round, to judge a `brief` summary and the round-end fallback against that same round.
 - **A line the service itself put in the room is nobody speaking.** Such a line stands under no sender, or under
   the room's own account on a chat service's road; the going-down notice (「System notices」) is one. A round
   whose new messages hold only such lines, as the first round after a restart may hold the going-down notice the
   backlog hands it (`docs/messages.md`, 「Backlog」), still qualifies; one message under any other sender makes
   the round a conversation.
-- **The session writes the summary,** in a quiet instruction of its own, asked of the same session in one turn once the line has gone out and before the round lets go of the room. The instruction is marked and
-  names the line as the message the session just sent (`summary`) and carries it no more: the session wrote it, a stage that writes
-  nothing leaves it as it was, and the round holds the session until the summary is written, so no other room's turn
-  comes between; what the marker asks for — the emotion line, then a one-line title saying what the briefing is about,
-  in the agent's own words for this briefing, then one or two sentences of the line's gist as a spoken script,
-  never the line read out, every notice of the turn covered in its newest state — stands in the room's block
-  (`policy/chat-round.toml`, `[voice]`, `summary_marker`, `summary_rule`). Its answer goes to no road and stands
-  in no room.
-- **The answer is the script, and the turn sends nothing.** The voice of a line is that line's own briefing, which
-  the console pairs with the line on its chip, never a message of its own. The marker's rule says tools are off
-  for the turn and nothing is sent into any room from it: no talk, no send, no voice note. The receiver holds to
-  it: while it carries the summary turn of an agent in a room, every send that agent asks into that room is
-  refused `briefing-turn` (`docs/codes.md`, 「SendRefusal」), whatever its act, and nothing reaches the room. A send
-  of the agent's into another room, a job's, and any send once the turn has ended are judged as every send is.
-- **A session that gives no summary has its line's opening spoken:** the first sentence, or the first two where
-  the first is short, with no title and no emotion. An answer of `<<SKIP>>`, an empty answer and a failed turn are each this case.
+- **The agent summarises its line with `brief`.** In the notice round, after saying the line with `say`, the agent
+  calls `bmo/brief` with `kind: "summary"`, `message` its last line's number, `text` one or two sentences of the
+  line's gist (or of the notices the round told, every notice covered in its newest state, never the line read
+  out), a one-line `title` and an `emotion` of the set. The call is answered with the policy's made line naming
+  the briefing the engine took, or with the policy's off line when the switch stands off, and makes nothing in
+  the latter case. It is refused when the call is outside the agent's own round, when the line is not the agent's
+  own, when the line is not the last line of that notice round, or when the text is blank or the emotion is not
+  one of the set (`docs/codes.md`, 「SendRefusal」). A successful summary clears the round's last line so the
+  round-end fallback does not speak over it.
+- **A briefing summary is never handed to another room.** `brief` is not a send into a room and holds no words:
+  it acts only in the agent's own round, for a line of its own, and nothing of it goes into the room.
+- **A round whose last line no `brief` summarised has its line's opening spoken:** the first sentence, or the
+  first two where the first is short, with no title and no emotion.
 - **The receiver carries the facts to the engine:** `POST /briefings` of kind `summary`, in the agent's voice,
-  naming the room and the message the line went out as, with the title where the session gave one, the
-  emotion where it named one of the set, and whether it plays by itself as the second switch stands. The line already stands when the summary is asked for,
+  naming the room and the message the line went out as, with the `title` the agent gave, its `emotion`, and
+  whether it plays by itself as the second switch stands. The line already stands when the summary is asked for,
   so the summary never awaits it.
-- **A summary that fails tells nobody.** The line stands in the room as text either way, so a turn that could not
-  be asked, an engine that refused the briefing or a synthesis that failed is the receiver's journal line or the
-  engine's own, and no notice is queued.
+- **A summary that fails tells nobody.** The line stands in the room as text either way, so an engine that
+  refused the briefing or a synthesis that failed is the receiver's journal line or the engine's own, and no
+  notice is queued.
 - **Ordinary conversation is never spoken by itself.** A round somebody spoke in, the owner in his own chat or a
   message pushed into a round a notice opened, is a conversation, and its answer stays text.
 
@@ -305,16 +293,16 @@ spoken, and the session writes what is said.
   send, with words of its own; any other message is `not-found`.
 - **Nothing is made before it is asked for.** The receiver asks the engine for the line's full reading
   (`GET /briefings` by room, line and kind): one waiting or speaking answers `making`, one done answers `ready`.
-  Where there is none, or the last one failed or was stopped, it answers `making` at once and asks the line's agent, in one turn of its session in the line's room, for the whole line as a spoken script: the turn is marked and carries
-  the line as data, and what the marker asks for stands in the room's block (`policy/chat-round.toml`, `[voice]`,
-  `reading_marker`, `reading_rule`), the emotion line and then every figure, name and conclusion kept, then launches it with `POST /briefings` of kind
-  `full`, with the emotion the script named; a session that gives no script, or one past its cache lifetime, which is never woken for it
-  (`docs/unified-bmo.md`, 「Replacing the session」), has the line spoken as it stands. While the script is being written an
-  ask answers `making` with no briefing yet; once launched, the answer names the briefing, whose sound the engine
-  serves.
-- **The reading turn sends nothing either.** Its marker's rule says tools are off for the turn and nothing is
-  sent into any room from it, and while the receiver carries it, every send its agent asks into the line's room is
-  refused `briefing-turn`, as during a summary turn.
+  Where there is none, or the last one failed or was stopped, it answers `making` with the engine's `briefingId`
+  at once and calls `POST /briefings` of kind `full` with the line's own words as they stand, no title, no
+  emotion, not playing by itself, and the agent whose line it is as `askedBy`. No round is opened and no
+  script is written: the line's own words are spoken when it has no script. An engine failure answers
+  `unreachable`. Once launched, the answer names the briefing, whose sound the engine serves.
+- **An agent may give a full reading ahead of the chip.** In its own round, for a line of its own, it calls
+  `bmo/brief` with `kind: "full"`, `message`, `text` as its spoken script and an optional `emotion`. Where a
+  full reading that did not fail or stop already stands for that line, the tool does not make another and answers
+  the policy's standing line with its id; otherwise it calls the engine with kind `full`, not playing by itself,
+  no title and the emotion given. The reading route then finds that briefing and answers it.
 - **It is kept on the line** by the engine, so a later ask answers `ready` at once. It goes to no road and no
   listener plays it by itself.
 - **It asks the voice, never the switch.** A person asked for it, so it is launched with the whole switch off as
@@ -332,36 +320,33 @@ spoken, and the session writes what is said.
 
 ## An answer said aloud
 
-An agent asked to say something aloud in a room it answers says its round's answer in its own voice: the answer
-goes out as a voice note, and the voice engine keeps it as the agent speaking as itself (its `docs/boundary-api.md`,
+An agent asked to say something aloud in a room it answers says its words in its own voice: they go out as a voice
+note, and the voice engine keeps it as the agent speaking as itself (its `docs/boundary-api.md`,
 「Briefings」, the kind `speech`), which a listener showing the agent's face plays as it is said. Any other sound
 an agent makes, a voice generated through the voice's own tool among them, is a file it sends, and is no speech.
 
-- **The round asks it with `speak`,** an entry of the send tool (`docs/chat-mcp.md`), naming the emotion the answer
-  is said with, one of `[voice]` `emotions` (`policy/chat-round.toml`), or none. It carries no words: it marks the
-  answer the round writes, which the message turn writes and the instruction stages check as every answer is
-  (`docs/instruction.md`), and is answered with the line `[voice]` `speak_marked` says. A later `speak` of the same
-  round replaces the earlier mark, and a round that ends without sending leaves no mark on the next.
-- **Only the agent's own round, in the room it answers, is marked.** `speak` asked anywhere else, from a shell, a
-  job, another room or once the round has ended, is refused `speak-outside-round`; one naming an emotion outside the
-  set is refused `speak-emotion`; one of an agent whose registration names no voice is refused `speak-voiceless`;
-  and one where no voice engine is named is refused `speak-no-engine` (`docs/codes.md`, 「SendRefusal」). A voice
-  briefing turn's refusal, `briefing-turn`, comes before every other.
+- **The round asks it with `speak`,** an entry of the send tool (`docs/chat-mcp.md`), carrying the words to say and
+  naming the emotion they are said with, one of `[voice]` `emotions` (`policy/chat-round.toml`), or none. It goes out
+  at once, as every `say` of the round does (`docs/messages.md`, 「What an agent can send back」), and is answered
+  with the line saying the note went out and under which message number.
+- **Only the agent's own round, in the room that round works in, says it.** `speak` asked for any other room — even
+  one the same agent answers — or from a shell, a job or outside a round, is handed as any words are; one naming an emotion outside the set is
+  refused `speak-emotion`; one of an agent whose registration names no voice is refused `speak-voiceless`; and one
+  where no voice engine is named is refused `speak-no-engine` (`docs/codes.md`, 「SendRefusal」).
 - **A road that sends no voice note says so.** `speak` asks the room's road, as every send does, whether it performs
-  `voice`, and is refused with the road's own sentence where it does not, so the round answers in writing. A room's
+  `voice`, and is refused with the road's own sentence where it does not, so the agent says it in writing. A room's
   block leaves the entry out where its road does not perform `voice` (`docs/chat-mcp.md`, 「One list in every room」).
-- **The answer is spoken once it has passed its stages.** As the round's message goes out, the receiver hands the
-  answer, as it stands then, to the engine with `POST /briefings` of kind `speech`: in the agent's voice, for the
+- **The words are spoken as the note goes out.** The receiver hands them to the engine with `POST /briefings` of kind `speech`: in the agent's voice, for the
   room, awaiting its line, with the emotion named, playing by itself, and keyed by the round, so a send tried again
   takes the same speech. It reads the speech at the pace `speech_read_every_ms` sets (`policy/voice-briefing.toml`)
   until it is done, and fetches its sound.
-- **It goes out as a voice note with its words.** The note carries the answer as what it says, which a road shows or
+- **It goes out as a voice note with its words.** The note carries the words as what it says, which a road shows or
   folds with the note, so the words stand in the room as well as the sound; the room's record keeps the message under
   the voice mark and the note's sound under it (`docs/room-files.md`, 「Message files」), and the speech is told the
   line it went out as (`POST /briefings/{briefingId}/line`).
-- **An answer that could not be said goes out written.** Where the road answering does not perform `voice`, the
-  engine refuses or fails the speech, or the speech has not ended within `speech_within_ms`, the answer goes out as
-  text, as any answer does, the journal saying why; a speech the bound let go is stopped (`POST /briefings/stop`, the
+- **Words that could not be said go out written.** Where the road answering does not perform `voice`, the
+  engine refuses or fails the speech, or the speech has not ended within `speech_within_ms`, the words go out as
+  text, as any line does, the journal saying why; a speech the bound let go is stopped (`POST /briefings/stop`, the
   room and the kind `speech`).
 - **The voice briefing's switches do not govern it.** Somebody asked for it, so it is said with the whole briefing
   switched off, and it plays by itself whatever the second switch says.
@@ -374,8 +359,8 @@ an agent makes, a voice generated through the voice's own tool among them, is a 
   「Notices」).
 - **The restart notice is every platform administrator's private room's,** each under its own switch. The going-down line is a system notice the stopping
   receiver sends, a deployment's or an unannounced stop's (「System notices」). On the next start-up the owner's
-  session is told it is back, with the deployment's purpose, and says so in the same turn as the deployment's
-  outcome; the same turn or the one the deployment briefing opens also briefs him on what went live (「What each
+  session is told it is back, with the deployment's purpose, and says so in the same round as the deployment's
+  outcome; the same round or the one the deployment briefing opens also briefs him on what went live (「What each
   path says」).
 - **No feature announcements.** A deployment tells no group room what the agent gained, and no room hears the
   deployment briefing; the owner's own chat hears the going down, the coming back and what went live.
@@ -409,10 +394,10 @@ an agent makes, a voice generated through the voice's own tool among them, is a 
   deployment announced says the service restarts. The back line stays the agent's own, voiced (「What each path
   says」).
 - **The console stands it as a system line** rather than a bubble, by its kind, as every fixed line.
-- **It is never heard in an agent's voice.** It carries no full-reading chip, and no turn sends it, so no notice
-  turn's summary speaks it.
+- **It is never heard in an agent's voice.** It carries no full-reading chip, and no send carries it, so no notice
+  round's summary speaks it.
 - **It never makes a round a conversation.** Handed to a round as a new message, it counts as nobody speaking,
-  so the notice turn it rides in is still summarised (「The summary of a notice turn」).
+  so the notice round it rides in is still summarised (「The summary of a notice round」).
 
 ## Lines that stay fixed
 
@@ -430,7 +415,7 @@ web unit's language packs (`POST /words/render`, `docs/boundary-api.md`, 「The 
   the agent going to sleep to tidy its memories and waking in a fresh session for every other cause. Where the policy holds no sentence for the code in that language, the line is dropped, nothing reaches the room,
   and the journal says which line and why. A code and its fields, or any JSON, never stand in a room.
 - **A fixed line is the service's own, never an agent's.** No send asks for one: a session's words reach a room
-  only as its round's message, which its instruction stages check (`docs/instruction.md`).
+  only as its sends in its own round (`docs/messages.md`, 「What an agent can send back」).
 - **A line a chat service hands over is kept as a fixed line.** A person coming into a room or going out of it, said
   by the platform as a line (bmo-chat's `docs/contract.md`, 「Lines」), is kept with the kind `fixed-line` and its
   code and fields as they came, beside the plain sentence the service wrote for it (`docs/api.md`, 「The chat
@@ -457,7 +442,6 @@ web unit's language packs (`POST /words/render`, `docs/boundary-api.md`, 「The 
 | `going-down`, `going-down-for-update` (the system notices above) | The service is stopping. |
 | `account-let-in`, `accounts-let-in`, `unit-let-in`, `account-left`, `account-taken-out` (an account let into a room, several let in at once, an organisation unit's members let in, an account leaving or taken out, each naming the accounts by their keys, `docs/receiver.md`, 「Console rooms and accounts」) | It records who did it, as it was done, for every member to read; no session is woken for it. |
 | `session-handed-over` (an agent's session handed over to a fresh one or started afresh, with why, kept in the record alone, `docs/unified-bmo.md`, 「The room's line」) | It records what became of the session as it was done, whichever road asked it; no session is woken for it, and the fresh session has said nothing yet. |
-| `supply-closed` (a person's run found no supply source left, said once into the room the run answers while it stays so, with why) | No turn can go out in the room until a source opens, so no session can tell the person; the supply fact the agency queues there only rides a round that never comes. |
+| `supply-closed` (a person's run found no supply source left, said once into the room the run answers while it stays so, with why) | No send can go out in the room until a source opens, so no session can tell the person; the supply fact the agency queues there only rides a round that never comes. |
 | `slept` (an agent's brain slept the night through: the date and what it learned, merged and closed, kept in the agent's owner's private room alone, `docs/api.md`, 「Kept lines」) | The sleep is a run apart that answers no room, so no session says it, and the owner reads it as a record rather than a message. |
 | `draw` (a fair draw's room line) | A gate that rewrote it would make the draw impossible to check (`docs/random-draw.md`). |
-| A login's end (「What each path says」) | The agency composed it from its policy, and the model whose login ended may be the one that would say it. |

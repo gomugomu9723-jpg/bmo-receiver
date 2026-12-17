@@ -1,9 +1,9 @@
 //! The instruction pass (docs/bmo-window.md, 「BMO's queue」, 「Rows that ride」): every conversational agent's
 //! pending rows handed to that agent's conversation in their rooms — on the tick, at once where the receiver
 //! queued one itself, and within a moment of a row another process wrote — a cold wake held until the gap since
-//! the last has passed, a row no turn could ever take let go, a rider left for the next round its room opens and
+//! the last has passed, a row no round could ever take let go, a rider left for the next round its room opens and
 //! handed to it as that round starts, and, as the process starts, every row a stopped round left handed and
-//! unsettled made pending again. A room reply opens its turn on a session past its cache lifetime too; only
+//! unsettled made pending again. A room reply opens its round on a session past its cache lifetime too; only
 //! housekeeping waits there for a round something else opens (docs/wake.md, 「Quiet instructions」). Each opening of
 //! the agency's event stream reconciles the rows handed with the conversations standing and brings the pass
 //! forward, and so does the agency ending a session.
@@ -25,7 +25,7 @@ use crate::receiver::{Receiver, wake};
 use crate::roads::providers;
 use crate::{Fault, all, now_ms, one, run};
 use receiver_ports::agency::Scope;
-use receiver_ports::gate::TurnEvent;
+use receiver_ports::gate::SituationEvent;
 
 /// What the pass hands its rows to: each agent's conversations in their rooms.
 pub trait Rooms: Send + Sync {
@@ -37,7 +37,7 @@ pub trait Rooms: Send + Sync {
     text: String,
     id: i64,
     via: Option<String>,
-    events: Vec<TurnEvent>,
+    events: Vec<SituationEvent>,
   ) -> BoxFuture<'_, ()>;
 
   /// Whether the agent's conversation already stands in the room, so a row for it wakes nothing cold.
@@ -59,7 +59,7 @@ impl Rooms for Runner {
     text: String,
     id: i64,
     via: Option<String>,
-    events: Vec<TurnEvent>,
+    events: Vec<SituationEvent>,
   ) -> BoxFuture<'_, ()> {
     let agent = agent.to_owned();
 
@@ -91,7 +91,7 @@ impl Rooms for Runner {
 const EVENT_KINDS: [(&str, bool); 3] = [("deployed", true), ("job-ended", true), ("queue-changed", false)];
 
 // One event of the column's comma-joined form, `kind` or `kind:#item`; an unknown kind is no event.
-fn read_event(text: &str) -> Option<TurnEvent> {
+fn read_event(text: &str) -> Option<SituationEvent> {
   let parts: Vec<&str> = js::trim(text).split(':').collect();
   let head = js::trim(parts.first().map_or("", |one| *one)).to_owned();
   let (kind, names_item) = EVENT_KINDS
@@ -100,14 +100,14 @@ fn read_event(text: &str) -> Option<TurnEvent> {
     .map(|(one, two)| (one.to_owned(), *two))?;
 
   match parts.as_slice() {
-    [_] => Some(TurnEvent {
+    [_] => Some(SituationEvent {
       kind: kind.to_string(),
       item_id: None,
     }),
     [_, item] if names_item => {
       let item = js::trim(item).trim_start_matches('#').parse::<i64>().ok().filter(|one| *one > 0)?;
 
-      Some(TurnEvent {
+      Some(SituationEvent {
         kind: kind.to_string(),
         item_id: Some(item),
       })
@@ -116,7 +116,7 @@ fn read_event(text: &str) -> Option<TurnEvent> {
   }
 }
 
-/// Whether somebody waits on a row (docs/wake.md, 「Quiet instructions」): a room reply opens its turn by itself,
+/// Whether somebody waits on a row (docs/wake.md, 「Quiet instructions」): a room reply opens its round by itself,
 /// on a session past its cache lifetime too; housekeeping waits there for a round something else opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cause {
@@ -149,16 +149,16 @@ struct Row {
   restarts: i64,
   sort: Option<String>,
   via: Option<String>,
-  events: Vec<TurnEvent>,
+  events: Vec<SituationEvent>,
   cause: Cause,
-  // None for a row that opens a turn; for a rider, until when in epoch milliseconds where it says, and whether
+  // None for a row that opens a round; for a rider, until when in epoch milliseconds where it says, and whether
   // any room its session answers may carry it.
   rides: Option<(Option<i64>, bool)>,
 }
 
 impl Row {
-  // Whether it opens a turn of its own at this moment: one queued to, or a rider whose while is up.
-  fn opens_turn(&self, now_ms: i64) -> bool {
+  // Whether it opens a round of its own at this moment: one queued to, or a rider whose while is up.
+  fn opens_round(&self, now_ms: i64) -> bool {
     match self.rides {
       None => true,
       Some((until, _)) => until.is_some_and(|until| until <= now_ms),
@@ -203,17 +203,18 @@ async fn pending(db: &DatabaseConnection) -> Result<Vec<Row>, Fault> {
   Ok(read)
 }
 
-/// One quiet instruction as a turn names it: the words the row handed over, the unit that published it, and what
-/// the row knows of the agent and room it is for and the item it names.
+/// One quiet instruction as a round names it: the words the row handed over, the unit that published it, the room
+/// it is for, whether the room is named in its line, whether it was handed before, and the moment it was queued.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
   pub id: i64,
   pub text: String,
   pub publisher: String,
-  pub agent: String,
   pub room: i64,
-  /// The item a row names: its label and the identifier as it is shown, a number with its `#` or a name.
-  pub subject: Option<(String, String)>,
+  /// Whether the line names its room: any room but the agent's own private one.
+  pub names_room: bool,
+  pub again: bool,
+  pub at: i64,
 }
 
 /// The publisher a row that carries none is read as: the first word of its kind, or the policy's name for a row
@@ -229,36 +230,14 @@ pub fn publisher_of(kind: Option<&str>) -> String {
   head.map_or_else(|| said.unknown_publisher.clone(), str::to_owned)
 }
 
-// The item a row names, as a label and the identifier it is shown under: the tail of its events, else of its
-// kind, else its run.
-fn subject_of(kind: Option<&str>, events: Option<&str>, run: Option<i64>) -> Option<(String, String)> {
-  let named = |key: &str| {
-    let (name, id) = key.trim().split_once(':')?;
-    let id = id.trim().trim_start_matches('#');
-    let name = name.split(['-', '_']).next()?.trim();
-
-    (name.chars().count() >= 2 && !id.is_empty()).then(|| {
-      let id = id.parse::<i64>().map_or_else(|_| id.to_owned(), |id| format!("#{id}"));
-
-      (name.to_owned(), id)
-    })
-  };
-
-  events
-    .into_iter()
-    .flat_map(|text| text.split(','))
-    .find_map(named)
-    .or_else(|| kind.and_then(named))
-    .or_else(|| run.map(|run| ("run".to_owned(), format!("#{run}"))))
-}
-
-/// The notices the rows number, paired with the words each was handed over as: the row's own publisher, agent,
-/// room and item where it still stands, and a notice read from the words alone where it does not.
-pub async fn notices(db: &DatabaseConnection, ids: &[i64], texts: &[String]) -> Vec<Notice> {
+/// The notices the rows number, paired with the words each was handed over as: the row's own publisher, room,
+/// flags and moment where it still stands, and a notice read from the words alone where it does not.
+pub async fn notices(receiver: &Receiver, ids: &[i64], texts: &[String]) -> Vec<Notice> {
   if texts.is_empty() {
     return vec![];
   }
 
+  let db = receiver.db();
   let mut held: Vec<Held> = vec![];
 
   if !ids.is_empty() {
@@ -268,7 +247,7 @@ pub async fn notices(db: &DatabaseConnection, ids: &[i64], texts: &[String]) -> 
     if let Ok(rows) = all(
       db,
       &format!(
-        r#"SELECT "id", "agent", "chat_id", "kind", "events", "run_id", "publisher"
+        r#"SELECT "id", "agent", "chat_id", "kind", "publisher", "restarts", "created_at"
            FROM "instructions" WHERE "id" IN ({numbered})"#
       ),
       values,
@@ -281,22 +260,34 @@ pub async fn notices(db: &DatabaseConnection, ids: &[i64], texts: &[String]) -> 
           agent: row.try_get("", "agent").unwrap_or_default(),
           room: row.try_get("", "chat_id").unwrap_or_default(),
           kind: row.try_get("", "kind").ok().flatten(),
-          events: row.try_get("", "events").ok().flatten(),
-          run: row.try_get("", "run_id").ok().flatten(),
           publisher: row.try_get("", "publisher").ok().flatten(),
+          again: row.try_get::<i64>("", "restarts").unwrap_or_default() > 0,
+          at: row.try_get("", "created_at").unwrap_or_default(),
         });
       }
     }
   }
 
-  texts
-    .iter()
-    .enumerate()
-    .map(|(at, text)| {
-      let id = ids.get(at).copied().unwrap_or_default();
+  let mut privates: Vec<(String, Option<i64>)> = vec![];
+  let mut notices = Vec::new();
 
-      match held.iter().find(|row| row.id == id) {
-        Some(row) => Notice {
+  for (at, text) in texts.iter().enumerate() {
+    let id = ids.get(at).copied().unwrap_or_default();
+
+    notices.push(match held.iter().find(|row| row.id == id) {
+      Some(row) => {
+        let private = match privates.iter().find(|(agent, _)| *agent == row.agent) {
+          Some((_, room)) => *room,
+          None => {
+            let room = crate::accounts::agents_or_deployments_private_room(receiver, &row.agent).await;
+
+            privates.push((row.agent.clone(), room));
+
+            room
+          }
+        };
+
+        Notice {
           id,
           text: text.clone(),
           publisher: row
@@ -305,21 +296,25 @@ pub async fn notices(db: &DatabaseConnection, ids: &[i64], texts: &[String]) -> 
             .map(|publisher| publisher.trim().to_owned())
             .filter(|publisher| !publisher.is_empty())
             .unwrap_or_else(|| publisher_of(row.kind.as_deref())),
-          agent: row.agent.clone(),
           room: row.room,
-          subject: subject_of(row.kind.as_deref(), row.events.as_deref(), row.run),
-        },
-        None => Notice {
-          id,
-          text: text.clone(),
-          publisher: publisher_of(None),
-          agent: String::new(),
-          room: 0,
-          subject: None,
-        },
+          names_room: private != Some(row.room),
+          again: row.again,
+          at: row.at,
+        }
       }
-    })
-    .collect()
+      None => Notice {
+        id,
+        text: text.clone(),
+        publisher: publisher_of(None),
+        room: 0,
+        names_room: false,
+        again: false,
+        at: now_ms(),
+      },
+    });
+  }
+
+  notices
 }
 
 // A row the composition reads for what it knows of a notice, its words taken from what was handed over.
@@ -328,106 +323,49 @@ struct Held {
   agent: String,
   room: i64,
   kind: Option<String>,
-  events: Option<String>,
-  run: Option<i64>,
   publisher: Option<String>,
+  again: bool,
+  at: i64,
 }
 
-/// The quiet instructions as a turn carries them: one block a publisher and its words, a repeated notice once
-/// with how many arrived, and one line for each item a repeated notice is for.
-pub struct Shown {
-  pub text: String,
+/// One quiet instruction as the session reads it, on a line of the system's own (docs/messages.md, 「The line
+/// grammar」): the publisher's tag, then the room where it is not the agent's own private one and `[again]` where it
+/// was handed before, the time, and the words.
+pub fn line(notice: &Notice) -> String {
+  let said = &CHAT_ROUND.instructions;
+  let mut tags = fill_marks(&said.tag, &[("publisher", &notice.publisher)]);
+
+  if notice.names_room {
+    tags.push_str(&fill_marks(&said.room, &[("room", &notice.room.to_string())]));
+  }
+
+  if notice.again {
+    tags.push_str(&said.again);
+  }
+
+  super::shape::line(&tags, notice.at, &notice.text, &[])
 }
 
-pub fn shown(notices: &[Notice]) -> Shown {
-  let mut groups: Vec<Group<'_>> = vec![];
-
-  for notice in notices {
-    match groups.iter_mut().find(|group| {
-      group.publisher == notice.publisher.as_str()
-        && group.agent == notice.agent.as_str()
-        && group.room == notice.room
-        && group.text == notice.text.as_str()
-    }) {
-      Some(group) => group.add(notice),
-      None => groups.push(Group::new(notice)),
-    }
-  }
-
-  Shown {
-    text: groups.iter().map(Group::block).collect::<Vec<_>>().join("\n\n"),
-  }
+/// One line of the system's own that stands in a round with no row behind it, under the tag `publisher`, at the
+/// moment `at`.
+pub fn plain(publisher: &str, text: &str, at: i64) -> String {
+  line(&Notice {
+    id: 0,
+    text: text.to_owned(),
+    publisher: publisher.to_owned(),
+    room: 0,
+    names_room: false,
+    again: false,
+    at,
+  })
 }
 
-struct Group<'a> {
-  publisher: &'a str,
-  agent: &'a str,
-  room: i64,
-  text: &'a str,
-  subjects: Vec<((String, String), usize)>,
-  plain: usize,
+/// The quiet instructions as a round carries them: one line a row, in the order they were handed.
+pub fn shown(notices: &[Notice]) -> Vec<String> {
+  notices.iter().map(line).collect()
 }
 
-impl<'a> Group<'a> {
-  fn new(notice: &'a Notice) -> Self {
-    let mut group = Group {
-      publisher: &notice.publisher,
-      agent: &notice.agent,
-      room: notice.room,
-      text: &notice.text,
-      subjects: vec![],
-      plain: 0,
-    };
-
-    group.add(notice);
-
-    group
-  }
-
-  fn add(&mut self, notice: &Notice) {
-    match &notice.subject {
-      Some(subject) => match self.subjects.iter_mut().find(|(held, _)| held == subject) {
-        Some((_, count)) => *count += 1,
-        None => self.subjects.push((subject.clone(), 1)),
-      },
-      None => self.plain += 1,
-    }
-  }
-
-  fn block(&self) -> String {
-    let said = &CHAT_ROUND.instructions;
-    let mut line = vec![fill_marks(&said.source, &[("publisher", self.publisher)])];
-
-    if !self.agent.trim().is_empty() {
-      line.push(fill_marks(&said.agent, &[("agent", self.agent)]));
-    }
-
-    if self.room != 0 {
-      line.push(fill_marks(&said.room, &[("room", &self.room.to_string())]));
-    }
-
-    let mut lines = vec![line.join(&said.parts), self.text.to_owned()];
-
-    for ((name, id), count) in &self.subjects {
-      lines.push(if *count > 1 {
-        fill_marks(
-          &said.subject_times,
-          &[("name", name), ("id", id.as_str()), ("count", &count.to_string())],
-        )
-      } else {
-        fill_marks(&said.subject, &[("name", name), ("id", id.as_str())])
-      });
-    }
-
-    if self.plain > 1 {
-      lines.push(fill_marks(&said.repeat, &[("count", &self.plain.to_string())]));
-    }
-
-    lines.join("\n")
-  }
-}
-
-/// Why a row that no turn is to carry was let go: the producer replaced or withdrew it, no turn could ever take
+/// Why a row that no round is to carry was let go: the producer replaced or withdrew it, no round could ever take
 /// it, a stop asked of its round ended it, a reset cut its agent off, or its failures reached the limit.
 pub mod why {
   pub const REPLACED: &str = "replaced";
@@ -503,27 +441,22 @@ async fn discard(db: &DatabaseConnection, id: i64) -> Result<(), Fault> {
   let_go(db, &[id], why::UNREACHABLE, None).await
 }
 
-/// The rows a turn holds the text of, carried by it: its session and its turn written on each row not yet carried,
-/// so a row the round's own turn carried is not taken for one a later turn carried.
-pub async fn carried_by(
-  db: &DatabaseConnection,
-  ids: &[i64],
-  session: &str,
-  turn: i64,
-) -> Result<(), Fault> {
+/// The rows a send holds the text of, carried by it: its session written and its attempt counted on each row not
+/// yet carried, so a row an earlier send carried is not taken for one this send carried.
+pub async fn carried_by(db: &DatabaseConnection, ids: &[i64], session: &str) -> Result<(), Fault> {
   if ids.is_empty() {
     return Ok(());
   }
 
-  let mut values: Vec<Value> = vec![session.into(), turn.into()];
+  let mut values: Vec<Value> = vec![session.into()];
 
   values.extend(ids.iter().map(|id| (*id).into()));
   run(
     db,
     &format!(
-      r#"UPDATE "instructions" SET "session" = $1, "turn" = $2
-         WHERE "id" IN ({}) AND "delivered_at" IS NULL AND "turn" IS NULL"#,
-      numbered(2, ids)
+      r#"UPDATE "instructions" SET "session" = $1, "attempts" = COALESCE("attempts", 0) + 1
+         WHERE "id" IN ({}) AND "delivered_at" IS NULL AND "attempts" IS NULL"#,
+      numbered(1, ids)
     ),
     values,
   )
@@ -531,8 +464,8 @@ pub async fn carried_by(
   .map(drop)
 }
 
-/// The rows of a round that ended with its message or its skip: each a turn carried settled under the round, and
-/// each no turn carried back to pending (docs/bmo-window.md, 「Quiet instruction」). The rows given back.
+/// The rows of a round that ended with its message or its skip: each a send carried settled under the round, and
+/// each no send carried back to pending (docs/bmo-window.md, 「Quiet instruction」). The rows given back.
 pub async fn settle(db: &DatabaseConnection, round: &str, ids: &[i64]) -> Result<Vec<i64>, Fault> {
   if ids.is_empty() {
     return Ok(vec![]);
@@ -545,7 +478,7 @@ pub async fn settle(db: &DatabaseConnection, round: &str, ids: &[i64]) -> Result
     db,
     &format!(
       r#"UPDATE "instructions" SET "delivered_at" = $1, "round" = $2
-         WHERE "id" IN ({}) AND "delivered_at" IS NULL AND "turn" IS NOT NULL"#,
+         WHERE "id" IN ({}) AND "delivered_at" IS NULL AND "attempts" IS NOT NULL"#,
       numbered(2, ids)
     ),
     values,
@@ -557,7 +490,7 @@ pub async fn settle(db: &DatabaseConnection, round: &str, ids: &[i64]) -> Result
     db,
     &format!(
       r#"UPDATE "instructions" SET "handed_at" = NULL
-         WHERE "id" IN ({}) AND "delivered_at" IS NULL AND "turn" IS NULL RETURNING "id""#,
+         WHERE "id" IN ({}) AND "delivered_at" IS NULL AND "attempts" IS NULL RETURNING "id""#,
       numbered(0, ids)
     ),
     values,
@@ -569,7 +502,7 @@ pub async fn settle(db: &DatabaseConnection, round: &str, ids: &[i64]) -> Result
     let named: Vec<String> = given.iter().map(i64::to_string).collect();
 
     println!(
-      "instructions {} were taken by round {round}, which ended before a turn carried them, and are pending again",
+      "instructions {} were taken by round {round}, which ended before a send carried them, and are pending again",
       named.join(", ")
     );
   }
@@ -589,8 +522,8 @@ pub async fn returned(db: &DatabaseConnection, ids: &[i64]) -> Result<Vec<i64>, 
     db,
     &format!(
       r#"UPDATE "instructions"
-         SET "handed_at" = NULL, "session" = NULL, "turn" = NULL,
-             "restarts" = "restarts" + CASE WHEN "turn" IS NULL THEN 0 ELSE 1 END
+         SET "handed_at" = NULL, "session" = NULL, "attempts" = NULL,
+             "restarts" = "restarts" + CASE WHEN "attempts" IS NULL THEN 0 ELSE 1 END
          WHERE "id" IN ({}) AND "delivered_at" IS NULL RETURNING "id""#,
       numbered(0, ids)
     ),
@@ -605,7 +538,7 @@ pub async fn returned(db: &DatabaseConnection, ids: &[i64]) -> Result<Vec<i64>, 
   Ok(given)
 }
 
-// The scope a room's turns go on: an own room's where the room keeps a program of its own, else the agent's one
+// The scope a room's rounds go on: an own room's where the room keeps a program of its own, else the agent's one
 // session where its registration says so, the room's own otherwise.
 async fn session_of(receiver: &Receiver, agent: &str, chat_id: i64) -> Scope {
   let unified = unified_session(receiver, agent).await;
@@ -613,7 +546,7 @@ async fn session_of(receiver: &Receiver, agent: &str, chat_id: i64) -> Scope {
   lane_of(receiver, agent, chat_id).await.scope(unified, chat_id)
 }
 
-// The lane an agent's turns in a room go on, its main lane where the room's own program could not be read.
+// The lane an agent's rounds in a room go on, its main lane where the room's own program could not be read.
 async fn lane_of(receiver: &Receiver, agent: &str, chat_id: i64) -> Lane {
   Lane::of_room(receiver.db(), agent, chat_id).await.unwrap_or_else(|why| {
     eprintln!(
@@ -637,9 +570,9 @@ fn said_again(row: &Row) {
   }
 }
 
-// A row no turn could ever take is let go rather than left waiting: one for a room its agent does not answer or a
+// A row no round could ever take is let go rather than left waiting: one for a room its agent does not answer or a
 // read-only room, or of an agent the agency registers no supervisor of. An agent not woken since the receiver
-// started holds no conversation yet, and its row makes one as it is handed. Any other row waits for a turn to take
+// started holds no conversation yet, and its row makes one as it is handed. Any other row waits for a round to take
 // it, however long that is; a row whose news a newer state replaces is replaced by that state's row of the same kind.
 async fn deliverable(receiver: &Receiver, row: &Row) -> Result<bool, Fault> {
   let kind = row.sort.as_deref().unwrap_or("no sort");
@@ -724,14 +657,7 @@ async fn hand(receiver: &Receiver, rooms: &dyn Rooms, row: &Row, chat_id: i64) -
   )
   .await?;
 
-  let text = if row.restarts > 0 {
-    format!(
-      "{}\n{}\n\n{}",
-      CHAT_ROUND.instructions.restarted_marker, CHAT_ROUND.instructions.restarted, row.text
-    )
-  } else {
-    row.text.clone()
-  };
+  let text = row.text.clone();
 
   rooms
     .instruct(&row.agent, chat_id, text, row.id, row.via.clone(), row.events.clone())
@@ -740,7 +666,7 @@ async fn hand(receiver: &Receiver, rooms: &dyn Rooms, row: &Row, chat_id: i64) -
   Ok(())
 }
 
-/// One pass over the pending rows: each that opens a turn handed to its room, a room fallen silent keeping its
+/// One pass over the pending rows: each that opens a round handed to its room, a room fallen silent keeping its
 /// rows, and a cold wake held where the last was within the gap; whether any was held, so the next pass comes
 /// round at the gap rather than the tick.
 pub async fn deliver_pending(
@@ -754,7 +680,7 @@ pub async fn deliver_pending(
   let mut held = false;
 
   for row in pending(db).await? {
-    if !deliverable(receiver, &row).await? || !row.opens_turn(now_ms) {
+    if !deliverable(receiver, &row).await? || !row.opens_round(now_ms) {
       continue;
     }
 
@@ -769,12 +695,12 @@ pub async fn deliver_pending(
     let interrupted = row.restarts > 0;
 
     // Housekeeping never wakes a session past its cache lifetime: it waits for a round something else opens. A
-    // room reply opens its turn there all the same, the turn replacing the session; one a turn already held or
+    // room reply opens its round there all the same, the round replacing the session; one a round already held or
     // one a restart cut off is handed rather than held again.
     if cold
       && !interrupted
       && row.cause == Cause::Housekeeping
-      && super::cache::expired(db, &lane_of(receiver, &row.agent, row.chat_id).await.key()).await
+      && super::cache::expired(db, &lane_of(receiver, &row.agent, row.chat_id).await.key()).await?
     {
       continue;
     }
@@ -827,6 +753,20 @@ pub async fn deliver_riders(
   }
 
   Ok(handed)
+}
+
+/// Whether a row of the agent waits in the room: pending or handed, none yet delivered or let go. A room whose
+/// waiting words have such a row needs no round opened for them by the lane itself (docs/messages.md,
+/// 「Read marker」).
+pub async fn waiting(db: &DatabaseConnection, agent: &str, chat_id: i64) -> Result<bool, Fault> {
+  one(
+    db,
+    r#"SELECT 1 AS "one" FROM "instructions"
+       WHERE "agent" = $1 AND "chat_id" = $2 AND "delivered_at" IS NULL LIMIT 1"#,
+    vec![agent.into(), chat_id.into()],
+  )
+  .await
+  .map(|row| row.is_some())
 }
 
 /// Every row of a round that failed given back to pending, whatever its cause (docs/bmo-window.md, 「Quiet
@@ -922,8 +862,8 @@ pub async fn reconcile(db: &DatabaseConnection, rooms: &dyn Rooms) -> Result<Vec
 
     run(
       db,
-      r#"UPDATE "instructions" SET "handed_at" = NULL, "session" = NULL, "turn" = NULL,
-           "restarts" = "restarts" + CASE WHEN "turn" IS NULL THEN 0 ELSE 1 END
+      r#"UPDATE "instructions" SET "handed_at" = NULL, "session" = NULL, "attempts" = NULL,
+           "restarts" = "restarts" + CASE WHEN "attempts" IS NULL THEN 0 ELSE 1 END
          WHERE "id" = $1 AND "delivered_at" IS NULL"#,
       vec![id.into()],
     )
@@ -981,13 +921,13 @@ pub struct Queued<'a> {
   pub kind: Option<&'a str>,
   /// The events its delivery carries, each as the column keeps one.
   pub events: Vec<String>,
-  /// Whether it rides the next turn rather than opening one, and until when in epoch milliseconds.
+  /// Whether it rides the next round rather than opening one, and until when in epoch milliseconds.
   pub rides_until_ms: Option<i64>,
   /// Whether it rides a round of any room its session answers rather than its own room's alone: such a row rides
   /// until `rides_until_ms`, and for good where that names no moment.
   pub rides_session: bool,
   /// Whether it rides its own room's rounds for good where `rides_until_ms` names no moment, so it never opens a
-  /// turn of its own.
+  /// round of its own.
   pub rides_for_good: bool,
   /// Whether this is an agent-only notice: a record the agent reads and no room hears. A round carrying only such
   /// rows sends no message (docs/bmo-window.md, 「Quiet instruction」).
@@ -1150,7 +1090,7 @@ impl Rooms for Holding<'_> {
     text: String,
     id: i64,
     via: Option<String>,
-    events: Vec<TurnEvent>,
+    events: Vec<SituationEvent>,
   ) -> BoxFuture<'_, ()> {
     self.rooms.instruct(agent, chat_id, text, id, via, events)
   }
@@ -1328,7 +1268,7 @@ impl crate::receiver::Pass for Pass {
 const SESSION_ENDED: &str = "session.deleted";
 
 /// A session the agency ended brings the pass forward, so a room reply owed to its agent starts a fresh session's
-/// turn at once (docs/wake.md, 「What the agency's events wake」).
+/// round at once (docs/wake.md, 「What the agency's events wake」).
 impl crate::hearing::Hearer for Pass {
   fn kinds(&self) -> &'static [&'static str] {
     &[SESSION_ENDED]

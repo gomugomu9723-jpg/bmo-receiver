@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bmo_chat_client::{
-  AccountQuery, AccountsQuery, AvatarChange, ChatReceiver, Deletion, ErrorCode, FileItem, GatheredPatch,
-  HandedMessage, HeldMessage, InboundChatContext, MessageLine, MessageOrigin, OwnNode, PresenceChange,
-  ReactionChange, ReadChange, ReceiverAccount, ReceiverRoom, RoomFacts, RoomMove, RoomQuery, RoomsQuery,
-  TypingMark, WireError, receiver_router,
+  AccountQuery, AccountsQuery, Admission, AvatarChange, Call, Callers, ChatReceiver, Deletion, ErrorCode,
+  FileItem, GatheredPatch, HandedMessage, HeldMessage, InboundChatContext, MessageLine, MessageOrigin,
+  OwnNode, PresenceChange, ReactionChange, ReadChange, ReceiverAccount, ReceiverRoom, RoomFacts, RoomMove,
+  RoomQuery, RoomsQuery, TypingMark, WireError, receiver_router,
 };
 use serde_json::{Value, json};
 
@@ -50,6 +50,7 @@ pub fn inbound(room_id: i64, message_id: i64, account_id: Option<i64>, message: 
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: message.reply_to_message_id,
+    quoted_passage: message.context.quoted_passage.clone(),
     via: message.via.clone(),
     reader_account: account_id,
     mode: serde_json::to_value(message.mode)
@@ -83,6 +84,7 @@ pub fn context(context: &InboundChatContext) -> Context {
     carries_file: context.carries_file,
     gathering: false,
     line: None,
+    place: context.place.as_ref().map(|place| json!(place)),
   }
 }
 
@@ -101,9 +103,18 @@ pub fn file_item(file: &bmo_chat_client::MessageFile) -> FileItem {
   }
 }
 
-/// The message as the receiving side hands it back once kept.
-fn handed(inbound: &Inbound, files: Vec<bmo_chat_client::MessageFile>, room: RoomFacts) -> HandedMessage {
-  HandedMessage {
+/// The message as the receiving side hands it back once kept, or why its read mode names none the protocol knows.
+fn handed(
+  inbound: &Inbound,
+  files: Vec<bmo_chat_client::MessageFile>,
+  room: RoomFacts,
+) -> Result<HandedMessage, WireError> {
+  let mode = inbound.mode.clone().unwrap_or_else(|| "direct".to_owned());
+  let mode = serde_json::from_value(serde_json::json!(mode)).map_err(|why| {
+    failed(format!("the kept read mode `{mode}` is no mode the chat protocol knows: {why}"))
+  })?;
+
+  Ok(HandedMessage {
     origin: MessageOrigin::Live,
     sender_id: inbound.sender_id,
     sender_name: inbound.sender_name.clone(),
@@ -113,30 +124,27 @@ fn handed(inbound: &Inbound, files: Vec<bmo_chat_client::MessageFile>, room: Roo
     reply_to_message_id: inbound.reply_to_message_id,
     via: inbound.via.clone(),
     album: inbound.album,
-    mode: serde_json::from_value(serde_json::json!(
-      inbound.mode.clone().unwrap_or_else(|| "direct".to_owned())
-    ))
-    .unwrap_or(bmo_chat_client::ChatVoice::Direct),
+    mode,
     context: InboundChatContext::default(),
     room,
     files,
     gathering: false,
     gather_failure: None,
-  }
+  })
 }
 
 impl Receiver {
   // The room as the hand-over says it, or as its road says it where the hand-over says nothing.
-  async fn room_of(&self, room_id: i64, facts: RoomFacts) -> Room {
+  async fn room_of(&self, room_id: i64, facts: RoomFacts) -> Result<Room, String> {
     if facts == RoomFacts::default() {
       return self.roads().room_facts(room_id).await;
     }
 
-    Room {
+    Ok(Room {
       identity: facts.identity,
       private_to: facts.private_to,
       sealed: false,
-    }
+    })
   }
 }
 
@@ -228,7 +236,12 @@ impl ChatReceiver for Receiver {
 
     // A room whose chosen providers do not name the road takes nothing it hands over (docs/receiver.md, 「A room's
     // chat providers」).
-    if !self.roads().admits(room_id, &message.via).await {
+    if !self
+      .roads()
+      .admits(room_id, &message.via)
+      .await
+      .map_err(|why| failed(NotReceived::from(why)))?
+    {
       untaken(room_id, &message.via);
 
       return Ok(HeldMessage {
@@ -265,7 +278,10 @@ impl ChatReceiver for Receiver {
 
     // A room nothing holds is taken only as the keeping choice of the person whose account read it says, else the
     // service's, the owner's own commands in it always (docs/receiver.md, 「Keeping a room never added」).
-    let room = self.room_of(room_id, message.room).await;
+    let room = self
+      .room_of(room_id, message.room)
+      .await
+      .map_err(|why| failed(NotReceived::from(why)))?;
 
     self.admin_senders().read(self).await;
     let unkept = self
@@ -333,6 +349,7 @@ impl ChatReceiver for Receiver {
 
       if let Some(carried) = carried {
         let delivery = Delivery {
+          quoted_passage: None,
           chat_id: room_id,
           message_id,
           reply_to: said.reply_to_message_id,
@@ -371,6 +388,7 @@ impl ChatReceiver for Receiver {
     // The files a gathering promised go to the room's other providers once they stand.
     if patch.gather_failure.is_none() && !patch.files.is_empty() {
       let delivery = Delivery {
+        quoted_passage: None,
         chat_id: room_id,
         message_id,
         reply_to: inbound.reply_to_message_id,
@@ -385,16 +403,16 @@ impl ChatReceiver for Receiver {
 
       self.speech().deliver(&delivery).await;
     }
-    let room = self.roads().room_facts(room_id).await;
+    let room = self.roads().room_facts(room_id).await.map_err(failed)?;
 
-    Ok(handed(
+    handed(
       &inbound,
       patch.files,
       RoomFacts {
         identity: room.identity,
         private_to: room.private_to,
       },
-    ))
+    )
   }
 
   async fn avatars_changed(&self, change: AvatarChange) -> Result<(), WireError> {
@@ -647,14 +665,63 @@ async fn rows_message(
   Ok(crate::receiver::rows::message(receiver.db(), room_id, message_id, "").await?)
 }
 
+/// The chat services that call the receiver under a key of their own, which the web unit answers for: a key
+/// is admitted where the unit it belongs to holds `viewer` on every chat object of the receiver's for a read and
+/// `editor` for any other call, and, where the call names the account it acts for, acts for that account. A key the
+/// web unit does not know or does not answer for is not admitted, and nor is any in standalone mode, where no
+/// web unit stands.
+struct ChatCallers {
+  receiver: Receiver,
+}
+
+#[async_trait]
+impl Callers for ChatCallers {
+  async fn admits(&self, key: &str, call: &Call<'_>) -> bool {
+    if !self.receiver.platform_mode().judges() {
+      return false;
+    }
+
+    let relation = crate::routes::keys::relation_of(call.method);
+    let web = &self.receiver.units().web;
+    let held = |verdict: Option<receiver_ports::web::Verdict>| {
+      verdict.is_some_and(|verdict| verdict.caller.is_some() && verdict.holds)
+    };
+
+    if !held(web.caller_verdict(key, relation, crate::routes::keys::CHAT, None).await.ok()) {
+      return false;
+    }
+
+    match call.acting {
+      None => true,
+      Some(acting) => match acting.trim().parse::<i64>() {
+        Ok(account) => held(
+          web
+            .caller_verdict(
+              key,
+              relation,
+              &crate::relations::person(account),
+              Some(&crate::relations::user(account)),
+            )
+            .await
+            .ok(),
+        ),
+        Err(_) => false,
+      },
+    }
+  }
+}
+
 /// The chat services' receiving-side routes over this receiver, answering only a request that carries the
-/// receiver's token. They stand under `/chat`, so a provider's base address names that prefix and the
-/// receiver's own `/rooms` stays its own. An empty token is no credential: under one every request is refused, an
-/// empty bearer among them.
+/// receiver's token or the key of a chat service the web unit says may call it. They stand under `/chat`, so a
+/// provider's base address names that prefix and the receiver's own `/rooms` stays its own. An empty token is no
+/// credential: under one an empty bearer, or none, is refused.
 pub fn routes(receiver: Receiver, token: impl Into<String>) -> axum::Router {
   let token = token.into();
   let empty = token.trim().is_empty();
-  let routes = axum::Router::new().nest("/chat", receiver_router(Arc::new(receiver), token));
+  let admission = Admission::token(token).with_callers(Arc::new(ChatCallers {
+    receiver: receiver.clone(),
+  }));
+  let routes = axum::Router::new().nest("/chat", receiver_router(Arc::new(receiver), admission));
 
   if empty {
     return routes.layer(axum::middleware::from_fn(no_credential));
@@ -663,12 +730,23 @@ pub fn routes(receiver: Receiver, token: impl Into<String>) -> axum::Router {
   routes
 }
 
-// Every request refused, as one carrying no token the receiver knows.
+// Every request that carries no bearer, or an empty one, refused as one carrying no token the receiver knows.
 async fn no_credential(
-  _request: axum::extract::Request,
-  _next: axum::middleware::Next,
+  request: axum::extract::Request,
+  next: axum::middleware::Next,
 ) -> axum::response::Response {
   use axum::response::IntoResponse;
+  use headers::authorization::Bearer;
+  use headers::{Authorization, HeaderMapExt};
+
+  let carried = request
+    .headers()
+    .typed_get::<Authorization<Bearer>>()
+    .is_some_and(|Authorization(bearer)| !bearer.token().is_empty());
+
+  if carried {
+    return next.run(request).await;
+  }
 
   let error = WireError::new(ErrorCode::Unauthorized, "The bearer token is missing or wrong.");
 

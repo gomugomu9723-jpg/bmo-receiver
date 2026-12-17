@@ -16,7 +16,7 @@ use crate::wire::{ListedPage, Page, WireError};
 const SCHEMAS: &str = "/components/schemas";
 
 const DESCRIPTION: &str = "The chat receiver: the rooms and their messages, the rules, rights and windows of each \
-  room, the envelope a turn goes out in, and the waking of the agents a room's words, a quiet instruction or a \
+  room, the envelope a round goes out in, and the waking of the agents a room's words, a quiet instruction or a \
   job's end calls for. Every route answers in the common wire format: camelCase keys, times as integers of epoch \
   milliseconds, rooms, messages and people as signed 64-bit integers, lists as pages of items and more, and every \
   failure as a non-2xx answer carrying code and error. The routes a chat provider hands messages over on stand \
@@ -211,6 +211,17 @@ pub fn openapi() -> Value {
     None,
     vec![(200, json_answer::<Health>(&mut generator))],
     vec!["bad-request", "unauthorized", "failed"]
+  );
+  add!(
+    "GET",
+    "/owner",
+    "owner",
+    "Rooms",
+    "The owner as a sender: the number every road knows him by.",
+    vec![],
+    None,
+    vec![(200, json_answer::<Owner>(&mut generator))],
+    vec!["unauthorized", "failed"]
   );
   add!(
     "GET",
@@ -725,7 +736,7 @@ pub fn openapi() -> Value {
     "/rooms/{roomId}/own-program",
     "setOwnProgram",
     "Rooms",
-    "Sets whether a room keeps a program of its own: every supervisor's turns there go on a lane and a session of the room's own from its next turn.",
+    "Sets whether a room keeps a program of its own: every supervisor's rounds there go on a lane and a session of the room's own from its next round.",
     vec![path_parameter("roomId"), parameter("account", "integer", false)],
     Some(generator.subschema_for::<OwnProgram>()),
     vec![(200, json_answer::<OwnProgram>(&mut generator))],
@@ -744,10 +755,25 @@ pub fn openapi() -> Value {
   );
   add!(
     "PUT",
+    "/rooms/{roomId}/avatar-mode",
+    "setAvatarMode",
+    "Rooms",
+    "Sets a room's avatar switch, whether an agent's words may go out in a person's own messenger account there, by an account that governs it.",
+    vec![
+      path_parameter("roomId"),
+      parameter("by", "string", true),
+      parameter("account", "integer", false)
+    ],
+    Some(generator.subschema_for::<AvatarMode>()),
+    vec![(200, json_answer::<AvatarMode>(&mut generator))],
+    vec!["unauthorized", "bad-request", "not-room-leader", "not-found", "failed"]
+  );
+  add!(
+    "PUT",
     "/rooms/{roomId}/brief",
     "setRoomBrief",
     "Rooms",
-    "Sets a room's brief, which rides that room's turns alone, or takes it away with null.",
+    "Sets a room's brief, which rides that room's rounds alone, or takes it away with null.",
     vec![path_parameter("roomId"), parameter("account", "integer", false)],
     Some(generator.subschema_for::<RoomBrief>()),
     vec![(200, json_answer::<RoomBrief>(&mut generator))],
@@ -1337,7 +1363,7 @@ pub fn openapi() -> Value {
     "/accounts/{account}/removal",
     "accountRemoval",
     "Rooms",
-    "What an account's removal would take now, by kind, every kind named; nothing written. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+    "What an account's removal would take now, by kind, every kind named; nothing written. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
     vec![path_parameter("account")],
     None,
     vec![(200, json_answer::<RemovalCounts>(&mut generator))],
@@ -1348,7 +1374,7 @@ pub fn openapi() -> Value {
     "/accounts/{account}",
     "removeAccount",
     "Rooms",
-    "An account removed for good: each of its private rooms removed whole, its memberships of every other room and its record identity taken; what it took, by kind. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+    "An account removed for good: each of its private rooms removed whole, its memberships of every other room and its record identity taken; what it took, by kind. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
     vec![path_parameter("account")],
     None,
     vec![(200, json_answer::<RemovalTaken>(&mut generator))],
@@ -1367,7 +1393,7 @@ pub fn openapi() -> Value {
     "/org-units/{unit}/removal",
     "orgUnitRemoval",
     "Rooms",
-    "What an organisation unit's removal would take: nothing, since the receiver keys nothing by one. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+    "What an organisation unit's removal would take: nothing, since the receiver keys nothing by one. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
     vec![path_parameter("unit"), parameter("company", "integer", false)],
     None,
     vec![(200, json_answer::<RemovalCounts>(&mut generator))],
@@ -1378,7 +1404,7 @@ pub fn openapi() -> Value {
     "/org-units/{unit}",
     "removeOrgUnit",
     "Rooms",
-    "An organisation unit's removal: nothing taken, since the receiver keys nothing by one. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+    "An organisation unit's removal: nothing taken, since the receiver keys nothing by one. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
     vec![path_parameter("unit"), parameter("company", "integer", false)],
     None,
     vec![(200, json_answer::<RemovalTaken>(&mut generator))],
@@ -1693,7 +1719,7 @@ pub fn openapi() -> Value {
     "/handoffs/{sessionId}",
     "handOff",
     "Handoffs",
-    "A standing session, named as the agency names it, asked for its handoff file ahead of a fresh session, kept for that session's first turn.",
+    "A standing session, named as the agency names it, asked for its handoff file ahead of a fresh session, kept for that session's first round.",
     vec![name_parameter("sessionId")],
     Some(generator.subschema_for::<HandoffAsked>()),
     vec![(200, json_answer::<HandoffWritten>(&mut generator)), (204, empty_answer())],
@@ -1704,7 +1730,7 @@ pub fn openapi() -> Value {
     "/handovers/{agentName}",
     "handOver",
     "Handovers",
-    "An agent's one session asked to hand over at its next turn: it writes its handoff note and a fresh session opens on it.",
+    "An agent's one session asked to hand over at its next round: it writes its handoff note and a fresh session opens on it.",
     vec![name_parameter("agentName")],
     Some(generator.subschema_for::<HandoverAsked>()),
     vec![(202, json_answer::<HandoverPending>(&mut generator))],
@@ -1770,7 +1796,7 @@ pub fn openapi() -> Value {
     "/rooms/{roomId}/messages/{messageId}/reading",
     "readLine",
     "Voice briefing",
-    "A line's full reading, launched in the voice engine where none stands, answered as it stands there otherwise.",
+    "A line's full reading, made from the line's own words in the voice engine where none stands, answered as it stands there otherwise.",
     vec![
       path_parameter("roomId"),
       path_parameter("messageId"),
@@ -1890,7 +1916,7 @@ pub fn openapi() -> Value {
     "/rounds/pipeline",
     "roundPipeline",
     "Rounds",
-    "For a room and the rounds named, or its newest rounds where none is named, every row each round's instruction pipeline wrote.",
+    "For a room and the rounds named, or its newest rounds where none is named, every row each round's log wrote.",
     vec![
       parameter("room", "integer", true),
       parameter("rounds", "string", false),
@@ -1899,72 +1925,6 @@ pub fn openapi() -> Value {
     None,
     vec![(200, json_answer::<Page<RoundPipeline>>(&mut generator))],
     vec!["unauthorized", "bad-request", "failed"]
-  );
-  add!(
-    "GET",
-    "/instruction-stages",
-    "instructionChains",
-    "Instruction",
-    "Every row of the instruction stage table, the policy's and each supervisor's own; for a supervisor named, the one row it reads.",
-    vec![parameter("agentName", "string", false)],
-    None,
-    vec![(200, json_answer::<Page<InstructionChain>>(&mut generator))],
-    vec!["unauthorized", "failed"]
-  );
-  add!(
-    "PUT",
-    "/instruction-stages/{agentName}",
-    "setInstructionChain",
-    "Instruction",
-    "A supervisor's chain of instruction stages set by the console.",
-    vec![name_parameter("agentName")],
-    Some(generator.subschema_for::<InstructionChainSet>()),
-    vec![(200, json_answer::<InstructionChain>(&mut generator))],
-    vec!["unauthorized", "bad-request", "failed"]
-  );
-  add!(
-    "DELETE",
-    "/instruction-stages/{agentName}",
-    "removeInstructionChain",
-    "Instruction",
-    "A supervisor's chain taken away, the supervisor reading the policy's again.",
-    vec![name_parameter("agentName")],
-    None,
-    vec![(204, empty_answer())],
-    vec!["unauthorized", "not-found", "failed"]
-  );
-  add!(
-    "GET",
-    "/instruction-texts",
-    "instructionTexts",
-    "Instruction",
-    "A supervisor's catalogue of questions, or the policy's alone where none is named.",
-    vec![parameter("agentName", "string", false)],
-    None,
-    vec![(200, json_answer::<Page<InstructionText>>(&mut generator))],
-    vec!["unauthorized", "failed"]
-  );
-  add!(
-    "PUT",
-    "/instruction-texts/{agentName}/{name}",
-    "setInstructionText",
-    "Instruction",
-    "A question's text set by the console for a supervisor.",
-    vec![name_parameter("agentName"), name_parameter("name")],
-    Some(generator.subschema_for::<InstructionTextSet>()),
-    vec![(200, json_answer::<InstructionText>(&mut generator))],
-    vec!["unauthorized", "bad-request", "failed"]
-  );
-  add!(
-    "DELETE",
-    "/instruction-texts/{agentName}/{name}",
-    "removeInstructionText",
-    "Instruction",
-    "The console's text of a supervisor's question taken away.",
-    vec![name_parameter("agentName"), name_parameter("name")],
-    None,
-    vec![(204, empty_answer())],
-    vec!["unauthorized", "not-found", "conflict", "failed"]
   );
   add!(
     "POST",
@@ -2131,7 +2091,7 @@ pub fn openapi() -> Value {
     "removeSupervisor",
     "Supervisors",
     "A supervisor taken out, the rooms naming it handed to the agency as shared; a seeded supervisor, the \
-     default answerer and one a turn holds are refused.",
+     default answerer and one a round holds are refused.",
     vec![
       name_parameter("supervisorName"),
       parameter("by", "string", false),

@@ -1,6 +1,6 @@
 //! What the receiver does as it starts, before it answers (docs/receiver.md, 「Where it stands」): the standing
 //! of one receiver on its configuration — its news heard by the event stream, its messages judged by the one
-//! rule, its turns handed to the one runner whose default answerer is the awake agent its registration marks as
+//! rule, its rounds handed to the one runner whose default answerer is the awake agent its registration marks as
 //! the default, and its rows handed over by the one instruction pass — and the start's work: the data root's
 //! folders made, the cache warmer told of the consumer and its one target, and the agency told of the three
 //! hooks the receiver answers. Every start reaches these, so what the units are told of this service is what is
@@ -18,7 +18,6 @@ use crate::chat::around::Around;
 use crate::chat::conversation::{Conversations, Timings};
 use crate::chat::cut_off::CutOffs;
 use crate::chat::instructions::{Pass, Rooms};
-use crate::chat::logins::Logins;
 use crate::chat::overtime::Overtime;
 use crate::chat::reset::Resets;
 use crate::chat::restart::keep as keep_restart;
@@ -145,7 +144,7 @@ pub async fn settle(receiver: &Receiver, consumer: &str, listen: &str, token: &s
 }
 
 /// The receiver as a running service stands it: on its configuration's database, hearing its news on the
-/// event stream, judging every message by the one rule, handing every woken turn to the one runner whose
+/// event stream, judging every message by the one rule, handing every woken round to the one runner whose
 /// default answerer is the awake agent its registration marks as the default, and handing every agent's rows
 /// to its conversations through the one instruction pass, with where a document reload reads what it names.
 /// Nothing is started here: the clocks are the service's, and a check runs one pass over the same standing.
@@ -161,7 +160,7 @@ pub struct Standing {
 impl Standing {
   /// The receiver standing on a connected database and its configuration.
   pub async fn stood(config: &Config, db: DatabaseConnection) -> Result<Self, String> {
-    let agency = Arc::new(HttpAgency::new(&config.agency));
+    let agency = Arc::new(HttpAgency::new(&config.reaching("agency", &config.agency)));
     let names = call_names(agency, &config.agent).await;
 
     let receiver = config.receiver(db, names);
@@ -209,7 +208,6 @@ pub fn hearing(standing: &Standing) -> Hearing {
     Arc::new(Resets::new(receiver.clone())),
     Arc::new(Reloads::new(receiver.clone(), standing.places.clone())),
     Arc::new(Rests::new(receiver.clone())),
-    Arc::new(Logins::new(receiver.clone())),
     Arc::new(Workers::new(receiver.clone())),
     Arc::new(Overtime::new(receiver.clone())),
     Arc::new(crate::road_facts::RoadChanges::new(receiver.clone())),
@@ -257,6 +255,7 @@ pub fn keep(standing: &Standing, left: Vec<crate::chat::double_slots::Held>) {
     crate::receiver::senders::match_every(&picturing).await;
   });
   crate::room_moves::keep(standing.receiver.clone());
+  crate::person_joins::keep(standing.receiver.clone());
   crate::open_files::keep();
   standing.pass.clone().keep();
   standing.conversations.clone().keep_clocks();

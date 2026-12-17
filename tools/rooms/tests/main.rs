@@ -10,7 +10,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -85,20 +85,19 @@ fn write_env(root: &Path, base: String) {
   .unwrap();
 }
 
-// The variables of a turn the receiver marked the owner's, or one it did not.
-fn turn(privileged: &str) -> BTreeMap<String, String> {
+// The variables of the round the call is made in.
+fn line() -> BTreeMap<String, String> {
   BTreeMap::from([
-    ("BMO_TURN_CHAT".to_owned(), ROOM.to_string()),
-    ("BMO_TURN_MESSAGES".to_owned(), "7".to_owned()),
-    ("BMO_TURN_PRIVILEGED".to_owned(), privileged.to_owned()),
+    ("BMO_RUN_CHAT".to_owned(), ROOM.to_string()),
+    ("BMO_RUN_MESSAGES".to_owned(), "7".to_owned()),
   ])
 }
 
-// A call's record: the data root naming the stood receiver, and the turn the call is made in.
-fn record(data_root: &Path, privileged: &str) -> Session {
+// A call's record: the data root naming the stood receiver, and the round the call is made in.
+fn record(data_root: &Path) -> Session {
   Session {
     data_root: data_root.to_path_buf(),
-    run_variables: turn(privileged),
+    run_variables: line(),
     ..Session::default()
   }
 }
@@ -136,7 +135,7 @@ async fn one_supervisor_is_added_to_a_room_or_taken_off_it_and_no_whole_list_is_
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
   write_env(data.path(), base);
-  let session = record(data.path(), "0");
+  let session = record(data.path());
 
   let added =
     call(&session, "room_supervisor_add", json!({ "roomId": ROOM, "supervisor": "agent-b" })).await;
@@ -161,27 +160,12 @@ async fn one_supervisor_is_added_to_a_room_or_taken_off_it_and_no_whole_list_is_
 }
 
 #[tokio::test]
-async fn a_call_that_is_not_the_owners_word_is_refused_before_any_room_is_asked() {
-  let book = Book::default();
-  let base = stood(book.clone()).await;
-  let data = tempdir().unwrap();
-  write_env(data.path(), base);
-  let session = record(data.path(), "0");
-
-  let answered = call(&session, "room_add", json!({ "provider": "telegram", "roomId": 5 })).await;
-
-  assert!(answered.is_error, "{}", answered.plain());
-  assert!(answered.plain().contains("not the owner's"), "{}", answered.plain());
-  assert!(taken(&book).is_empty(), "a room was asked of the receiver: {:?}", taken(&book));
-}
-
-#[tokio::test]
 async fn the_room_named_is_added_through_the_receivers_own_route() {
   let book = Book::default();
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
   write_env(data.path(), base);
-  let session = record(data.path(), "1");
+  let session = record(data.path());
 
   let answered = call(&session, "room_add", json!({ "provider": "telegram", "roomId": 5 })).await;
 
@@ -208,7 +192,7 @@ async fn a_room_added_already_is_refused_in_the_receivers_own_words() {
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
   write_env(data.path(), base);
-  let session = record(data.path(), "1");
+  let session = record(data.path());
 
   let answered = call(&session, "room_add", json!({ "provider": "telegram", "roomId": 5 })).await;
 
@@ -276,7 +260,7 @@ async fn a_room_not_named_exactly_lists_the_providers_rooms_and_contacts_by_name
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
   write_env(data.path(), base);
-  let session = record(data.path(), "1");
+  let session = record(data.path());
 
   let answered = call(&session, "room_add", json!({ "provider": "telegram" })).await;
 
@@ -294,7 +278,7 @@ async fn a_room_not_named_exactly_lists_the_providers_rooms_and_contacts_by_name
 }
 
 #[tokio::test]
-async fn a_noun_step_acts_as_the_turns_agent_and_a_call_in_no_agents_turn_is_refused() {
+async fn a_noun_step_acts_as_the_rounds_agent_and_a_call_in_no_agents_round_is_refused() {
   let book = Book::default();
 
   book.answers.lock().unwrap().insert(
@@ -311,18 +295,70 @@ async fn a_noun_step_acts_as_the_turns_agent_and_a_call_in_no_agents_turn_is_ref
   let data = tempdir().unwrap();
   write_env(data.path(), base);
 
-  let mut session = record(data.path(), "0");
+  let mut session = record(data.path());
   let alone = call(&session, "default_answerer", json!({ "step": "show" })).await;
 
   assert!(alone.is_error, "{}", alone.plain());
-  assert!(alone.plain().contains("stands in no agent's turn"), "{}", alone.plain());
+  assert!(alone.plain().contains("stands in no agent's round"), "{}", alone.plain());
   assert!(taken(&book).is_empty(), "nothing is asked of the receiver");
 
-  session.run_variables.insert("BMO_TURN_AGENT".to_owned(), "agent-a".to_owned());
+  session.run_variables.insert("BMO_RUN_AGENT".to_owned(), "agent-a".to_owned());
 
   let shown = call(&session, "default_answerer", json!({ "step": "show" })).await;
   let paths: Vec<String> = taken(&book).into_iter().map(|(path, _)| path).collect();
 
   assert!(!shown.is_error, "{}", shown.plain());
   assert_eq!(paths, vec!["/acting-account", "/default-answerer"]);
+}
+
+// A receiver that takes the bearers named alone, every bearer a call carried kept in order.
+async fn taking(bearers: &'static [&'static str], carried: Arc<Mutex<Vec<String>>>) -> String {
+  let answered = move |headers: HeaderMap| {
+    let carried = carried.clone();
+
+    async move {
+      let bearer = headers.get("authorization").and_then(|value| value.to_str().ok()).unwrap_or_default();
+      let bearer = bearer.strip_prefix("Bearer ").unwrap_or_default().to_owned();
+      let status = if bearers.contains(&bearer.as_str()) { StatusCode::OK } else { StatusCode::FORBIDDEN };
+
+      carried.lock().unwrap().push(bearer);
+
+      (status, Json(json!({})))
+    }
+  };
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let base = format!("http://{}", listener.local_addr().unwrap());
+
+  tokio::spawn(async move { axum::serve(listener, Router::new().fallback(answered)).await.unwrap() });
+
+  base
+}
+
+#[tokio::test]
+async fn a_call_goes_under_the_agencys_key_and_once_more_under_the_token_where_the_key_is_refused() {
+  for (bearers, expected) in [
+    (&["key-of-the-agency"] as &[&str], vec!["key-of-the-agency"]),
+    (&[TOKEN], vec!["key-of-the-agency", TOKEN]),
+  ] {
+    let carried = Arc::new(Mutex::new(Vec::new()));
+    let data = tempdir().unwrap();
+
+    write_env(data.path(), taking(bearers, carried.clone()).await);
+    std::fs::create_dir_all(data.path().join("env/identity")).unwrap();
+    std::fs::write(data.path().join("env/identity/agency.token"), "key-of-the-agency\n").unwrap();
+
+    let answer = call(
+      &record(data.path()),
+      "room_supervisor_add",
+      json!({ "roomId": ROOM, "supervisor": "agent-a" }),
+    )
+    .await;
+
+    assert_eq!(
+      *carried.lock().unwrap(),
+      expected,
+      "{}",
+      serde_json::to_string(&answer).unwrap_or_default()
+    );
+  }
 }

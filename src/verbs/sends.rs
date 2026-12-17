@@ -1,7 +1,7 @@
 //! What a send of the receiver's command line, and a send asked of the running receiver, stands on (docs/messages.md,
 //! 「What an agent can send back」): the road the room is answered on, asked before anything is sent — the road
-//! its caller's turn is read on where that road answers in the room, the room's own otherwise — the agent whose
-//! turn asks it, who sends only into a room it answers and only where its role gives sending, and whether the
+//! its caller's round is read on where that road answers in the room, the room's own otherwise — the agent whose
+//! round asks it, who sends only into a room it answers and only where its role gives sending, and whether the
 //! road performs the verb at all, as its chat service declares. A read-only room takes no send at all
 //! (docs/receiver.md, 「A read-only room」). A refusal is the road's one sentence, and nothing is sent. Every send
 //! goes through bmo-chat-client to the chat service the room's road names, or is kept in the room's own record
@@ -62,20 +62,26 @@ pub enum NotSent {
   Failed(String),
 }
 
-/// What sending stands on: the receiver's own lines, and the agent whose turn asks with the road the caller was
-/// told the turn is read on.
+impl From<String> for NotSent {
+  fn from(why: String) -> Self {
+    Self::Failed(why)
+  }
+}
+
+/// What sending stands on: the receiver's own lines, and the agent whose round asks with the road the caller was
+/// told the round is read on.
 #[derive(Clone)]
 pub struct Sends {
   receiver: Receiver,
-  turn_agent: Option<String>,
+  round_agent: Option<String>,
   via: Option<String>,
 }
 
 impl Sends {
-  pub fn new(receiver: Receiver, turn_agent: Option<String>, via: Option<String>) -> Self {
+  pub fn new(receiver: Receiver, round_agent: Option<String>, via: Option<String>) -> Self {
     Self {
       receiver,
-      turn_agent,
+      round_agent,
       via,
     }
   }
@@ -99,13 +105,13 @@ impl Sends {
     self.receiver.speech().clone()
   }
 
-  /// The agent whose turn asks the sends, none for a send no agent's turn makes.
-  pub fn turn_agent(&self) -> Option<&str> {
-    self.turn_agent.as_deref()
+  /// The agent whose round asks the sends, none for a send no agent's round makes.
+  pub fn round_agent(&self) -> Option<&str> {
+    self.round_agent.as_deref()
   }
 
-  /// The road a room's send of a verb goes out on — the one its turn answers on, given the road the caller
-  /// named — speaking as the agent whose turn it is, or the one sentence saying why it cannot go there.
+  /// The road a room's send of a verb goes out on — the one its round answers on, given the road the caller
+  /// named — speaking as the agent whose round it is, or the one sentence saying why it cannot go there.
   pub async fn road(&self, chat_id: i64, verb: &str) -> Result<Going, VerbError> {
     let Some(road) = self.sending(chat_id, verb).await? else {
       return Err(VerbError::Refused(no_road(chat_id)));
@@ -113,7 +119,7 @@ impl Sends {
 
     // The delegation chain keeps a supervisor's sends off a chat service its account may not use, as it keeps its
     // words (docs/wake.md, 「Who reaches the session」).
-    if let Some(agent) = self.turn_agent()
+    if let Some(agent) = self.round_agent()
       && let Some(why) = crate::receiver::chain::bars_agent(&self.receiver, agent, &road).await
     {
       return Err(VerbError::Refused(format!("Nothing was sent to chat {chat_id}: {why}.")));
@@ -125,25 +131,12 @@ impl Sends {
     })
   }
 
-  /// The road a room's send of a verb goes out on in the road's own voice, whoever's turn it is: a line that
-  /// stands without any agent's turn, such as one said straight to the owner.
-  pub async fn own_road(&self, chat_id: i64, verb: &str) -> Result<Going, VerbError> {
-    let Some(road) = self.sending(chat_id, verb).await? else {
-      return Err(VerbError::Refused(no_road(chat_id)));
-    };
-
-    Ok(Going {
-      road,
-      speaker: None,
-    })
-  }
-
   /// The room's own road for a send of a verb in the road's own voice, whatever road the caller named: where a
   /// line the room's record could not take must still reach the room.
   pub async fn room_road(&self, chat_id: i64, verb: &str) -> Result<Going, VerbError> {
     self.writable(chat_id).await?;
 
-    let Some(road) = self.receiver.roads().answering(chat_id, None).await else {
+    let Some(road) = self.receiver.roads().answering(chat_id, None).await? else {
       return Err(VerbError::Refused(no_road(chat_id)));
     };
     let facts = self.receiver.roads().facts(&road).await;
@@ -160,7 +153,7 @@ impl Sends {
 
   /// The verbs the road that answers in a room performs, which says what a document read there may teach.
   pub async fn answering_can(&self, chat_id: i64) -> Result<Vec<String>, VerbError> {
-    let Some(road) = self.receiver.roads().sending(chat_id, self.via.as_deref()).await else {
+    let Some(road) = self.receiver.roads().sending(chat_id, self.via.as_deref()).await? else {
       return Err(VerbError::Refused(no_road(chat_id)));
     };
 
@@ -200,7 +193,14 @@ impl Sends {
       .unwrap_or_else(|| self.receiver.default_answerer());
     let voice = match sent.voice {
       Some(voice) => Some(voice),
-      None => added::voice_in(self.receiver.roads(), key, chat_id).await,
+      None => match added::voice_in(self.receiver.roads(), key, chat_id).await {
+        Ok(voice) => voice,
+        Err(why) => {
+          eprintln!("chat {chat_id}: a send on {key} was not kept: {why}");
+
+          return;
+        }
+      },
     };
     let text = kept_words(request);
     let line = KeptLine {
@@ -227,10 +227,13 @@ impl Sends {
         }
 
         // The line reaches the room's other agents as every message filed in it does.
-        let room = self.receiver.roads().room_facts(chat_id).await;
-
-        if let Err(why) = self.receiver.filed(chat_id, message_id, key, room).await {
-          eprintln!("chat {chat_id}: a send on {key} was not handed to the receiver: {why}");
+        match self.receiver.roads().room_facts(chat_id).await {
+          Ok(room) => {
+            if let Err(why) = self.receiver.filed(chat_id, message_id, key, room).await {
+              eprintln!("chat {chat_id}: a send on {key} was not handed to the receiver: {why}");
+            }
+          }
+          Err(why) => eprintln!("chat {chat_id}: a send on {key} was not handed to the receiver: {why}"),
         }
       }
       Err(why) => eprintln!("chat {chat_id}: a send on {key} was not kept: {why}"),
@@ -268,7 +271,7 @@ impl Sends {
   async fn sending(&self, chat_id: i64, verb: &str) -> Result<Option<Road>, VerbError> {
     self.writable(chat_id).await?;
 
-    let road = self.receiver.roads().sending(chat_id, self.via.as_deref()).await;
+    let road = self.receiver.roads().sending(chat_id, self.via.as_deref()).await?;
 
     let Some(road) = road else { return Ok(None) };
     let facts = self.receiver.roads().facts(&road).await;
@@ -281,13 +284,13 @@ impl Sends {
   }
 
   // Who a send goes out as, or why it may not go: an agent sends only into a room it answers, and in its own
-  // turn only where its role gives sending. The default answerer is the road's own voice and names no speaker.
+  // round only where its role gives sending. The default answerer is the road's own voice and names no speaker.
   async fn sender(&self, chat_id: i64) -> Result<Option<Speaker>, VerbError> {
     let default = wake::agents::default_designated(&self.receiver).await.ok();
     let default = default
       .map(|designated| designated.name)
       .unwrap_or_else(|| self.receiver.default_answerer());
-    let agent = self.turn_agent.clone().unwrap_or_else(|| default.clone());
+    let agent = self.round_agent.clone().unwrap_or_else(|| default.clone());
     let named = wake::agents::named_designated(&self.receiver, chat_id, crate::listings::Asked::Send)
       .await
       .ok();
@@ -309,7 +312,7 @@ impl Sends {
       return Err(VerbError::Refused(SendRefusal::AnotherAgentsRoom { agent: name }.to_string()));
     }
 
-    if self.turn_agent.is_some() && !self.sends(&agent).await {
+    if self.round_agent.is_some() && !self.sends(&agent).await {
       return Err(VerbError::Refused(SendRefusal::RoleWithoutSends { agent: name }.to_string()));
     }
 
@@ -350,7 +353,7 @@ impl Sends {
         .publish(&crate::events::message_changed(request.room_id, message_id));
       // What each provider took the act is said in the log there; the send itself went, since the record kept it.
       let tags = wake::agents::name_tags(&self.receiver).await;
-      let holders = wake::agents::service_holders(&self.receiver, request.room_id).await;
+      let holders = wake::agents::service_holders(&self.receiver, request.room_id).await?;
       let _ = providers::carry_act(
         db,
         self.receiver.roads(),
@@ -369,6 +372,7 @@ impl Sends {
       });
     }
 
+    let room = self.receiver.roads().room_facts(request.room_id).await?;
     let text = kept_words(request);
     let name = match &going.speaker {
       Some(speaker) => speaker.name.clone(),
@@ -379,7 +383,7 @@ impl Sends {
         .await
         .ok()
         .flatten(),
-      None => self.receiver.roads().identity_in(request.room_id).await,
+      None => self.receiver.roads().identity_in(request.room_id).await?,
     };
     let agent = going
       .speaker
@@ -415,13 +419,12 @@ impl Sends {
 
     // The line reaches the room's other agents as every message filed in it does: a call by name or a reply to
     // one of their words wakes them there (docs/wake.md, 「Who is woken」).
-    let room = self.receiver.roads().room_facts(request.room_id).await;
-
     if let Err(why) = self.receiver.filed(request.room_id, message_id, Road::Record.key(), room).await {
       eprintln!("chat {}: a send was not handed to the receiver: {why}", request.room_id);
     }
 
     let delivery = Delivery {
+      quoted_passage: None,
       chat_id: request.room_id,
       message_id,
       reply_to: request.reply_to_message_id,
@@ -445,10 +448,10 @@ impl Sends {
   async fn carried(&self, key: &str, going: &Going, asked: &ChatSendRequest) -> Result<Sent, NotSent> {
     let mode = match asked.mode {
       Some(mode) => Some(mode),
-      None => added::voice_in(self.receiver.roads(), key, asked.room_id).await,
+      None => added::voice_in(self.receiver.roads(), key, asked.room_id).await?,
     };
 
-    if mode != Some(ChatVoice::HumanReader) && self.receiver.roads().reads_only(key, asked.room_id).await {
+    if mode != Some(ChatVoice::HumanReader) && self.receiver.roads().reads_only(key, asked.room_id).await? {
       return Err(NotSent::Refused(
         SendRefusal::ReadOnlyRoom {
           room: asked.room_id,
@@ -473,6 +476,7 @@ impl Sends {
         None => Some(crate::receiver::wake::agents::prefix_of(&self.receiver, &agent).await),
       },
       reply_to_message_id: asked.reply_to_message_id,
+      quoted_passage: asked.quoted_passage.clone(),
       account_id: asked.account_id,
       messenger_account: None,
     };
@@ -585,19 +589,6 @@ pub fn verb_refusal(label: &str, verb: &str) -> String {
     verb: capability(verb),
   }
   .to_string()
-}
-
-/// Pictures of which none went, said with each one's address and why.
-pub fn pictures_refusal(label: &str, missed: &[MissedPicture]) -> String {
-  std::iter::once(
-    SendRefusal::NoPicture {
-      road: label.to_string(),
-    }
-    .to_string(),
-  )
-  .chain(missed.iter().map(|missed| format!("{}: {}", missed.address, missed.reason)))
-  .collect::<Vec<_>>()
-  .join("\n")
 }
 
 /// A verb as the chat protocol names it, for the sentence refusing one a road does not perform.

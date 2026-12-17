@@ -1,5 +1,5 @@
 //! The cache warmer's touch of a quiet room's session (docs/bmo-window.md, 「The touch」; docs/boundary-api.md,
-//! 「The cache warmer」): the touch is a turn of the room the default answerer's session last stood
+//! 「The cache warmer」): the touch is a round of the room the default answerer's session last stood
 //! in, handed the keepalive prompt; it goes in only where nothing else of the conversation stands, and the answer
 //! to the warmer's ping names which of the four it was — warmed, busy, skipped with a code, or failed with a
 //! reason.
@@ -11,17 +11,13 @@ use receiver_codes::SkipReason;
 use receiver_policy::keepalive::KEEPALIVE;
 use receiver_policy::providers::PROVIDERS;
 
-use receiver_ports::gate::TurnEvent;
-
 use super::ask::Carry;
 use super::cache::active_route;
 use super::conversation::{Asking, BoxFuture, Carrying, Conversations, Follower, Held, unified_session};
-use super::prompt::{quiet_room, recent_lines};
 use super::turnover::last_launch_key;
-use super::window::{Material, composed, select};
 use crate::now_ms;
+use crate::receiver::Receiver;
 use crate::receiver::wake::rest;
-use crate::receiver::{Inbound, Receiver, Room};
 use crate::store::{Fault, settings};
 
 /// What the warmer's ping names the touch of: the consumer, the target, its subject and its kind, when it fell
@@ -69,13 +65,12 @@ pub struct TouchAnswer {
   pub reason: Option<String>,
 }
 
-/// The launch the agent's one session last stood on: the room it stood in, whether every word of it was the
-/// owner's, whether the room's tools were on, and when it went out, in epoch milliseconds.
+/// The launch the agent's one session last stood on: the room it stood in, whether the room's tools were on, and
+/// when it went out, in epoch milliseconds.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastLaunch {
   pub chat_id: i64,
-  pub privileged: bool,
   #[serde(default)]
   pub tools_allowed: bool,
   #[serde(default)]
@@ -174,12 +169,22 @@ pub async fn touch(
   }
 
   // A session past its cache lifetime stays as it stands: waking it pays its whole prefix again for nothing.
-  if super::cache::expired(db, agent).await {
-    return TouchAnswer {
-      outcome: TouchOutcome::Skipped,
-      code: Some(SkipReason::Expired),
-      reason: Some("the session's cache lifetime passed".to_owned()),
-    };
+  match super::cache::expired(db, agent).await {
+    Ok(false) => {}
+    Ok(true) => {
+      return TouchAnswer {
+        outcome: TouchOutcome::Skipped,
+        code: Some(SkipReason::Expired),
+        reason: Some("the session's cache lifetime passed".to_owned()),
+      };
+    }
+    Err(why) => {
+      return TouchAnswer {
+        outcome: TouchOutcome::Failed,
+        code: None,
+        reason: Some(format!("the session's cache lifetime could not be read: {}", why.detail)),
+      };
+    }
   }
 
   let Some(last) = last_launch(db, agent).await else {
@@ -205,8 +210,8 @@ pub async fn touch(
     };
   }
 
-  // A touch writes the situation notes the session owes, and those turns are what keeps the prefix warm
-  // (docs/instruction.md, 「The situation note」): the keepalive prompt goes in only where no note's turn did.
+  // A touch writes the situation notes the session owes, and those rounds are what keeps the prefix warm
+  // (docs/instruction.md, 「The situation note」): the keepalive prompt goes in only where no note's round did.
   match conversations.owed_notes(None).await {
     Ok(0) => {}
     Ok(_) => {
@@ -225,47 +230,15 @@ pub async fn touch(
     }
   }
 
-  let room = quiet_room(receiver, chat_id).await.unwrap_or(Room::default());
-  let recent = recent_lines(receiver, receiver.deployment().owner_id, chat_id)
-    .await
-    .unwrap_or_default();
-  let empty: Vec<String> = vec![];
-  let none: Vec<Inbound> = vec![];
-  let none_events: Vec<TurnEvent> = vec![];
-  let said: Vec<String> = vec![KEEPALIVE.prompt.clone()];
-  let material = Material {
-    agent,
-    chat_id,
-    room,
-    messages: &none,
-    instructions: &empty,
-    said: &said,
-    events: &none_events,
-    recent: &recent,
-    holds: None,
-    round: None,
-    session: None,
-  };
-  let selection = match select(receiver, &material).await {
-    Ok(selection) => selection,
-    Err(why) => {
-      return TouchAnswer {
-        outcome: TouchOutcome::Failed,
-        code: None,
-        reason: Some(why.detail),
-      };
-    }
-  };
+  let line = super::instructions::plain(&KEEPALIVE.tag, &KEEPALIVE.prompt, now);
   let asking = Asking {
     chat_id,
     session: String::new(),
-    prompt: composed(&selection, &KEEPALIVE.prompt),
+    prompt: line,
     via: None,
-    privileged: last.privileged,
     answers: vec![],
     began: now,
-    context: selection.context.clone(),
-    thread_mark: None,
+    context: vec![],
     standing: false,
   };
   let held = Held {
@@ -274,7 +247,6 @@ pub async fn touch(
     session: None,
     account: None,
     context_tokens: None,
-    all_from_owner: last.privileged,
     replaced: vec![],
     last_consumed_id: None,
   };

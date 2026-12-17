@@ -36,6 +36,12 @@ impl std::fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+impl From<String> for Fault {
+  fn from(detail: String) -> Self {
+    Self::new(detail)
+  }
+}
+
 impl From<DbErr> for Fault {
   fn from(error: DbErr) -> Self {
     Self::new(format!("the receiver's database: {error}"))
@@ -145,13 +151,6 @@ pub async fn connect(address: &str, pool: PgPoolOptions) -> Result<DatabaseConne
   let pool = pool.connect_with(options(address)?).await?;
 
   Ok(SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
-}
-
-/// The same, connecting nothing until the first statement asks.
-pub fn connect_lazy(address: &str, pool: PgPoolOptions) -> Result<DatabaseConnection, sqlx::Error> {
-  Ok(SqlxPostgresConnector::from_sqlx_postgres_pool(
-    pool.connect_lazy_with(options(address)?),
-  ))
 }
 
 /// Work on the database run once more where it met a statement prepared before the database's shape

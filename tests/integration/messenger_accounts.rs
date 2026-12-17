@@ -50,6 +50,7 @@ fn said(account: Option<i64>, mode: Option<ChatVoice>, speaker: Option<&str>) ->
       text: "hello".into(),
       silent: false,
       fold: false,
+      mentions: Vec::new(),
     },
   );
 
@@ -339,6 +340,7 @@ async fn a_persons_words_and_acts_go_out_in_their_own_account_whatever_superviso
         },
       ] {
         let delivery = Delivery {
+          quoted_passage: None,
           chat_id: room,
           message_id: 5,
           reply_to: None,
@@ -420,6 +422,11 @@ async fn an_agents_send_in_a_persons_voice_names_its_owner_whatever_supervisors_
   let scratch = Scratch::new().await;
   let (front, _) = stood_in_rooms(&scratch, StandInChat::new(ROAD)).await;
   let receiver = front.receiver();
+
+  // The agent's words go out in its owner's own account in every room, which takes their avatar switch on.
+  for room in ROOMS {
+    bmo_receiver::roads::avatar::set(receiver.db(), room, true, 0).await.unwrap();
+  }
 
   for room in ROOMS {
     let mut request = ChatSendRequest::new(room, ChatSend::Typing { on: true });

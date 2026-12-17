@@ -19,17 +19,17 @@ pub struct Dialect {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
-  /// The key a turn and a send name it by.
+  /// The key a round and a send name it by.
   pub key: String,
   pub label: String,
-  /// The chat verbs a turn answering into it performs.
+  /// The chat verbs a send answering into it performs.
   pub can: Vec<String>,
   /// The range of room numbers the record gives, from the top down.
   pub rooms_from: i64,
   pub rooms_to: i64,
   /// The stickers the record keeps, each by its emoji.
   pub stickers: Vec<String>,
-  /// What a turn answering into it is told of who reads it.
+  /// What a send answering into it is told of who reads it.
   pub shows: String,
   pub document_kept: String,
   pub voice_kept: String,
@@ -64,6 +64,8 @@ pub struct Pictures {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gathering {
+  /// The head of the name of a sticker file that is an emoticon set among a message's words.
+  pub inline_emoticon_prefix: String,
   pub voice_name: String,
   pub video_name: String,
   pub video_fallback_extension: String,

@@ -1,5 +1,5 @@
 //! A room's record read through the fixed API (`docs/api.md`): the messages, the read marks, the people, the
-//! answerers and the readings a turn is held to, every one a resource read in the common wire format.
+//! answerers and the readings a round is held to, every one a resource read in the common wire format.
 
 use axum::http::StatusCode;
 use serde_json::json;
@@ -22,8 +22,8 @@ async fn a_rooms_record_answers_the_fields_the_api_names() {
       StatusCode::OK,
       json!({ "items": [json!({
         "id": 1, "room": 7, "senderId": OWNER, "senderName": "someone", "sentAt": 1_000,
-        "text": "words", "imagePath": null, "pictures": [], "albumPictures": null, "replyToMessageId": null, "answerSeconds": null,
-        "round": null, "album": null, "via": null, "readerAccount": null, "readCount": null, "agentName": null, "voice": null, "kind": null, "line": null, "editedAt": null, "deletedAt": null,
+        "text": "words", "imagePath": null, "pictures": [], "albumPictures": null, "replyToMessageId": null, "quotedPassage": null, "answerSeconds": null,
+        "round": null, "album": null, "via": null, "readerAccount": null, "readCount": null, "agentName": null, "voice": null, "kind": null, "line": null, "place": null, "editedAt": null, "deletedAt": null,
         "pinnedAt": null, "reactions": [], "forwardedFrom": null, "situation": null, "files": [],
       })], "more": false })
     ),

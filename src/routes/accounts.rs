@@ -15,13 +15,14 @@ use receiver_codes::{FixedLine, RoomAccountRefusal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::say::{Speaking, files_form, files_said, said, sendable, speakable};
+use super::say::{Speaking, files_form, files_said, mentions_in, said, sendable, speakable};
 use super::writable::WritableRoom;
 use super::{Answered, Refusal, Served, answered, code, query, read, refused, store};
 use crate::accounts::{self, Member, Privacy};
 use crate::receiver::{NotReceived, Receiver};
 use crate::roads::providers::SaidBy;
 use crate::routes::say::known;
+use bmo_chat_client::ChatMention;
 use receiver_ports::web::{EntryAct, EntryCheck};
 
 /// Words an account said in the console.
@@ -35,6 +36,12 @@ pub struct Words {
   text: String,
   #[serde(default)]
   reply_to: Option<Value>,
+  /// People the text names, as spans of the text as it was written.
+  #[serde(default)]
+  mentions: Vec<ChatMention>,
+  /// The part of the message answered that the words quote; a blank one is none.
+  #[serde(default)]
+  quoted_passage: Option<String>,
 }
 
 pub(super) fn reached(why: NotReceived) -> Refusal {
@@ -82,7 +89,8 @@ pub struct Naming {
 
 /// `PUT /accounts/{account}/identity`: the sender the account's words stand under, as `accounts::speaker` gives it,
 /// the owner's sender for the owner's account and its record identity, made where it does not stand, for any other;
-/// named where the body gives a name, and a missing body is an empty one.
+/// named where the body gives a name, and a missing body is an empty one. The console asks it for every new account,
+/// so the account's own tuple is written here ([`crate::relations::person_owned`]) and a call acting for it is let in.
 pub async fn identity(State(served): State<Served>, Path(account): Path<String>, body: Bytes) -> Answered {
   let account = account_key(&account)?;
   let asked = if body.iter().all(u8::is_ascii_whitespace) {
@@ -105,6 +113,8 @@ pub async fn identity(State(served): State<Served>, Path(account): Path<String>,
   if let Some(name) = name {
     accounts::name_identity(served.receiver.db(), sender, name).await.map_err(store)?;
   }
+
+  crate::relations::person_owned(&served.receiver, account).await.map_err(super::unit)?;
 
   answered(json!({ "account": account, "sender": sender }))
 }
@@ -509,7 +519,9 @@ pub async fn words(
   let receiver: Receiver = (*served.receiver).clone();
   let text = speakable(&receiver, room, &asked.text).await?;
   let speaking = speaker(&receiver, account, &name).await?;
-  let id = said(&receiver, room, &text, asked.reply_to.as_ref(), speaking).await?;
+  let mentions = mentions_in(&asked.text, &text, asked.mentions);
+  let quoted = asked.quoted_passage.filter(|passage| !passage.trim().is_empty());
+  let id = said(&receiver, room, &text, asked.reply_to.as_ref(), speaking, mentions, quoted).await?;
 
   Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }

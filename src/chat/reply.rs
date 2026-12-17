@@ -1,19 +1,19 @@
-//! A round's answer sent into its room (docs/receiver.md, 「The answer goes out」): the session's scaffolding and
-//! the send's own markers taken off, the dashes replaced, and sent on the road the turn
+//! The agent's own words sent into a room it answers (docs/receiver.md, 「The answer goes out」): the session's
+//! scaffolding and the send's own markers taken off, the dashes replaced, and sent on the road the round
 //! answers on — the one its words came in on where that road reaches the room — in the one send that road divides
-//! into its parts, the first pinned to the message it answers, folded only where the answer's own mark asks it
-//! (docs/wake.md, 「Folds」). An answer its round asked said aloud goes out as a voice note in the agent's own voice,
-//! its words beside it, where the voice engine spoke it, and written where it did not (docs/voiced-notices.md, 「An
-//! answer said aloud」). What went out names the round that wrote it, is attached to the run the round's turn
-//! opened at the agency, and the send's own verdict is written beside the round's.
+//! into its parts, the first pinned to the message the say names, to none where it names none, folded only where the answer's own mark asks it
+//! (docs/wake.md, 「Folds」). Words go into a room only as a `say` of the agent's own round asks this send; the
+//! round's send text never goes out. An answer its round asked said aloud goes out as a voice note in the agent's
+//! own voice, its words beside it, where the voice engine spoke it, and written where it did not
+//! (docs/voiced-notices.md, 「An answer said aloud」). What went out names the round that wrote it, is attached to
+//! the run the round's send opened at the agency, and the send's own verdict is written beside the round's.
 
 use bmo_chat_client::{ChatSend, ChatSendRequest, ChatVoice, FileBody};
 
-use super::conversation::{BoxFuture, Reply, ReplyRoad, Sent, Unsent};
-use super::sentinels::asks_fold;
+use super::conversation::{BoxFuture, Sent, Unsent};
 use super::spoken::{self, Spoken, Voiced};
 use super::turnover::judge;
-use crate::form::{outgoing, strip_prompt_scaffolding, without_control_markers};
+use crate::form::{outgoing, strip_prompt_scaffolding};
 use crate::now_ms;
 use crate::receiver::speech::KeptLine;
 use crate::receiver::{Receiver, rows};
@@ -23,7 +23,8 @@ use crate::verbs::sends::{keep_sent_files, kept_words};
 
 /// An answer bound for a room: the agent whose answer it is, its words, the message it answers, the road its words
 /// came in on, when the round that wrote it began and its name, and when the room said the earliest thing it
-/// answers. An answer naming no agent is the default answerer's.
+/// answers. An answer naming no agent is the default answerer's. Where the answer is no plain line but a voice
+/// note, an album or a file its asker built, `send` holds it and `text` stands as the words the room keeps.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutgoingReply {
@@ -41,6 +42,9 @@ pub struct OutgoingReply {
   /// How the answer goes out said aloud, where its round asked it with speak.
   #[serde(skip)]
   pub spoken: Option<Spoken>,
+  /// The send as its asker built it, where the answer is no plain line.
+  #[serde(skip)]
+  pub send: Option<ChatSend>,
 }
 
 // The round's judgements that were written before the message existed, filed by the gate, whose they are, under
@@ -61,7 +65,7 @@ async fn mark_round(receiver: &Receiver, chat_id: i64, message_id: i64, round: O
   }
 }
 
-// The answer, as the room keeps it, attached to the newest run the round's turns opened in the agency's ledger
+// The answer, as the room keeps it, attached to the newest run the round's sends opened in the agency's ledger
 // (docs/boundary-api.md, 「The agency」), so the message reads back the run that wrote it.
 async fn attach_run(receiver: &Receiver, chat_id: i64, message_id: i64, round: Option<&str>) {
   let Some(round) = round else {
@@ -77,7 +81,7 @@ async fn attach_run(receiver: &Receiver, chat_id: i64, message_id: i64, round: O
       return;
     }
   };
-  // A round whose turn never reached the agency opened no run.
+  // A round whose send never reached the agency opened no run.
   let Some(run) = run else {
     return;
   };
@@ -98,24 +102,13 @@ async fn answer_wait(receiver: &Receiver, chat_id: i64, message_id: i64, asked_a
   }
 }
 
-/// What an agent speaking under its own name is called in a room: its label, or its name where it has none.
-pub async fn speaker_label(receiver: &Receiver, agent: &str) -> String {
-  let listed = receiver.agents().await.ok();
-
-  listed
-    .as_ref()
-    .and_then(|listed| listed.agents.iter().find(|one| one.name == agent))
-    .and_then(|found| found.label.clone())
-    .unwrap_or_else(|| agent.to_owned())
-}
-
 /// The answer sent: the message it went out as and its words as the room received them, or why it did not reach
 /// the room, which the journal is told too.
 pub async fn send_reply(receiver: &Receiver, reply: &OutgoingReply) -> Result<Sent, Unsent> {
   let chat_id = reply.chat_id;
   let written = strip_prompt_scaffolding(&reply.text);
-  let fold = asks_fold(&written);
-  let stripped = without_control_markers(&written);
+  let fold = false;
+  let stripped = written;
 
   if stripped.is_empty() {
     eprintln!("refused to send prompt scaffolding to chat {chat_id}");
@@ -125,7 +118,14 @@ pub async fn send_reply(receiver: &Receiver, reply: &OutgoingReply) -> Result<Se
 
   let started = now_ms();
   let text = outgoing(&stripped);
-  let road = receiver.roads().answering(chat_id, reply.via.as_deref()).await;
+  let road = match receiver.roads().answering(chat_id, reply.via.as_deref()).await {
+    Ok(road) => road,
+    Err(why) => {
+      eprintln!("chat {chat_id}: the answer was not sent: {why}");
+
+      return Err(Unsent::nothing_went(why));
+    }
+  };
 
   match road {
     None => {
@@ -178,18 +178,21 @@ async fn carry(
   voiced: Option<Voiced>,
 ) -> Result<Sent, Unsent> {
   let chat_id = reply.chat_id;
-  // A voice note says the answer and carries its words, which a road folds under it.
-  let send = match &voiced {
-    Some(voiced) => ChatSend::Voice {
+  // A voice note says the answer and carries its words, which a road folds under it; a send its asker built goes
+  // as it was built; else the answer goes out as a plain line.
+  let send = match (&voiced, &reply.send) {
+    (Some(voiced), _) => ChatSend::Voice {
       audio: FileBody::Inline(voiced.sound.clone()),
       said: text.to_owned(),
       caption: None,
       transcript: None,
     },
-    None => ChatSend::Text {
+    (None, Some(send)) => send.clone(),
+    (None, None) => ChatSend::Text {
       text: text.to_owned(),
       silent: false,
       fold,
+      mentions: Vec::new(),
     },
   };
   let mut request = ChatSendRequest::new(chat_id, send.clone());
@@ -241,26 +244,37 @@ async fn carry(
       // record gives it.
       Ok(id) => {
         let voice = match (request.mode, &request.speaker) {
-          (Some(mode), _) => Some(mode),
-          (None, Some(_)) => Some(ChatVoice::BotAccount),
+          (Some(mode), _) => Ok(Some(mode)),
+          (None, Some(_)) => Ok(Some(ChatVoice::BotAccount)),
           (None, None) => added::voice_in(receiver.roads(), &key, chat_id).await,
         };
-        let line = KeptLine {
-          sent: Some((&key, id)),
-          voice,
-          ..line
-        };
-        let kept = receiver.speech().kept_carrying(&line, Carried::Send(send.clone())).await;
 
-        match (id, kept) {
-          (_, Ok(kept)) => Ok((id.unwrap_or(kept), kept)),
-          (Some(id), Err(_)) => Ok((id, id)),
-          (None, Err(why)) => Err(Unsent {
+        match voice {
+          Err(why) => Err(Unsent {
             reason: format!(
-              "the {key} road carried the line with no number, and the room did not keep it: {why}"
+              "the {key} road carried the line, and the room's voice could not be read to keep it: {why}"
             ),
             may_have_gone: true,
           }),
+          Ok(voice) => {
+            let line = KeptLine {
+              sent: Some((&key, id)),
+              voice,
+              ..line
+            };
+            let kept = receiver.speech().kept_carrying(&line, Carried::Send(send.clone())).await;
+
+            match (id, kept) {
+              (_, Ok(kept)) => Ok((id.unwrap_or(kept), kept)),
+              (Some(id), Err(_)) => Ok((id, id)),
+              (None, Err(why)) => Err(Unsent {
+                reason: format!(
+                  "the {key} road carried the line with no number, and the room did not keep it: {why}"
+                ),
+                may_have_gone: true,
+              }),
+            }
+          }
         }
       }
       Err(why) => Err(Unsent {
@@ -326,30 +340,9 @@ impl crate::chat::conversation::Sending for Sender {
   fn send<'a>(
     &'a self,
     _receiver: &'a Receiver,
-    agent: &'a str,
-    road: &'a ReplyRoad,
-    reply: &'a Reply,
+    outgoing: &'a OutgoingReply,
   ) -> BoxFuture<'a, Result<Sent, Unsent>> {
-    Box::pin(async move {
-      send_reply(
-        &self.0,
-        &OutgoingReply {
-          agent: Some(agent.to_owned()),
-          chat_id: road.chat_id,
-          text: reply.text.clone(),
-          reply_to: road.reply_to,
-          via: match road.via.as_str() {
-            "" => None,
-            via => Some(via.to_owned()),
-          },
-          round_started_at: Some(road.began),
-          round: Some(road.round.to_owned()),
-          asked_at: road.asked_at,
-          spoken: road.spoken.clone(),
-        },
-      )
-      .await
-    })
+    Box::pin(async move { send_reply(&self.0, outgoing).await })
   }
 }
 
@@ -377,6 +370,8 @@ pub enum Voiceless {
   Unlisted,
   /// No account of its own stands in the room and its registration names no owner account.
   NoOwner,
+  /// Its words would go out in a person's own account, and the room's avatar switch is off.
+  AvatarOff,
 }
 
 impl Speaking {
@@ -396,6 +391,7 @@ impl Voiceless {
       Self::Unread => "agency-unread",
       Self::Unlisted => "unregistered",
       Self::NoOwner => "no-owner-account",
+      Self::AvatarOff => "avatar-off",
     }
   }
 }
@@ -414,44 +410,58 @@ pub fn voiceless(agent: &str, chat_id: i64, why: Voiceless) -> String {
       "{agent} has no account of its own in room {chat_id} and its registration names no owner account, so its \
        words go out in no account there"
     ),
+    Voiceless::AvatarOff => format!(
+      "room {chat_id} has its avatar switch off, so {agent}'s words go out in no person's account there and \
+       nothing was sent"
+    ),
   }
 }
 
 /// How an agent speaks in a room on the service under `key`, as its registration says what it holds: the service's
 /// own voice where one of its accounts on the service is the one the service answers the room by; its own account
 /// where one stands among the room's members, or where it holds one and the members are not known; else the
-/// messenger account of the person who owns it, and no voice where it names no owner. It never speaks in another agent's account or another person's.
+/// messenger account of the person who owns it, and no voice where it names no owner. A person's account, the
+/// owner's or the one the service reads the room through, is spoken in only where the room's avatar switch is on,
+/// and no voice stands where it is off (docs/receiver.md, 「A room's avatar switch」). It never speaks in another
+/// agent's account or another person's.
 pub async fn speaking(
   receiver: &Receiver,
   key: &str,
   agent: &str,
   chat_id: i64,
   asked: crate::listings::Asked,
-) -> Speaking {
+) -> Result<Speaking, String> {
   let designated = match crate::receiver::wake::agents::registered(receiver, agent).await {
     Ok(Some(designated)) => designated,
-    Ok(None) => return Speaking::Voiceless(Voiceless::Unlisted),
-    Err(_) => return Speaking::Voiceless(Voiceless::Unread),
+    Ok(None) => return Ok(Speaking::Voiceless(Voiceless::Unlisted)),
+    Err(_) => return Ok(Speaking::Voiceless(Voiceless::Unread)),
   };
-  let identity = receiver.roads().room_of(key, chat_id).await.flatten().and_then(|room| room.identity);
+  let identity = receiver.roads().room_of(key, chat_id).await?.flatten().and_then(|room| room.identity);
+
+  let avatar_on = receiver.roads().avatar_on(chat_id).await;
 
   if identity.is_some_and(|identity| designated.holds(key, identity)) {
-    return Speaking::Service(added::voice_in(receiver.roads(), key, chat_id).await);
+    return Ok(match added::reading_voice(receiver.roads(), key, chat_id).await? {
+      Some(ChatVoice::HumanAvatar) if !avatar_on => Speaking::Voiceless(Voiceless::AvatarOff),
+      voice => Speaking::Service(voice),
+    });
   }
 
   // An agent with an account on the service speaks through it where that stands among the room's members, and
   // where the members are not known: it goes in a person's account only where its own is known not to be there.
   let holds_one = designated.accounts.iter().any(|(service, _)| service == key);
 
-  match crate::receiver::wake::agents::account_in_room(receiver, agent, chat_id, asked).await {
-    Some(true) => return Speaking::Own,
-    None if holds_one => return Speaking::Own,
+  match crate::receiver::wake::agents::account_in_room(receiver, agent, chat_id, asked).await? {
+    Some(true) => return Ok(Speaking::Own),
+    None if holds_one => return Ok(Speaking::Own),
     _ => {}
   }
 
-  designated
-    .owner_account
-    .map_or(Speaking::Voiceless(Voiceless::NoOwner), Speaking::Owners)
+  Ok(match designated.owner_account {
+    None => Speaking::Voiceless(Voiceless::NoOwner),
+    Some(_) if !avatar_on => Speaking::Voiceless(Voiceless::AvatarOff),
+    Some(account) => Speaking::Owners(account),
+  })
 }
 
 /// The voice an agent's send to a room goes in, its typing mark among them, as `speaking` decides it; why where it
@@ -466,7 +476,7 @@ pub async fn voice_of(
 ) -> Result<(), String> {
   let Road::Service(key) = road else { return Ok(()) };
 
-  match speaking(receiver, key, agent, chat_id, asked).await {
+  match speaking(receiver, key, agent, chat_id, asked).await? {
     Speaking::Own => {
       request.speaker = Some(agent.to_owned());
       request.mode = None;

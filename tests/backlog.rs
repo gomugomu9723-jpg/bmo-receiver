@@ -2,7 +2,6 @@
 //! time, whatever its road's screen shows, each agent handed the unread lines from the first that wakes it, a line
 //! older than the policy's while waking nothing, marked read so a line is never served twice.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +11,6 @@ use bmo_receiver::chat::restart::resume_backlog;
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::rows;
-use receiver_policy::chat_line::CHAT_LINE;
 use receiver_policy::chat_round::CHAT_ROUND;
 
 use crate::integration::common::Scratch;
@@ -25,14 +23,6 @@ const SESSION: &str = "agent-a@room";
 const ROOM: i64 = -500;
 const ROOM_B: i64 = -501;
 const IDENTITY: i64 = 7;
-
-fn documents(data: &Path) {
-  let chat = data.join("prompts").join("chat");
-
-  std::fs::create_dir_all(&chat).unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.room.owner_document), "The owner's own chat.").unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.capabilities.document), "What the agent can do.").unwrap();
-}
 
 struct Group {
   scratch: Scratch,
@@ -56,8 +46,6 @@ impl Group {
         .agent_in(ROOM_B, IDENTITY),
     );
 
-    documents(data.path());
-
     let standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
     // The rooms stand on the console's room list, so the receiver listens to them (docs/wake.md).
     bmo_receiver::receiver::rows::allow_chat(scratch.db(), ROOM).await.unwrap();
@@ -66,7 +54,6 @@ impl Group {
     let receiver = standing.receiver.clone();
     let timings = Timings {
       queue: Duration::from_millis(1),
-      wait: Duration::from_secs(60),
       window: Some(Duration::from_secs(60)),
       look: Duration::from_millis(5),
     };
@@ -145,7 +132,7 @@ async fn a_restart_serves_each_room_from_the_line_that_wakes_its_agent_once_and_
   assert_eq!(prompts.len(), 2, "{prompts:#?}");
   assert!(prompts[0].contains("in the second room"), "the lower room id is served first");
   assert!(prompts[1].contains("in the first room"));
-  // The second room's turn answers the waking line and the one after it, never the chatter before it; the first
+  // The second room's round answers the waking line and the one after it, never the chatter before it; the first
   // room's answers its waking line alone, never the call gone cold before the while.
   assert_eq!(round.session.answered(), [vec![3, 4], vec![3]]);
 

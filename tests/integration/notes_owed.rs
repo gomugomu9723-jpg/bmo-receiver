@@ -14,11 +14,10 @@ use bmo_receiver::chat::touch::{TouchOutcome, touch};
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::{Context, Inbound, Room};
 use receiver_codes::SessionReason;
-use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::keepalive::KEEPALIVE;
 
 use crate::integration::common::Scratch;
-use crate::integration::common::session::{StandInSession, handoff_path, writing_handoff};
+use crate::integration::common::session::{StandInSession, handoff_path, session_words, writing_handoff};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, StandInChat, Standing, deployment, registration, unrun, woken,
 };
@@ -44,6 +43,7 @@ fn said(chat_id: i64, sender: i64, message_id: i64, text: &str) -> Inbound {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -82,17 +82,16 @@ impl Two {
     let data = tempfile::tempdir().unwrap();
     let chat = Arc::new(StandInChat::new("road-a").owners(OWNER).holding(&[ROOM]).agent_in(ROOM, IDENTITY));
 
-    crate::integration::common::session::prompt_documents(data.path());
-
     let mut standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat], deployment()));
 
     standing.receiver = standing.receiver.with_situation_updates(true);
 
     let session = Arc::new(session.showing_situations());
     let receiver = standing.receiver.clone();
+
+    session.says_through(receiver.clone(), AGENT, "road-a");
     let timings = Timings {
       queue: Duration::from_millis(1),
-      wait: Duration::from_secs(60),
       window: Some(Duration::from_secs(60)),
       look: Duration::from_millis(5),
     };
@@ -114,7 +113,7 @@ impl Two {
   }
 
   // The owner's words in his own chat, and the round they open run to its end.
-  async fn owner(&self, message_id: i64, text: &str, turns: usize) {
+  async fn owner(&self, message_id: i64, text: &str, sends: usize) {
     let room = Room {
       identity: Some(IDENTITY),
       private_to: Some(OWNER),
@@ -127,27 +126,27 @@ impl Two {
       .message(&said(OWNER, OWNER, message_id, text), &Context::default(), room)
       .await
       .unwrap();
-    self.over(turns).await;
+    self.over(sends).await;
   }
 
   // A member's call in the group, naming the agent, and the round it opens run to its end.
-  async fn group(&self, message_id: i64, text: &str, turns: usize) {
+  async fn group(&self, message_id: i64, text: &str, sends: usize) {
     let room = Room {
       identity: Some(IDENTITY),
       private_to: None,
       sealed: false,
     };
 
-    self.runner.of(AGENT).enqueue(said(ROOM, 31, message_id, text), room, true, false).await;
-    self.over(turns).await;
+    self.runner.of(AGENT).enqueue(said(ROOM, 31, message_id, text), room, false).await;
+    self.over(sends).await;
   }
 
-  async fn over(&self, turns: usize) {
+  async fn over(&self, sends: usize) {
     until("the round's end", || {
-      self.session.prompts().len() >= turns && self.runner.idle() && !self.session.working()
+      self.session.prompts().len() >= sends && self.runner.idle() && !self.session.working()
     })
     .await;
-    // The round's last writes land after its turn ends.
+    // The round's last writes land after its send ends.
     tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
@@ -159,8 +158,8 @@ impl Two {
   }
 }
 
-fn is_note_turn(prompt: &str) -> bool {
-  prompt.contains(&CHAT_ROUND.situation.marker) && prompt.contains(&CHAT_ROUND.situation.since)
+fn is_note_send(prompt: &str) -> bool {
+  prompt.contains("]: situation note, room ")
 }
 
 #[tokio::test]
@@ -180,7 +179,7 @@ async fn words_in_another_room_go_on_at_once_and_leave_the_rooms_answered_in_owe
   assert!(two.note_of(OWNER).await.is_empty());
   assert_eq!(owed(db, AGENT).await, [OWNER], "the room answered in is owed its note");
 
-  // Words in another room go on at once: no note's turn stands before their round.
+  // Words in another room go on at once: no note's send stands before their round.
   two.group(3, "agent-a are you there", 3).await;
 
   let prompts = two.session.prompts();
@@ -188,7 +187,7 @@ async fn words_in_another_room_go_on_at_once_and_leave_the_rooms_answered_in_owe
 
   assert_eq!(prompts.len(), 3, "{prompts:#?}");
   assert!(
-    !prompts.iter().any(|prompt| is_note_turn(prompt)),
+    !prompts.iter().any(|prompt| is_note_send(prompt)),
     "no round writes a note or waits on one: {prompts:#?}"
   );
   assert_eq!(rooms[2], Some(ROOM));
@@ -206,7 +205,7 @@ async fn words_in_another_room_go_on_at_once_and_leave_the_rooms_answered_in_owe
   let prompts = two.session.prompts();
 
   assert_eq!(prompts.len(), 4, "{prompts:#?}");
-  assert!(!is_note_turn(&prompts[3]) && prompts[3].contains("back to the plan"), "{}", prompts[3]);
+  assert!(!is_note_send(&prompts[3]) && prompts[3].contains("back to the plan"), "{}", prompts[3]);
   assert_eq!(owed(db, AGENT).await, [ROOM, OWNER]);
 }
 
@@ -216,7 +215,7 @@ const HANDOFF: &str = "In the middle of the owner's question about the plan.";
 async fn a_handoff_writes_the_notes_owed_first_and_the_fresh_session_reads_them_once() {
   let two = Two::on(
     StandInSession::new(SESSION, "unused")
-      .answering(&["answer one", "answer two", OWNERS_NOTE, "<<SKIP>>", "answer three", "answer four"])
+      .answering(&["answer one", "answer two", OWNERS_NOTE, "", "answer three", "answer four"])
       .acting(writing_handoff(HANDOFF)),
   )
   .await;
@@ -232,12 +231,12 @@ async fn a_handoff_writes_the_notes_owed_first_and_the_fresh_session_reads_them_
 
   assert_eq!(prompts.len(), 4, "{prompts:#?}");
   assert!(
-    prompts[1].contains("and what after that") && !is_note_turn(&prompts[1]),
+    prompts[1].contains("and what after that") && !is_note_send(&prompts[1]),
     "the round goes on in the session as it stands: {}",
     prompts[1]
   );
   assert!(
-    is_note_turn(&prompts[2]),
+    is_note_send(&prompts[2]),
     "the session about to end writes the note it owes first: {}",
     prompts[2]
   );
@@ -249,15 +248,15 @@ async fn a_handoff_writes_the_notes_owed_first_and_the_fresh_session_reads_them_
 
   let prompts = two.session.prompts();
 
-  assert!(prompts[4].contains(HANDOFF), "the fresh session opens on the handoff: {}", prompts[4]);
   assert!(
-    prompts[4].contains(&format!("{}\n{OWNERS_NOTE}", CHAT_ROUND.situation.front)),
-    "and reads the room's note in its first round there: {}",
+    session_words(&prompts[4]).is_some_and(|words| words.starts_with("new session, handoff ")),
+    "the fresh session opens on the handoff: {}",
     prompts[4]
   );
   assert!(
-    !prompts[4].contains(&format!("{HANDOFF}\n{OWNERS_NOTE}")),
-    "the note is the room's own and no part of the handoff document"
+    !prompts[4].contains(OWNERS_NOTE),
+    "no round carries the room's note, which is the console's and the note send's own: {}",
+    prompts[4]
   );
 
   two.owner(4, "yet another thing", 6).await;
@@ -265,7 +264,7 @@ async fn a_handoff_writes_the_notes_owed_first_and_the_fresh_session_reads_them_
   let prompts = two.session.prompts();
 
   assert!(
-    !prompts[5].contains(OWNERS_NOTE) && !prompts[5].contains(&CHAT_ROUND.situation.unchanged),
+    !prompts[5].contains(OWNERS_NOTE),
     "the fresh session reads the note once: {}",
     prompts[5]
   );
@@ -291,8 +290,8 @@ async fn a_touch_writes_the_notes_owed_and_the_keepalive_prompt_goes_in_only_whe
   assert_eq!(touched.outcome, TouchOutcome::Warmed, "{touched:?}");
   assert_eq!(prompts.len(), 2, "{prompts:#?}");
   assert!(
-    is_note_turn(&prompts[1]) && !prompts[1].contains(&KEEPALIVE.prompt),
-    "the note's turn is the touch: {}",
+    is_note_send(&prompts[1]) && !prompts[1].contains(&format!("]: {}", KEEPALIVE.prompt)),
+    "the note's send is the touch: {}",
     prompts[1]
   );
   assert_eq!(two.note_of(OWNER).await, [OWNERS_NOTE]);
@@ -304,14 +303,14 @@ async fn a_touch_writes_the_notes_owed_and_the_keepalive_prompt_goes_in_only_whe
   assert_eq!(again.outcome, TouchOutcome::Warmed, "{again:?}");
   assert_eq!(prompts.len(), 3, "{prompts:#?}");
   assert!(
-    prompts[2].contains(&KEEPALIVE.prompt) && !is_note_turn(&prompts[2]),
+    prompts[2].contains(&KEEPALIVE.prompt) && !is_note_send(&prompts[2]),
     "with no note owed the keepalive prompt goes in: {}",
     prompts[2]
   );
 }
 
 #[tokio::test]
-async fn a_room_whose_record_holds_nothing_past_its_note_is_owed_none_and_asked_no_turn() {
+async fn a_room_whose_record_holds_nothing_past_its_note_is_owed_none_and_asked_no_send() {
   let two = Two::on(StandInSession::new(SESSION, "unused")).await;
   let db = two.scratch.db();
 
@@ -322,7 +321,7 @@ async fn a_room_whose_record_holds_nothing_past_its_note_is_owed_none_and_asked_
 
   let written = two.runner.of(AGENT).owed_notes(None).await.unwrap();
 
-  assert_eq!(written, 0, "an empty record is updated by no turn");
+  assert_eq!(written, 0, "an empty record is updated by no send");
   assert!(two.session.prompts().is_empty());
   assert!(owed(db, AGENT).await.is_empty(), "a room with nothing past its note is owed none");
 }
@@ -358,20 +357,18 @@ async fn a_note_far_behind_its_room_reads_the_newest_messages_and_moves_its_mark
     )
     .await;
 
-  let update = update_of(&two.standing.receiver, OWNER, OWNER)
-    .await
-    .unwrap()
-    .expect("the record moved");
+  let update = update_of(&two.standing.receiver, OWNER).await.unwrap().expect("the record moved");
+
+  let read = update.lines.join("\n");
 
   assert!(
-    !update.prompt.contains("m-001") && !update.prompt.contains("m-002"),
-    "a gap longer than the bound is not read whole: {}",
-    update.prompt
+    !read.contains("m-001") && !read.contains("m-002"),
+    "a gap longer than the bound is not read whole: {read}"
   );
-  assert!(update.prompt.contains("m-003") && update.prompt.contains("m-202"), "{}", update.prompt);
-  assert!(update.prompt.contains("a standing note"), "{}", update.prompt);
+  assert!(read.contains("m-003") && read.contains("m-202"), "{read}");
+  assert_eq!(update.old.as_deref(), Some("a standing note"));
 
-  written(db, &update, None, "<<SKIP>>").await.unwrap();
+  written(db, &update, "").await.unwrap();
 
   assert_eq!(
     two.note_of(OWNER).await,
@@ -387,7 +384,7 @@ async fn a_note_far_behind_its_room_reads_the_newest_messages_and_moves_its_mark
     "the mark moves to the newest message read"
   );
   assert!(
-    update_of(&two.standing.receiver, OWNER, OWNER).await.unwrap().is_none(),
+    update_of(&two.standing.receiver, OWNER).await.unwrap().is_none(),
     "nothing is left to read"
   );
 }

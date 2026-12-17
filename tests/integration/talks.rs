@@ -1,6 +1,6 @@
 //! The console talks the receiver answers (docs/api.md, 「Talks」, `POST /talks`): the topic, the
-//! turns said so far and what the owner says now, taken as a round of the owner's private chat and answered with
-//! what the agent said, one turn at a time per talk, and refused with why a turn came back with nothing. A taker
+//! messages said so far and what the owner says now, taken as a round of the owner's private chat and answered with
+//! what the agent said, one message at a time per talk, and refused with why a message came back with nothing. A taker
 //! of the test's own stands in for the conversations.
 
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ use bmo_receiver::routes::routes;
 
 const TOKEN: &str = "the-token";
 
-/// The turns asked, and the answers handed back one at a time.
+/// The messages asked, and the answers handed back one at a time.
 struct Taker {
   asked: Mutex<Vec<TalkRequest>>,
   answers: Mutex<Vec<Result<Option<String>, TalkFailure>>>,
@@ -111,7 +111,7 @@ async fn an_item_talk_is_answered_and_its_head_names_the_item() {
       "kind": "item", "id": 900, "title": "Talk about items", "done": false, "merged_into": null,
       "held": false, "hold": null, "stopping": false, "approved": true, "status": "waiting",
     },
-    "turns": [],
+    "messages": [],
     "said": "  Where is it?  ",
   });
 
@@ -120,26 +120,26 @@ async fn an_item_talk_is_answered_and_its_head_names_the_item() {
     (StatusCode::OK, json!({ "answer": "Nobody has touched it yet." }))
   );
 
-  let asked_turn = taker.asked.lock().unwrap();
+  let asked_message = taker.asked.lock().unwrap();
 
-  assert!(head(&asked_turn[0])[0].contains("item #900"));
-  assert_eq!(asked_turn[0].said, "Where is it?");
-  assert!(asked_turn[0].turns.is_empty());
+  assert_eq!(head(&asked_message[0]), ["[talk][item:900]", "item: Talk about items (waiting)"]);
+  assert_eq!(asked_message[0].said, "Where is it?");
+  assert!(asked_message[0].messages.is_empty());
 }
 
 #[tokio::test]
-async fn the_next_turn_is_handed_the_turns_before_it() {
+async fn the_next_message_is_handed_the_messages_before_it() {
   let (port, taker) = stood([Ok(Some("one".into())), Ok(Some("two".into()))].to_vec()).await;
   let body = json!({
     "topic": { "kind": "item", "id": 900, "title": "x", "done": false, "merged_into": null, "held": false,
       "hold": null, "stopping": false, "approved": true, "status": "waiting" },
-    "turns": [{ "owner": true, "text": "first" }, { "owner": false, "text": "second" }],
+    "messages": [{ "owner": true, "text": "first" }, { "owner": false, "text": "second" }],
     "said": "third",
   });
 
   asked(port.clone(), "/talks", TOKEN, &body).await;
 
-  assert_eq!(taker.asked.lock().unwrap()[0].turns.len(), 2);
+  assert_eq!(taker.asked.lock().unwrap()[0].messages.len(), 2);
 }
 
 #[tokio::test]
@@ -151,7 +151,7 @@ async fn a_document_talk_keeps_what_he_was_looking_at_and_hands_the_passage_on()
       "file": "/repo/docs/wake.md", "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "heading": "The window", "passage": "A room that woke BMO keeps a window.", "translated": true,
     },
-    "turns": [],
+    "messages": [],
     "said": "Why three minutes?",
   });
 
@@ -172,7 +172,7 @@ async fn a_talk_that_came_back_with_nothing_is_refused_with_its_code() {
   let body = json!({
     "topic": { "kind": "item", "id": 900, "title": "x", "done": false, "merged_into": null, "held": false,
       "hold": null, "stopping": false, "approved": true, "status": "waiting" },
-    "turns": [],
+    "messages": [],
     "said": "Where is it?",
   });
 
@@ -208,7 +208,7 @@ async fn a_second_word_while_the_first_is_unanswered_is_refused() {
   let body = json!({
     "topic": { "kind": "item", "id": 900, "title": "x", "done": false, "merged_into": null, "held": false,
       "hold": null, "stopping": false, "approved": true, "status": "waiting" },
-    "turns": [],
+    "messages": [],
     "said": "Where is it?",
   });
   let first = tokio::spawn(holding_on(port.clone(), body.clone()));
@@ -240,7 +240,7 @@ async fn a_talk_with_nothing_said_or_no_conversations_standing_is_refused() {
   );
   assert_eq!(
     asked(port.clone(), "/talks", "wrong", &json!({ "said": "x" })).await.0,
-    StatusCode::UNAUTHORIZED
+    StatusCode::FORBIDDEN
   );
   assert_eq!(
     asked(port.clone(), "/talks", TOKEN, &json!({ "topic": { "kind": "other" }, "said": "x" }))

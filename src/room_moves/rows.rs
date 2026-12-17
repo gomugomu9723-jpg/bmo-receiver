@@ -36,8 +36,6 @@ pub const PATH_COLUMNS: &[(&str, &str)] =
 
 /// The columns naming an agent's session, whose name ends in the room it answers where it is one room's alone.
 pub const SESSION_COLUMNS: &[(&str, &str)] = &[
-  ("bmo_room_contexts", "session_id"),
-  ("bmo_session_notes", "session_id"),
   ("bmo_session_rooms", "session_id"),
   ("instruction_rounds", "session"),
   ("instructions", "session"),
@@ -68,6 +66,8 @@ pub const MERGED: &[(&str, &str)] = &[
     "CASE WHEN o.image_path IS NOT NULL THEN o.image_state ELSE COALESCE(n.image_state, o.image_state) END",
   ),
   ("reply_to_message_id", "COALESCE(n.reply_to_message_id, o.reply_to_message_id)"),
+  ("quoted_passage", "COALESCE(n.quoted_passage, o.quoted_passage)"),
+  ("caption", "CASE WHEN {own} THEN o.caption ELSE COALESCE(n.caption, o.caption) END"),
   ("answer_seconds", "COALESCE(o.answer_seconds, n.answer_seconds)"),
   ("round", "COALESCE(o.round, n.round)"),
   ("album", "COALESCE(n.album, o.album)"),
@@ -84,9 +84,11 @@ pub const MERGED: &[(&str, &str)] = &[
   ("transcript", "COALESCE(o.transcript, n.transcript)"),
   ("voice_seconds", "COALESCE(o.voice_seconds, n.voice_seconds)"),
   ("voice_state", "COALESCE(o.voice_state, n.voice_state)"),
+  ("file_state", "COALESCE(o.file_state, n.file_state)"),
   ("situation", "COALESCE(o.situation, n.situation)"),
   ("situation_changed", "COALESCE(o.situation_changed, n.situation_changed)"),
   ("line", "COALESCE(o.line, n.line)"),
+  ("place", "COALESCE(n.place, o.place)"),
   (
     "reader_account",
     "COALESCE(n.reader_account, o.reader_account, CASE WHEN o.via = $3 THEN (SELECT MAX(r.reader_account)

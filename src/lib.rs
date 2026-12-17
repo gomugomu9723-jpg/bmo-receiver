@@ -1,5 +1,5 @@
 //! The chat receiver, `bmo-receiver` (docs/boundary-api.md): what becomes of a message whichever chat service
-//! hands it over. It keeps the rooms, their rules, rights and windows, builds the envelope a turn goes out in,
+//! hands it over. It keeps the rooms, their rules, rights and windows, builds the envelope a round goes out in,
 //! and wakes the agents a room's words, a quiet instruction or a job's end call for. Every other unit is
 //! reached through a port over HTTP; the chat services through bmo-chat-client.
 
@@ -10,6 +10,7 @@ pub mod command;
 pub mod config;
 pub mod dashes;
 pub mod data_root;
+pub mod designed;
 pub mod events;
 pub mod form;
 pub mod ground;
@@ -17,9 +18,11 @@ pub mod hearing;
 pub mod import;
 pub mod json;
 pub mod kept;
+pub mod keyed;
 pub mod listings;
 pub mod open_files;
 pub mod owner_room;
+pub mod person_joins;
 pub mod platform_mode;
 pub mod presence;
 pub mod private_rooms;

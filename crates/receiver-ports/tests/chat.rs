@@ -67,6 +67,7 @@ fn text(text: &str) -> ChatSendRequest {
       text: text.to_owned(),
       silent: false,
       fold: false,
+      mentions: Vec::new(),
     },
   )
 }
@@ -80,6 +81,7 @@ async fn a_refused_road_is_skipped_at_once_and_a_live_slow_one_still_waits() {
       Peer {
         base: format!("http://{closed}"),
         token: "t".to_owned(),
+        old_token: None,
       },
     )]),
     &std::env::temp_dir(),

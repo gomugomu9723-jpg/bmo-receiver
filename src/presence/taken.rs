@@ -108,7 +108,18 @@ pub async fn typing_marked(receiver: &Receiver, mark: TypingMark) {
 async fn takes(receiver: &Receiver, room: i64, via: &str) -> bool {
   let held = reads::recorded(receiver.db(), room).await.unwrap_or(false);
 
-  held && receiver.roads().admits(room, via).await
+  if !held {
+    return false;
+  }
+
+  match receiver.roads().admits(room, via).await {
+    Ok(admits) => admits,
+    Err(why) => {
+      eprintln!("bmo-receiver: {why}; the {via} road's presence is not taken in room {room}");
+
+      false
+    }
+  }
 }
 
 /// A chat service's presence change held and told: each person listed as what the service says of them, passed
@@ -226,7 +237,7 @@ pub async fn spoke(receiver: &Receiver, inbound: &Inbound, own: bool) {
   }
 }
 
-/// The room's answerer shown typing on its chat services, or no longer, told under the speaker its turns are told
+/// The room's answerer shown typing on its chat services, or no longer, told under the speaker its rounds are told
 /// under; its mark stands until it is told off.
 pub fn answerer(receiver: &Receiver, room: i64, agent: &str, speaker: Option<Value>, on: bool) {
   receiver.present().mark(

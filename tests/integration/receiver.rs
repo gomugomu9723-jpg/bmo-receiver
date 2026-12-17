@@ -19,6 +19,7 @@ mod message_files;
 mod message_holdings;
 mod message_lines;
 mod message_metadata;
+mod message_places;
 mod name_tags;
 mod notices;
 mod owner_road;
@@ -27,6 +28,7 @@ mod person_reads;
 mod platform;
 mod presence;
 mod provider_questions;
+mod quoted_passages;
 mod read_only_rooms;
 mod read_requests;
 mod record_alone_rooms;
@@ -86,6 +88,7 @@ fn inbound(chat_id: i64, message_id: i64, sender_id: i64, text: &str) -> Inbound
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -409,7 +412,7 @@ async fn a_mute_names_the_person_answered_and_never_the_owner_or_the_agent() {
     )
     .await
     .unwrap()
-    .contains("The owner unmuted a member of this chat")
+    == "The owner unmuted a member of this chat: you answer that person here again."
   );
 }
 
@@ -421,6 +424,15 @@ fn file(id: &str, name: &str, mime: &str, bytes: &[u8]) -> MessageFile {
     bytes: bytes.to_vec().into(),
     kind: None,
   }
+}
+
+async fn file_state(scratch: &Scratch, chat_id: i64, message_id: i64) -> String {
+  scratch
+    .texts(&format!(
+      r#"SELECT COALESCE("file_state", '') FROM "messages" WHERE "chat_id" = {chat_id} AND "message_id" = {message_id}"#
+    ))
+    .await
+    .concat()
 }
 
 #[tokio::test]
@@ -463,7 +475,10 @@ async fn an_attachment_keeps_its_files_beside_its_message_and_wakes_by_whose_fil
   assert_eq!(std::fs::read(&stored).unwrap(), b"notes");
   assert!(stored.starts_with(&data.path().join("collected/-106").to_string_lossy().into_owned()));
   assert_eq!(std::fs::read(&picture).unwrap(), [0xff, 0xd8]);
-  assert_eq!(standing.heard.told(), [(-106, 1), (-106, 2)]);
+  // Files handed with a message are told twice, as the message and once they are filed, and none stays on its way.
+  assert_eq!(standing.heard.told(), [(-106, 1), (-106, 1), (-106, 2)]);
+  assert_eq!(file_state(&scratch, -106, 1).await, "");
+  assert_eq!(file_state(&scratch, -106, 2).await, "");
   assert_eq!(
     standing.waking.woken(),
     [Woken::File {
@@ -490,11 +505,25 @@ async fn a_file_still_being_gathered_wakes_once_it_is_handed_over() {
     .await
     .unwrap();
   assert!(standing.waking.woken().is_empty(), "nothing is woken ahead of the bytes");
+  assert_eq!(file_state(&scratch, -109, 1).await, "gathering");
+
+  // A message read back from the past files nothing, so one that carried a file waits for none.
+  let carrying = Context {
+    carries_file: true,
+    ..Context::default()
+  };
+
+  receiver
+    .history(&inbound(-109, 2, 55, "[file a.txt]"), &carrying, room())
+    .await
+    .unwrap();
+  assert_eq!(file_state(&scratch, -109, 2).await, "");
 
   let kept = GatheredPatch::kept(vec![file("1", "voice.ogg", "audio/ogg", b"ogg")]);
 
   receiver.gathered(-109, 1, "road-a", &kept).await.unwrap();
 
+  assert_eq!(file_state(&scratch, -109, 1).await, "");
   assert_eq!(
     scratch
       .count(
@@ -510,9 +539,42 @@ async fn a_file_still_being_gathered_wakes_once_it_is_handed_over() {
       chat_id: -109,
       message_id: 1,
       owner: false,
-      caption: "[voice]".into(),
+      caption: "".into(),
     }]
   );
+}
+
+#[tokio::test]
+async fn a_message_with_a_file_keeps_the_words_typed_with_it() {
+  let (scratch, _data, standing) = stood(&[-109]).await;
+  let receiver = &standing.receiver;
+  // As Telegram hands a sticker over: still gathered, no file marked and nothing typed.
+  let sticker = Context {
+    gathering: true,
+    ..Context::default()
+  };
+  let captioned = Context {
+    carries_file: true,
+    spoken_text: Some("look".into()),
+    ..Context::default()
+  };
+
+  for (number, context, text) in [
+    (1, &sticker, "[Sticker]"),
+    (2, &captioned, "look"),
+    (3, &Context::default(), "[Contact]"),
+  ] {
+    receiver
+      .attachment(&inbound(-109, number, 55, text), context, room(), &[] as &[MessageFile])
+      .await
+      .unwrap();
+  }
+
+  for (number, words) in [(1, ""), (2, "look"), (3, "as handed")] {
+    let read = bmo_receiver::receiver::rows::wake_words(scratch.db(), -109, number, "as handed");
+
+    assert_eq!(read.await.unwrap(), words, "message {number}");
+  }
 }
 
 #[tokio::test]
@@ -578,7 +640,8 @@ async fn the_chat_services_hand_overs_are_taken_behind_the_token_and_read_as_the
   let taken = routes.clone().oneshot(put(taken_path, "the-token", handed.to_string())).await.unwrap();
   let unread = routes.oneshot(put(taken_path, "the-token", "{}".into())).await.unwrap();
 
-  assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+  // A bearer that is no token is taken as a key, which the web unit does not know.
+  assert_eq!(refused.status(), StatusCode::FORBIDDEN);
   assert_eq!(taken.status(), StatusCode::CREATED);
   assert_eq!(unread.status(), StatusCode::BAD_REQUEST);
   assert_eq!(standing.heard.told(), [(-110, 1)]);

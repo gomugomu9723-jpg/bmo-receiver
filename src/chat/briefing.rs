@@ -1,17 +1,17 @@
 //! The voice briefing (docs/voiced-notices.md, 「The voice briefing」): its two switches, the engine's summaries
-//! stopped when the whole one is switched off, the voice an agent speaks in, the emotion a session's answer names,
-//! a notice turn's summary handed to the voice engine, and a line's full reading launched or answered as it stands
-//! there whichever way the switch stands. The engine speaks and keeps every briefing; this decides when one is
-//! spoken.
+//! stopped when the whole one is switched off, the voice an agent speaks in, a notice round's summary handed to the
+//! voice engine, and a line's full reading made or answered as it stands there whichever way the switch stands. The
+//! engine speaks and keeps every briefing; this decides when one is spoken.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
-
-use receiver_codes::{VoiceFact, VoiceRefusal};
+use receiver_codes::{SendRefusal, VoiceFact, VoiceRefusal};
 use receiver_policy::chat_round::CHAT_ROUND;
+use receiver_policy::fill_marks;
 use receiver_ports::http::Answer;
 use receiver_ports::voice::{Briefing, NewBriefing, VoiceEngine};
 
+use room_calls::sends::{Asker, BriefInput, BriefKind};
+
+use super::handed;
 use super::notices::{Voiced, queue_notice};
 use crate::receiver::{Inbound, NotReceived, Receiver};
 use crate::store::settings;
@@ -59,10 +59,6 @@ pub async fn set(receiver: &Receiver, key: &str, value: bool) -> Result<(), NotR
     let fact = if value { VoiceFact::BriefingOn } else { VoiceFact::BriefingOff };
     let notice = Voiced {
       fact: fact.to_string(),
-      intent: "tell the owner that the voice briefing was switched, and what that means for what he hears."
-        .to_owned(),
-      follow_up: None,
-      optional: false,
       kind: Some(SWITCH_KIND.to_owned()),
       events: vec![],
       rides_ms: None,
@@ -175,7 +171,7 @@ async fn label_of(receiver: &Receiver, agent: &str) -> String {
     .unwrap_or_else(|| agent.to_owned())
 }
 
-/// The opening of a line, spoken for a notice turn whose session gave no summary: its first sentence, or its first
+/// The opening of a line, spoken for a notice round whose `brief` gave no summary: its first sentence, or its first
 /// two where the first is short.
 pub fn line_opening(text: &str) -> String {
   let mut sentences: Vec<String> = vec![];
@@ -209,21 +205,8 @@ pub fn line_opening(text: &str) -> String {
   }
 }
 
-/// An answer's emotion line taken off: the emotion it names where that is one of the briefing's emotions, and the
-/// rest of the answer. An answer whose first line does not open on the emotion label is all rest, with no emotion.
-pub fn emotion_of(answer: &str) -> (Option<String>, &str) {
-  let answer = answer.trim_start();
-  let (first, rest) = answer.split_once('\n').unwrap_or((answer, ""));
-  let Some(named) = first.trim().strip_prefix(CHAT_ROUND.voice.emotion_label.as_str()) else {
-    return (None, answer);
-  };
-  let named = named.trim();
-
-  (CHAT_ROUND.voice.knows(named).then(|| named.to_owned()), rest)
-}
-
-/// What a notice turn's summary says: the emotion it is said with where one is known, its title where it has one, and
-/// its words.
+/// What a notice round's summary says: the emotion it is said with where one is known, its title where it has one,
+/// and its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
   pub emotion: Option<String>,
@@ -231,50 +214,15 @@ pub struct Summary {
   pub text: String,
 }
 
-/// A session's answer to the summary's instruction read as its emotion, title and words: the emotion line taken
-/// off, then the first line the title and the rest the words, or the whole the words where it is one line; none
-/// where it gave no summary.
-pub fn summary_of(answer: &str) -> Option<Summary> {
-  let (emotion, answer) = emotion_of(answer);
-  let answer = answer.trim();
-
-  if answer.is_empty() || super::sentinels::is_skip(answer) {
-    return None;
-  }
-
-  let lines: Vec<&str> = answer.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-  let (title, text) = match lines.as_slice() {
-    [] => return None,
-    [only] => (None, (*only).to_owned()),
-    [title, rest @ ..] => (Some((*title).to_owned()), rest.join(" ")),
-  };
-
-  Some(Summary {
-    emotion,
-    title,
-    text,
-  })
-}
-
-/// A line's full reading as it is spoken: the script's emotion and words where the session wrote a script with
-/// words past its emotion line, the line as it stands with no emotion otherwise.
-pub fn reading_of(script: Option<&str>, line: String) -> (Option<String>, String) {
-  script
-    .map(emotion_of)
-    .map(|(emotion, words)| (emotion, words.trim().to_owned()))
-    .filter(|(_, words)| !words.is_empty() && !super::sentinels::is_skip(words))
-    .unwrap_or((None, line))
-}
-
-/// A notice turn's summary handed to the voice engine: the session's words where it gave any, the line's opening
-/// where it did not. Whether it plays by itself is the second switch as it stands now.
+/// A notice turn's summary handed to the voice engine: the summary the `brief` tool gave, or the line's opening
+/// where the round ended without one. Whether it plays by itself is the second switch as it stands now.
 pub async fn speak_summary(
   receiver: &Receiver,
   agent: &str,
   chat_id: i64,
   message_id: i64,
   line: &str,
-  answer: Option<&str>,
+  summary: Option<Summary>,
 ) {
   let Some(engine) = receiver.units().voice.clone() else {
     return;
@@ -286,7 +234,7 @@ pub async fn speak_summary(
     emotion,
     title,
     text,
-  } = answer.and_then(summary_of).unwrap_or_else(|| Summary {
+  } = summary.unwrap_or_else(|| Summary {
     emotion: None,
     title: None,
     text: line_opening(line),
@@ -310,15 +258,15 @@ pub async fn speak_summary(
   };
 
   match hand_over_summary(receiver, engine.as_ref(), &briefing).await {
-    Some(Ok(taken)) => println!("notice turn in {chat_id}: summary taken as briefing {}", taken.id),
-    Some(Err(why)) => eprintln!("notice turn in {chat_id} could not be summarised: {why}"),
+    Some(Ok(taken)) => println!("notice round in {chat_id}: summary taken as briefing {}", taken.id),
+    Some(Err(why)) => eprintln!("notice round in {chat_id} could not be summarised: {why}"),
     None => {
-      println!("notice turn in {chat_id}: the voice briefing was switched off, so no summary is spoken")
+      println!("notice round in {chat_id}: the voice briefing was switched off, so no summary is spoken")
     }
   }
 }
 
-/// Whether a turn of this agent may be summarised at all: the switch on, a voice engine named and the agent's
+/// Whether a round of this agent may be summarised at all: the switch on, a voice engine named and the agent's
 /// registration naming a voice.
 pub async fn speaks(receiver: &Receiver, agent: &str) -> bool {
   receiver.units().voice.is_some()
@@ -326,18 +274,20 @@ pub async fn speaks(receiver: &Receiver, agent: &str) -> bool {
     && voice_of(receiver, agent).await.is_some()
 }
 
-/// Whether somebody spoke in a round's new messages (docs/voiced-notices.md, 「The summary of a notice turn」):
+/// Whether somebody spoke in a round's new messages (docs/voiced-notices.md, 「The summary of a notice round」):
 /// neither an agent's line, which the row's agent or the handed line's stamp names, nor a line the service
 /// itself put in the room, which stands under no sender (`docs/messages.md`, 「The archive」).
 pub fn somebody_spoke(batch: &[Inbound], agents: &std::collections::HashSet<i64>) -> bool {
-  batch.iter().any(|message| super::window::is_somebody(message, agents))
+  batch.iter().any(|message| {
+    message.sender_id.is_some() && message.agents_own != Some(true) && !agents.contains(&message.message_id)
+  })
 }
 
 /// Where a line's full reading stands: being made, or ready to be heard, with the engine's briefing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
   pub ready: bool,
-  /// The engine's briefing; none while the session writes the script.
+  /// The engine's briefing.
   pub briefing: Option<i64>,
 }
 
@@ -355,18 +305,20 @@ impl From<NotReceived> for Unread {
   }
 }
 
-/// A line's full reading: answered as it stands in the engine where one is waiting, speaking or done, launched
-/// otherwise. Only an agent's own line, in a voice its registration names, has one; a person asks for it, so the
-/// whole switch is never read for it.
-pub async fn reading(receiver: &Receiver, chat_id: i64, message_id: i64) -> Result<Reading, Unread> {
+// A line's words and the agent whose line it is: an archived line names its agent, and a line under the
+// deployment's sender name is the configured agent's. None where the message is no line with words of its own.
+async fn line_of(
+  receiver: &Receiver,
+  chat_id: i64,
+  message_id: i64,
+) -> Result<Option<(String, String)>, NotReceived> {
   let line = crate::one(
     receiver.db(),
     r#"SELECT "text", "agent_name", "sender_name" FROM "messages" WHERE "chat_id" = $1 AND "message_id" = $2"#,
     vec![chat_id.into(), message_id.into()],
   )
-  .await
-  .map_err(NotReceived::from)?
-  .ok_or(Unread::NoLine)?;
+  .await?;
+  let Some(line) = line else { return Ok(None) };
   let text: Option<String> =
     line.try_get("", "text").map_err(|why| NotReceived::from(crate::Fault::from(why)))?;
   let agent: Option<String> = line
@@ -376,13 +328,21 @@ pub async fn reading(receiver: &Receiver, chat_id: i64, message_id: i64) -> Resu
     .try_get("", "sender_name")
     .map_err(|why| NotReceived::from(crate::Fault::from(why)))?;
   let deployment = receiver.deployment();
-  // A line the receiver archived names its agent; one under the deployment's sender name is the configured agent's.
   let agent = agent.or_else(|| {
     (sender.as_deref() == Some(deployment.sender_name.as_str())).then(|| deployment.agent.clone())
   });
   let (Some(text), Some(agent)) = (text.filter(|text| !text.trim().is_empty()), agent) else {
-    return Err(Unread::NoLine);
+    return Ok(None);
   };
+
+  Ok(Some((text, agent)))
+}
+
+/// A line's full reading: answered as it stands in the engine where one is waiting, speaking or done, made from
+/// the line's own words otherwise. Only an agent's own line, in a voice its registration names, has one; a person
+/// asks for it, so the whole switch is never read for it.
+pub async fn reading(receiver: &Receiver, chat_id: i64, message_id: i64) -> Result<Reading, Unread> {
+  let (text, agent) = line_of(receiver, chat_id, message_id).await?.ok_or(Unread::NoLine)?;
   let Some(voice) = voice_of(receiver, &agent).await else {
     return Err(Unread::Refused(VoiceRefusal::Voiceless {
       label: label_of(receiver, &agent).await,
@@ -408,67 +368,190 @@ pub async fn reading(receiver: &Receiver, chat_id: i64, message_id: i64) -> Resu
     });
   }
 
-  // The script is the session's to write, which takes a turn: the reading answers `making` at once, and a second
-  // ask while it is written answers the same without asking again.
-  if !receiver.scripting().begins(chat_id, message_id) {
-    return Ok(Reading {
-      ready: false,
-      briefing: None,
-    });
-  }
-
-  let receiver = receiver.clone();
-
-  tokio::spawn(async move {
-    let script = match receiver.runner() {
-      Some(runner) => runner.spoken(&agent, chat_id, &text).await,
-      None => None,
-    };
-    let (emotion, text) = reading_of(script.as_deref(), text);
-    let briefing = NewBriefing {
-      voice_name: voice,
-      text,
-      chat_id,
-      message_id: Some(message_id),
-      kind: FULL.to_owned(),
-      title: None,
-      emotion,
-      plays: false,
-      key: None,
-      asked_by: agent,
-    };
-
-    if let Err(why) = engine.brief(&briefing).await {
-      eprintln!("chat {chat_id}: the full reading of {message_id} was not taken: {why}");
-    }
-
-    receiver.scripting().ends(chat_id, message_id);
-  });
+  let briefing = NewBriefing {
+    voice_name: voice,
+    text,
+    chat_id,
+    message_id: Some(message_id),
+    kind: FULL.to_owned(),
+    title: None,
+    emotion: None,
+    plays: false,
+    key: None,
+    asked_by: agent,
+  };
+  let taken = engine.brief(&briefing).await.map_err(|why| unreachable(why.to_string()))?;
 
   Ok(Reading {
-    ready: false,
-    briefing: None,
+    ready: taken.state == "done",
+    briefing: Some(taken.id),
   })
 }
 
-/// The lines whose full reading's script is being written now, each by its room and message; one set to a receiver
-/// and shared by its clones.
-#[derive(Clone, Default)]
-pub struct Scripting(Arc<Mutex<HashSet<(i64, i64)>>>);
+/// A voice briefing the agent asks for its own line (docs/voiced-notices.md, 「The voice briefing」): a summary of
+/// the last line of a notice round while that round works, or a line's full reading given ahead of its chip.
+/// Nothing is handed to another room's supervisor: a briefing is made only in the agent's own round, for a line
+/// of its own.
+pub async fn briefed(
+  receiver: &Receiver,
+  asker: &Asker,
+  input: &BriefInput,
+) -> Result<Vec<String>, String> {
+  let agent = asker
+    .agent_name
+    .as_deref()
+    .map(str::trim)
+    .filter(|agent| !agent.is_empty())
+    .ok_or_else(|| "no agent's round asks this briefing".to_owned())?
+    .to_owned();
 
-impl Scripting {
-  /// The line marked as having its script written; false where it already was.
-  pub fn begins(&self, chat_id: i64, message_id: i64) -> bool {
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).insert((chat_id, message_id))
+  if asker.job || !handed::own_round(receiver, asker) {
+    return Err(
+      "a briefing is made only in the agent's own round: call brief from a round working in the room of its line"
+        .to_owned(),
+    );
   }
 
-  /// The line's script no longer being written.
-  pub fn ends(&self, chat_id: i64, message_id: i64) {
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&(chat_id, message_id));
+  let chat = asker
+    .room
+    .ok_or_else(|| "no room names this briefing: call it in the room whose line it is".to_owned())?;
+  let Some((_, line_agent)) =
+    line_of(receiver, chat, input.message).await.map_err(|why| why.to_string())?
+  else {
+    return Err(format!("no line {} of {agent} stands in chat {chat} to brief", input.message));
+  };
+
+  if line_agent.trim() != agent {
+    return Err(format!("no line {} of {agent} stands in chat {chat} to brief", input.message));
   }
 
-  /// Whether the line's script is being written, or its reading still being handed to the engine.
-  pub fn holds(&self, chat_id: i64, message_id: i64) -> bool {
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&(chat_id, message_id))
+  if input.text.trim().is_empty() {
+    return Err("the briefing has no words to say: write the words the voice reads in `text`".to_owned());
+  }
+
+  let emotion = match input.emotion.as_deref().map(str::trim).filter(|named| !named.is_empty()) {
+    Some(named) if CHAT_ROUND.voice.knows(named) => Some(named.to_owned()),
+    Some(named) => {
+      return Err(
+        SendRefusal::BriefEmotion {
+          emotion: named.to_owned(),
+          emotions: CHAT_ROUND.voice.emotions.join(", "),
+        }
+        .to_string(),
+      );
+    }
+    None => None,
+  };
+
+  let Some(engine) = receiver.units().voice.clone() else {
+    return Err(SendRefusal::BriefNoEngine.to_string());
+  };
+  let Some(voice) = voice_of(receiver, &agent).await else {
+    return Err(
+      SendRefusal::BriefVoiceless {
+        agent: agent.clone(),
+      }
+      .to_string(),
+    );
+  };
+
+  let kind = match input.kind {
+    BriefKind::Summary => SUMMARY,
+    BriefKind::Full => FULL,
+  };
+
+  match input.kind {
+    BriefKind::Summary => {
+      let conversations = receiver.runner().and_then(|runner| runner.round_conversations(&agent, chat));
+      let line_is_notice = handed::round_room(asker) == Some(chat)
+        && conversations
+          .as_ref()
+          .is_some_and(|conversations| conversations.notice_line(chat, input.message));
+
+      if !line_is_notice {
+        return Err(format!(
+          "message {} is not the last line of a notice round of {agent} in chat {chat}: a summary is made only for \
+           that line, after saying it in the notice round",
+          input.message
+        ));
+      }
+
+      if !on(receiver, SWITCH).await {
+        return Ok(vec![fill_marks(&CHAT_ROUND.brief.off, &[("message", &input.message.to_string())])]);
+      }
+
+      let briefing = NewBriefing {
+        voice_name: voice,
+        text: input.text.clone(),
+        chat_id: chat,
+        message_id: Some(input.message),
+        kind: SUMMARY.to_owned(),
+        title: input
+          .title
+          .as_deref()
+          .map(str::trim)
+          .filter(|title| !title.is_empty())
+          .map(str::to_owned),
+        emotion,
+        plays: on(receiver, AUTOPLAY).await,
+        key: None,
+        asked_by: agent.clone(),
+      };
+
+      let taken = match hand_over_summary(receiver, engine.as_ref(), &briefing).await {
+        Some(Ok(taken)) => taken,
+        Some(Err(why)) => return Err(format!("the voice engine did not take the briefing: {why}")),
+        None => {
+          return Ok(vec![fill_marks(&CHAT_ROUND.brief.off, &[("message", &input.message.to_string())])]);
+        }
+      };
+
+      if let Some(conversations) = conversations {
+        conversations.briefed(chat, input.message);
+      }
+
+      Ok(vec![fill_marks(
+        &CHAT_ROUND.brief.made,
+        &[("kind", kind), ("id", &taken.id.to_string()), ("message", &input.message.to_string())],
+      )])
+    }
+    BriefKind::Full => {
+      let standing = engine
+        .of_line(chat, input.message, FULL)
+        .await
+        .map_err(|why| format!("the voice engine did not answer: {why}"))?;
+
+      if let Some(standing) = standing
+        .first()
+        .filter(|standing| !["failed", "stopped"].contains(&standing.state.as_str()))
+      {
+        return Ok(vec![fill_marks(
+          &CHAT_ROUND.brief.standing,
+          &[("message", &input.message.to_string()), ("id", &standing.id.to_string())],
+        )]);
+      }
+
+      let briefing = NewBriefing {
+        voice_name: voice,
+        text: input.text.clone(),
+        chat_id: chat,
+        message_id: Some(input.message),
+        kind: FULL.to_owned(),
+        title: None,
+        emotion,
+        plays: false,
+        key: None,
+        asked_by: agent.clone(),
+      };
+      let taken = engine
+        .brief(&briefing)
+        .await
+        .map_err(|why| format!("the voice engine did not take the briefing: {why}"))?;
+
+      Ok(vec![fill_marks(
+        &CHAT_ROUND.brief.made,
+        &[("kind", kind), ("id", &taken.id.to_string()), ("message", &input.message.to_string())],
+      )])
+    }
   }
 }

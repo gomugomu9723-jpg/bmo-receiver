@@ -8,6 +8,7 @@
 
 pub mod asked_sends;
 pub mod draws;
+pub mod line;
 pub mod messages;
 pub mod photo_repair;
 pub mod reload;
@@ -15,7 +16,6 @@ pub mod room_files;
 pub mod room_switches;
 pub mod sends;
 pub mod talk;
-pub mod turn;
 
 use crate::Fault;
 
@@ -31,4 +31,10 @@ pub enum VerbError {
   /// The receiver's database could not be read or written.
   #[error(transparent)]
   Store(#[from] Fault),
+}
+
+impl From<String> for VerbError {
+  fn from(why: String) -> Self {
+    Self::Store(Fault::new(why))
+  }
 }

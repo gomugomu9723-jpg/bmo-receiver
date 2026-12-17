@@ -13,7 +13,6 @@ pub struct WorkerDowngraded {
   pub place: String,
   pub place_none: String,
   pub job: String,
-  pub intent: String,
   pub dropped: String,
   pub kept: String,
   pub role_none: String,
@@ -24,18 +23,16 @@ pub struct WorkerDowngraded {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overtime {
+  pub publisher: String,
   pub head: String,
-  pub ask: String,
-  pub what: String,
-  pub run: String,
   pub running: String,
   pub bound: String,
   pub activity: String,
   pub activity_at: String,
   pub activity_unknown: String,
   pub activity_none: String,
-  pub nothing_cut: String,
-  pub steps: Vec<String>,
+  pub verdict: String,
+  pub joined: String,
   pub kind: String,
   pub sort: String,
 }
@@ -61,9 +58,6 @@ pub struct Road {
   pub command: String,
   pub no_command: String,
   pub reopens: String,
-  pub intent: String,
-  pub follow_up: String,
-  pub frame: String,
 }
 
 #[derive(Debug, Deserialize)]

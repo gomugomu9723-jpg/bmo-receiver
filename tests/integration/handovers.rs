@@ -1,7 +1,7 @@
 //! A handover asked for an agent's one session (docs/api.md, 「Handovers」; docs/unified-bmo.md, 「Replacing the
-//! session」): the route writes the word to start the session afresh with the reason `asked` and runs no turn, an
+//! session」): the route writes the word to start the session afresh with the reason `asked` and runs no send, an
 //! empty reason, an agent the agency does not register and one that keeps a session in each room are refused, and
-//! the `handoff` verb asks the same route of a receiver standing on a port, after which the agent's next turn asks
+//! the `handoff` verb asks the same route of a receiver standing on a port, after which the agent's next send asks
 //! the old session for its handoff, ends it and opens the new one on the note. A handover asked with a room and an
 //! asker is told in that room by one fixed line kept in its record alone, and no room's earlier words change.
 
@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use bmo_receiver::chat::around::Around;
 use bmo_receiver::chat::cache::force_key;
 use bmo_receiver::chat::conversation::Timings;
+use bmo_receiver::chat::fold::handover_of;
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::{Context, Inbound, Room};
@@ -22,9 +23,7 @@ use serde_json::json;
 
 use crate::integration::common::Scratch;
 use crate::integration::common::queue::{TOKEN, post, posted_to, stood};
-use crate::integration::common::session::{
-  StandInSession, handoff_path, prompt_documents, writing_handoff,
-};
+use crate::integration::common::session::{StandInSession, handoff_path, writing_handoff};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, StandInChat, Standing, deployment, registration, unrun, woken,
 };
@@ -32,11 +31,10 @@ use crate::integration::common::units::{
 const NOTE: &str = "what the standing session was in the middle of";
 
 #[tokio::test]
-async fn the_route_writes_the_word_with_the_reason_asked_and_runs_no_turn() {
+async fn the_route_writes_the_word_with_the_reason_asked_and_runs_no_send() {
   let scratch = Scratch::new().await;
   let front = stood(&scratch, OWNER).await;
 
-  prompt_documents(front.data.path());
   let session = Arc::new(
     StandInSession::new("agent-a@agent", "unused")
       .at_generation(3)
@@ -57,7 +55,7 @@ async fn the_route_writes_the_word_with_the_reason_asked_and_runs_no_turn() {
   assert_eq!(status, StatusCode::ACCEPTED, "{body}");
   assert_eq!(body, json!({ "agentName": AGENT, "sessionReason": "asked" }));
   assert_eq!(settings::get(scratch.db(), &force_key(AGENT)).await.unwrap().as_deref(), Some("asked"));
-  assert!(session.prompts().is_empty(), "no turn was run");
+  assert!(session.prompts().is_empty(), "no send was run");
   assert!(front.standing.agency.ended().is_empty(), "no session was ended");
 
   let (status, body) = post(&front, "/handovers/agent-a", json!({ "reason": "  " })).await;
@@ -100,6 +98,7 @@ fn worded(message_id: i64, text: &str) -> Inbound {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -109,12 +108,11 @@ fn worded(message_id: i64, text: &str) -> Inbound {
   }
 }
 
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working turn looked
+// The round's timings cut to what the tests can wait on: the queue handing over at once, the working send looked
 // at often, and no window or wait running out while a test stands.
 fn timings() -> Timings {
   Timings {
     queue: Duration::from_millis(1),
-    wait: Duration::from_secs(60),
     window: Some(Duration::from_secs(60)),
     look: Duration::from_millis(5),
   }
@@ -169,8 +167,8 @@ async fn listening(app: axum::Router) -> String {
   address
 }
 
-// Waits, bounded, until the session has carried `wanted` turns and the round that carried them has ended.
-async fn until_turns(runner: &Runner, session: &StandInSession, wanted: usize) {
+// Waits, bounded, until the session has carried `wanted` sends and the round that carried them has ended.
+async fn until_sends(runner: &Runner, session: &StandInSession, wanted: usize) {
   let waited = tokio::time::timeout(Duration::from_secs(20), async {
     while session.prompts().len() < wanted || !runner.idle() || session.working() {
       tokio::time::sleep(Duration::from_millis(5)).await;
@@ -198,8 +196,6 @@ async fn stood_handing_on(
 
   let data = tempfile::tempdir().unwrap();
 
-  prompt_documents(data.path());
-
   let standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat], deployment()));
   let receiver = standing.receiver.clone();
   let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings(), AGENT);
@@ -225,7 +221,7 @@ async fn the_handoff_verb_asks_a_handover_and_a_quiet_agents_session_is_replaced
     .message(&worded(1, "the first words"), &Context::default(), owners_room())
     .await
     .unwrap();
-  until_turns(&runner, &session, 1).await;
+  until_sends(&runner, &session, 1).await;
   assert!(standing.agency.ended().is_empty(), "the first round resumed the session");
 
   let before = session.prompts().len();
@@ -256,7 +252,7 @@ async fn the_handoff_verb_asks_a_handover_and_a_quiet_agents_session_is_replaced
   );
 
   // The agent is in no round, so the session is replaced behind the verb's answer: asked for its handoff and ended.
-  until_turns(&runner, &session, before + 1).await;
+  until_sends(&runner, &session, before + 1).await;
   assert!(handoff_path(&session.prompts()[before]).is_some(), "{}", session.prompts()[before]);
   assert_eq!(standing.agency.ended(), ["agent-a@standing"]);
 
@@ -276,18 +272,18 @@ async fn the_handoff_verb_asks_a_handover_and_a_quiet_agents_session_is_replaced
     String::from_utf8_lossy(&empty.stderr)
   );
 
-  // The next turn opens the new session on the note.
+  // The next send opens the new session on the note.
   receiver
     .message(&worded(2, "the second words"), &Context::default(), owners_room())
     .await
     .unwrap();
-  until_turns(&runner, &session, before + 2).await;
+  until_sends(&runner, &session, before + 2).await;
 
   let prompts = session.prompts();
 
   assert_eq!(prompts.len(), before + 2, "the handoff asked, then the next round: {prompts:?}");
   assert!(
-    prompts[before + 1].contains(NOTE),
+    prompts[before + 1].contains("]: new session, handoff "),
     "the new session opens on the note: {}",
     prompts[before + 1]
   );
@@ -337,7 +333,7 @@ async fn a_handover_asked_with_a_room_and_an_asker_keeps_one_line_there_and_send
     .message(&worded(1, "the first words"), &Context::default(), owners_room())
     .await
     .unwrap();
-  until_turns(&runner, &session, 1).await;
+  until_sends(&runner, &session, 1).await;
   tokio::time::sleep(Duration::from_millis(100)).await;
 
   let owners_before = record_of(&scratch, OWNER).await;
@@ -355,7 +351,7 @@ async fn a_handover_asked_with_a_room_and_an_asker_keeps_one_line_there_and_send
   assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 
   // The agent is quiet, so the session is replaced behind the answer and the room told once it is made.
-  until_turns(&runner, &session, 2).await;
+  until_sends(&runner, &session, 2).await;
 
   let waited = tokio::time::timeout(Duration::from_secs(20), async {
     while handed_lines(&scratch, OTHER).await.is_empty() {
@@ -396,4 +392,16 @@ async fn a_handover_asked_with_a_room_and_an_asker_keeps_one_line_there_and_send
   .await;
 
   assert_eq!((status, body["code"].as_str()), (StatusCode::NOT_FOUND, Some("not-found")), "{body}");
+}
+
+#[tokio::test]
+async fn a_route_that_cannot_be_read_hands_over_nothing_rather_than_folding() {
+  let scratch = Scratch::new().await;
+  let front = stood(&scratch, OWNER).await;
+
+  scratch.run(r#"ALTER TABLE "settings" RENAME TO "settings_gone""#, vec![]).await;
+
+  let fault = handover_of(&front.receiver(), AGENT).await.expect_err("an unread route is refused");
+
+  assert!(!fault.detail.is_empty());
 }

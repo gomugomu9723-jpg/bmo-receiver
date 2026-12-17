@@ -1,9 +1,8 @@
 //! Every supervisor is alike (docs/wake.md, 「The room's queue and the round」; 「An agent's reset」): another
 //! supervisor's round is the same round the default answerer's is, every event of it names the supervisor under its
-//! own number, and its reset's cut-off lets go unread what waited for its turns, a push under way into its working
-//! turn among it.
+//! own number, and its reset's cut-off lets go unread what waited for its sends, a push under way into its working
+//! send among it.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +15,6 @@ use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::hearing::Hearing;
 use bmo_receiver::receiver::{Inbound, Room};
 use bmo_receiver::{now_ms, one};
-use receiver_policy::chat_line::CHAT_LINE;
-use receiver_policy::chat_round::CHAT_ROUND;
-use receiver_policy::fill_marks;
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -32,10 +28,10 @@ use crate::integration::common::units::{
 /// The agent added on the console whose rounds these are.
 const ADDED: &str = "agent-c";
 
-/// What the session's every turn ends with, where it answers.
+/// What the session's every send ends with, where it answers.
 const ANSWER: &str = "Here is what was asked.";
 
-/// The session the agent's turns go on.
+/// The session the agent's rounds go on.
 const SESSION: &str = "agent-c@room";
 
 /// The second the room's words are said from: a message's moment is this and its number.
@@ -72,6 +68,7 @@ fn said(message_id: i64, text: &str) -> Inbound {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -81,24 +78,14 @@ fn said(message_id: i64, text: &str) -> Inbound {
   }
 }
 
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working turn
+// The round's timings cut to what the tests can wait on: the queue handing over at once, the working send
 // looked at often, and no window or wait running out while a test stands.
 fn timings() -> Timings {
   Timings {
     queue: Duration::from_millis(1),
-    wait: Duration::from_secs(60),
     window: Some(Duration::from_secs(60)),
     look: Duration::from_millis(5),
   }
-}
-
-// The room's documents a turn's block cannot go out without, under the data root.
-fn documents(data: &Path) {
-  let chat = data.join("prompts").join("chat");
-
-  std::fs::create_dir_all(&chat).unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.room.owner_document), "The owner's own chat.").unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.capabilities.document), "What the agent can do.").unwrap();
 }
 
 // Waits, bounded, until `holds` does.
@@ -114,7 +101,7 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
 }
 
 /// A supervisor's rounds in the owner's chat, other than the default answerer's, standing on the receiver's own conversations and the stand-in
-/// units, every turn going on `session`.
+/// units, every send going on `session`.
 struct Rounds {
   _scratch: Scratch,
   _data: tempfile::TempDir,
@@ -130,11 +117,11 @@ impl Rounds {
     let scratch = Scratch::new().await;
 
     crate::integration::common::session::no_stages(scratch.db()).await;
+    // The added agent answers in the owner's own account in his chat, which takes the room's avatar switch on.
+    bmo_receiver::roads::avatar::set(scratch.db(), OWNER, true, 0).await.unwrap();
 
     let data = tempfile::tempdir().unwrap();
     let chat = Arc::new(StandInChat::new("road-a").owners(OWNER));
-
-    documents(data.path());
 
     let standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
     let session = Arc::new(session);
@@ -142,7 +129,7 @@ impl Rounds {
     let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings(), AGENT);
     let mut added = owned_by(registration(ADDED, "Agent C", vec!["agent-c"], None), OWNERS_ACCOUNT);
 
-    added.row.insert("turnShape".to_owned(), json!("pieces"));
+    added.row.insert("promptShape".to_owned(), json!("pieces"));
     standing
       .agency
       .registering(vec![registration(AGENT, "Agent A", vec![ADDRESS], None), added]);
@@ -163,7 +150,7 @@ impl Rounds {
   }
 
   async fn hear(&self, message_id: i64, text: &str) {
-    self.added.enqueue(said(message_id, text), owners_room(), false, false).await;
+    self.added.enqueue(said(message_id, text), owners_room(), false).await;
   }
 
   // A quiet instruction for the supervisor in the room, its row handing back `run` where it names one.
@@ -178,7 +165,7 @@ impl Rounds {
     id
   }
 
-  // A quiet instruction whose row names its kind, so the turn names the kind's first word as its publisher.
+  // A quiet instruction whose row names its kind, so the send names the kind's first word as its publisher.
   async fn instruct_under(&self, text: &str, kind: &str) -> i64 {
     let queued = Queued {
       kind: Some(kind),
@@ -237,16 +224,20 @@ async fn another_supervisors_round_is_the_default_answerers_round() {
   let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER)).await;
 
   rounds.hear(1, FIRST).await;
-  until("the turn", || !rounds.session.prompts().is_empty()).await;
+  until("the send", || !rounds.session.prompts().is_empty()).await;
   rounds.settled().await;
 
   let prompt = &rounds.session.prompts()[0];
 
-  assert!(prompt.contains("TURN SCOPE"), "the round is composed as every agent's is: {prompt}");
-  assert!(prompt.contains(FIRST));
+  let line = prompt.lines().last().unwrap_or_default();
+
   assert!(
-    rounds.sent().iter().any(|send| send.contains(ANSWER)),
-    "its answer goes out: {:?}",
+    line.starts_with(&format!("[chat:{OWNER}][user:{OWNER}][message:1][time:")) && line.ends_with(FIRST),
+    "the round is composed as every agent's is, one tagged line: {prompt}"
+  );
+  assert!(
+    rounds.sent().iter().all(|send| !send.contains(ANSWER)),
+    "the round's own text goes out as no message: {:?}",
     rounds.sent()
   );
 }
@@ -260,23 +251,25 @@ async fn a_round_s_quiet_block_names_the_unit_that_published_the_row() {
   rounds.settled().await;
 
   let prompts = rounds.session.prompts();
-  let prompt = prompts.first().expect("the instruction opens a turn");
+  let prompt = prompts.first().expect("the instruction opens a send");
 
-  assert!(
-    prompt.contains(&fill_marks(&CHAT_ROUND.instructions.source, &[("publisher", "research")])),
-    "the published unit is named: {prompt}"
-  );
-  assert!(prompt.contains(NOTE), "the notice keeps its words: {prompt}");
+  let line = prompt
+    .lines()
+    .find(|line| line.contains(NOTE))
+    .expect("the notice stands on a line of its own");
+
+  assert!(line.starts_with("[research]"), "the published unit is its tag: {prompt}");
+  assert!(line.ends_with(&format!("]: {NOTE}")) && line.contains("[time:"), "{line}");
 }
 
 #[tokio::test]
-async fn a_cut_off_lets_go_unread_what_waited_for_the_agents_turns() {
+async fn a_cut_off_lets_go_unread_what_waited_for_the_agents_sends() {
   let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
 
   rounds.hearing_cut_offs().await;
   rounds.hear(1, FIRST).await;
-  until("the turn", || rounds.session.working()).await;
-  // What comes while the agent's turn works waits for the round after it.
+  until("the send", || rounds.session.working()).await;
+  // What comes while the agent's send works waits for the round after it.
   rounds.hear(2, LATER).await;
 
   let waiting = rounds.instruct(WAITED, None).await;
@@ -293,26 +286,26 @@ async fn a_cut_off_lets_go_unread_what_waited_for_the_agents_turns() {
   rounds.session.let_go();
   rounds.settled().await;
 
-  assert_eq!(rounds.session.prompts().len(), 1, "what waited calls no turn");
+  assert_eq!(rounds.session.prompts().len(), 1, "what waited calls no send");
   assert!(
     !rounds.session.prompts()[0].contains(LATER),
-    "the words the cut-off let go reach no turn"
+    "the words the cut-off let go reach no send"
   );
 }
 
 #[tokio::test]
-async fn a_cut_off_lets_go_unread_what_a_push_holds_for_the_working_turn() {
+async fn a_cut_off_lets_go_unread_what_a_push_holds_for_the_working_send() {
   let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
   let push = Arc::new(Notify::new());
 
   *rounds.standing.agency.held_pushes.lock().unwrap() = Some(push.clone());
   rounds.hearing_cut_offs().await;
   rounds.hear(1, FIRST).await;
-  until("the turn", || rounds.session.working()).await;
+  until("the send", || rounds.session.working()).await;
 
   let pushed = rounds.instruct(WAITED, None).await;
 
-  until("the push into the working turn", || {
+  until("the push into the working send", || {
     rounds
       .standing
       .agency
@@ -320,7 +313,7 @@ async fn a_cut_off_lets_go_unread_what_a_push_holds_for_the_working_turn() {
       .lock()
       .unwrap()
       .iter()
-      .any(|(_, _, words)| words.contains(WAITED))
+      .any(|(_, words)| words.contains(WAITED))
   })
   .await;
   // The cut-off comes while the agency has not yet answered the push.
@@ -331,12 +324,21 @@ async fn a_cut_off_lets_go_unread_what_a_push_holds_for_the_working_turn() {
   rounds.session.let_go();
   rounds.settled().await;
 
-  assert_eq!(rounds.session.prompts().len(), 1, "what the push held calls no turn");
+  assert_eq!(rounds.session.prompts().len(), 1, "what the push held calls no send");
 }
 
 #[tokio::test]
 async fn every_event_of_another_supervisors_round_names_it_under_its_own_number() {
   let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER)).await;
+
+  rounds.session.says_through(rounds.standing.receiver.clone(), ADDED, "road-a");
+  bmo_receiver::run(
+    rounds.standing.receiver.db(),
+    r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2)"#,
+    vec![OWNER.into(), ADDED.into()],
+  )
+  .await
+  .unwrap();
 
   bmo_receiver::run(
     rounds.standing.receiver.db(),
@@ -346,7 +348,7 @@ async fn every_event_of_another_supervisors_round_names_it_under_its_own_number(
   .await
   .unwrap();
   rounds.hear(1, FIRST).await;
-  until("the turn", || !rounds.session.prompts().is_empty()).await;
+  until("the send", || !rounds.session.prompts().is_empty()).await;
   rounds.settled().await;
 
   let speaker = json!({ "id": 31, "name": ADDED });
@@ -372,7 +374,7 @@ async fn a_quiet_instruction_for_a_supervisor_not_woken_yet_is_handed() {
   let receiver = rounds.standing.receiver.clone();
   let mut added = owned_by(registration(ADDED, "Agent C", vec!["agent-c"], None), OWNERS_ACCOUNT);
 
-  added.row.insert("turnShape".to_owned(), json!("pieces"));
+  added.row.insert("promptShape".to_owned(), json!("pieces"));
   rounds.standing.agency.registering(vec![
     registration(AGENT, "Agent A", vec![ADDRESS], None),
     added,

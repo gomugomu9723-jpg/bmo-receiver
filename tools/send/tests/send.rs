@@ -1,6 +1,6 @@
 //! The send tool as the tool host calls it (docs/chat-mcp.md, 「How a call runs」): the manifest held to the
-//! executable and every entry's schema file, each entry asked of the route it goes out on with the turn it
-//! is made in and the moment it began, the receiver's refusal of a turn its agent's reset overtook passed
+//! executable and every entry's schema file, each entry asked of the route it goes out on with the round it
+//! is made in and the moment it began, the receiver's refusal of a round its agent's reset overtook passed
 //! back, and the executable answering one request on its standard streams.
 
 use std::collections::BTreeMap;
@@ -15,11 +15,11 @@ use axum::http::Uri;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+use room_calls::line::NO_ROOM;
 use room_calls::sends::{
-  FileInput, PhotoInput, PinInput, RandomDrawInput, ReactInput, SayInput, SpeakInput, StickerInput,
-  VoiceInput,
+  BriefInput, FileInput, PhotoInput, PinInput, RandomDrawInput, ReactInput, SayInput, SpeakInput,
+  StickerInput, VoiceInput,
 };
-use room_calls::turn::NO_ROOM;
 use send_tool::{ENTRIES, call};
 use tool_call::{Session, differences, input_schema};
 
@@ -78,18 +78,18 @@ fn write_env(root: &Path, base: String) {
   .unwrap();
 }
 
-// The variables of a turn made in a room, on a road, begun at a moment.
-fn turn_of(agent: &str, chat: i64, via: &str, began: i64) -> BTreeMap<String, String> {
+// The variables of a round made in a room, on a road, begun at a moment.
+fn line_of(agent: &str, chat: i64, via: &str, began: i64) -> BTreeMap<String, String> {
   BTreeMap::from([
-    ("BMO_TURN_AGENT".to_owned(), agent.to_owned()),
-    ("BMO_TURN_CHAT".to_owned(), chat.to_string()),
-    ("BMO_TURN_VIA".to_owned(), via.to_owned()),
-    ("BMO_TURN_BEGAN".to_owned(), began.to_string()),
-    ("BMO_TURN_MESSAGES".to_owned(), "7".to_owned()),
+    ("BMO_RUN_AGENT".to_owned(), agent.to_owned()),
+    ("BMO_RUN_CHAT".to_owned(), chat.to_string()),
+    ("BMO_RUN_VIA".to_owned(), via.to_owned()),
+    ("BMO_RUN_BEGAN".to_owned(), began.to_string()),
+    ("BMO_RUN_MESSAGES".to_owned(), "7".to_owned()),
   ])
 }
 
-// A call's record with no turn: made while no run is going, so it reads no room and no agent.
+// A call's record with no round: made while no run is going, so it reads no room and no agent.
 fn bare_record(data_root: &Path) -> Session {
   Session {
     data_root: data_root.to_path_buf(),
@@ -97,11 +97,11 @@ fn bare_record(data_root: &Path) -> Session {
   }
 }
 
-// A call's record: the data root naming the stood units, and the turn the call is made in.
+// A call's record: the data root naming the stood units, and the round the call is made in.
 fn record(data_root: &Path, agent: &str, chat: i64, via: &str, began: i64) -> Session {
   Session {
     data_root: data_root.to_path_buf(),
-    run_variables: turn_of(agent, chat, via, began),
+    run_variables: line_of(agent, chat, via, began),
     ..Session::default()
   }
 }
@@ -127,7 +127,7 @@ fn the_manifest_declares_each_entry_and_its_schema_as_the_executable_answers_it(
 }
 
 #[tokio::test]
-async fn say_is_asked_of_the_receivers_sends_route_with_the_turn_as_its_asker() {
+async fn say_is_asked_of_the_receivers_sends_route_with_the_line_as_its_asker() {
   let book = Book::default();
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
@@ -165,6 +165,23 @@ async fn a_send_carries_the_reply_target_the_tool_names() {
   let (_, body) = asked_of(&book);
 
   assert_eq!(body["input"]["replyTo"], 20620);
+}
+
+#[tokio::test]
+async fn a_reply_target_written_as_a_string_arrives_with_every_digit() {
+  let book = Book::default();
+  let base = stood(book.clone()).await;
+  let data = tempdir().unwrap();
+  write_env(data.path(), base);
+  let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
+
+  let answered =
+    call(&session, "say", json!({ "text": "hello there", "replyTo": "3995234153169031169" })).await;
+
+  assert!(!answered.is_error, "{}", answered.plain());
+  let (_, body) = asked_of(&book);
+
+  assert_eq!(body["input"]["replyTo"], 3_995_234_153_169_031_169_i64);
 }
 
 #[tokio::test]
@@ -283,16 +300,16 @@ async fn voice_is_asked_with_its_path_its_caption_and_what_it_says() {
   );
 }
 
-// "speak is asked of the sends route for the turn's own room alone, with the emotion it names"
+// "speak is asked of the sends route for the round's own room alone, with the emotion it names"
 #[tokio::test]
-async fn speak_is_asked_for_the_turns_own_room_with_its_emotion() {
+async fn speak_is_asked_for_the_lines_own_room_with_its_emotion() {
   let book = Book::default();
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "speak", json!({ "emotion": "calm" })).await;
+  let answered = call(&session, "speak", json!({ "text": "the news", "emotion": "calm" })).await;
 
   assert_eq!(schema_of("speak.json"), input_schema::<SpeakInput>());
   assert!(!answered.is_error, "{}", answered.plain());
@@ -304,7 +321,49 @@ async fn speak_is_asked_for_the_turns_own_room_with_its_emotion() {
     json!({
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "speak",
-      "input": { "emotion": "calm" },
+      "input": { "text": "the news", "emotion": "calm" },
+    }),
+  );
+}
+
+#[tokio::test]
+async fn brief_is_asked_of_the_sends_route_for_the_turns_own_room_with_its_kind_message_and_script() {
+  let book = Book::default();
+  let base = stood(book.clone()).await;
+  let data = tempdir().unwrap();
+  write_env(data.path(), base);
+  let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
+
+  let answered = call(
+    &session,
+    "brief",
+    json!({
+      "kind": "summary",
+      "message": "900",
+      "text": "The backup finished.",
+      "title": "Backup done",
+      "emotion": "happy",
+    }),
+  )
+  .await;
+
+  assert_eq!(schema_of("brief.json"), input_schema::<BriefInput>());
+  assert!(!answered.is_error, "{}", answered.plain());
+  let (route, body) = asked_of(&book);
+
+  assert_eq!(route.as_str(), "/sends");
+  assert_eq!(
+    body,
+    json!({
+      "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
+      "tool": "brief",
+      "input": {
+        "kind": "summary",
+        "message": 900,
+        "text": "The backup finished.",
+        "title": "Backup done",
+        "emotion": "happy",
+      },
     }),
   );
 }
@@ -427,7 +486,7 @@ async fn a_draw_is_asked_with_its_shape_and_its_label() {
 }
 
 #[tokio::test]
-async fn a_turn_its_agent_reset_after_it_began_comes_back_refused_by_the_receiver() {
+async fn a_round_its_agent_reset_after_it_began_comes_back_refused_by_the_receiver() {
   let book = Book::default();
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
@@ -436,20 +495,20 @@ async fn a_turn_its_agent_reset_after_it_began_comes_back_refused_by_the_receive
 
   book.answers.lock().unwrap().insert(
     "/sends".to_string(),
-    json!({ "lines": [], "refusal": "agent-a was reset after this turn began, so nothing the turn does is kept any more" }),
+    json!({ "lines": [], "refusal": "agent-a was reset after this round began, so nothing the round does is kept any more" }),
   );
 
   let answered = call(&session, "say", json!({ "text": "late" })).await;
   let (_, body) = asked_of(&book);
 
   assert!(answered.is_error);
-  assert!(answered.plain().contains("reset after this turn began"));
-  assert_eq!(body["asker"]["began"], 1_000, "the turn's moment goes with the send");
+  assert!(answered.plain().contains("reset after this round began"));
+  assert_eq!(body["asker"]["began"], 1_000, "the moment goes with the send");
   assert_eq!(routes_of(&book), Vec::from(["/sends"]), "no other unit is asked");
 }
 
 #[tokio::test]
-async fn a_call_outside_any_room_or_any_agents_turn_is_refused_without_asking() {
+async fn a_call_outside_any_room_or_any_agents_round_is_refused_without_asking() {
   let book = Book::default();
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
@@ -476,7 +535,7 @@ async fn the_executable_answers_one_request_on_its_standard_streams() {
     "arguments": { "emoji": ":+1:" },
     "session": {
       "dataRoot": data.path(),
-      "runVariables": turn_of("agent-a", ROOM, "road-a", 1_000),
+      "runVariables": line_of("agent-a", ROOM, "road-a", 1_000),
     },
   });
   let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_send-tool"))

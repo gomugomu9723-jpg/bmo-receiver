@@ -1,7 +1,8 @@
 //! The receiver's own routes (docs/boundary-api.md, 「The receiver's own routes」): what the console, the send
 //! tool and the `bmo` command line reach the receiver on. Every one answers only a request carrying the
-//! receiver's token or the console relay's, the routes that file a person's words the console relay's alone
-//! (docs/api.md, 「Auth」), and a refusal with its code and the English sentence naming it.
+//! receiver's token or the console relay's, or the key of a unit the web unit says holds the relation the
+//! route needs (`keys`), the routes that file a person's words the console relay's alone or the key of a unit
+//! that holds that (docs/api.md, 「Auth」), and a refusal with its code and the English sentence naming it.
 
 mod account_removal;
 mod accounts;
@@ -17,6 +18,7 @@ mod handoffs;
 mod handovers;
 mod hooks;
 mod instructions;
+pub mod keys;
 mod line_mends;
 mod lines;
 mod message_acts;
@@ -25,13 +27,14 @@ mod mutes;
 mod notice_switches;
 mod openings;
 mod presence;
+mod room_clear;
 mod room_moves;
 mod room_removal;
 mod rooms;
+mod round_log;
 mod say;
 mod sends;
 mod speakers;
-mod stages;
 mod supervisors;
 mod talks;
 mod writable;
@@ -112,6 +115,16 @@ enum Credential {
   Receiver,
   /// The console relay's own credential.
   Console,
+  /// A unit's key, which the web unit said holds the relation the route's kind of object needs.
+  Key(keys::Kind),
+}
+
+impl Credential {
+  /// Whether the credential is the console relay's for a route of `kind`: the relay's own credential, or the key of
+  /// a unit the web unit said holds that kind's relation.
+  fn console_for(self, kind: keys::Kind) -> bool {
+    self == Self::Console || self == Self::Key(kind)
+  }
 }
 
 /// A refusal: its status beside its code and the sentence naming it.
@@ -200,18 +213,20 @@ fn taking_files(router: MethodRouter<Served>) -> MethodRouter<Served> {
 }
 
 /// A route that files a person's words in a room or to a room's session: answered under the console relay's
-/// credential alone, and refused under the receiver's own token before anything is read (docs/api.md, 「Auth」).
+/// credential alone, or the key of a unit that holds the relation on words, and refused under the receiver's own token
+/// before anything is read (docs/api.md, 「Auth」).
 fn persons_words(router: MethodRouter<Served>) -> MethodRouter<Served> {
   router.layer(from_fn(console_only))
 }
 
 async fn console_only(request: Request, next: Next) -> Response {
   match request.extensions().get::<Credential>() {
-    Some(Credential::Console) => next.run(request).await,
+    Some(credential) if credential.console_for(keys::Kind::Words) => next.run(request).await,
     _ => refused(
       StatusCode::FORBIDDEN,
       "forbidden",
-      "A person's words are taken under the console relay's credential alone, never under the receiver's token.",
+      "A person's words are taken under the console relay's credential or a key that holds them, never under the \
+       receiver's token.",
     )
     .into_response(),
   }
@@ -222,6 +237,7 @@ async fn console_only(request: Request, next: Next) -> Response {
 fn table() -> Vec<(String, String, MethodRouter<Served>)> {
   [
     ("GET", "/health", get(events::health)),
+    ("GET", "/owner", get(rooms::owner)),
     ("GET", "/accounts/{account}/private-room", get(rooms::private_room)),
     ("GET", "/senders/{sender}/private-room", get(rooms::sender_private_room)),
     ("GET", "/rooms", get(console::rooms)),
@@ -230,6 +246,8 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("GET", "/rooms/{roomId}/registration", get(rooms::room_registration)),
     ("GET", "/rooms/{roomId}/archive", get(rooms::room_archive)),
     ("GET", "/rooms/{roomId}/leaders", get(rooms::room_leaders)),
+    ("GET", "/rooms/{roomId}/own-room", get(room_clear::own_room)),
+    ("DELETE", "/rooms/{roomId}/messages", delete(room_clear::clear)),
     ("PUT", "/rooms/{roomId}/archive", put(rooms::change_room_archive)),
     ("GET", "/rooms/{roomId}/title", get(console::title)),
     ("PUT", "/rooms/{roomId}/title", put(rooms::change_room_title)),
@@ -287,6 +305,7 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("PUT", "/rooms/{roomId}/keeping", put(rooms::set_room_keeping)),
     ("PUT", "/rooms/{roomId}/own-program", put(rooms::set_own_program)),
     ("PUT", "/rooms/{roomId}/listed", put(rooms::set_listed)),
+    ("PUT", "/rooms/{roomId}/avatar-mode", put(rooms::set_avatar_mode)),
     ("PUT", "/rooms/{roomId}/brief", put(rooms::set_brief)),
     ("GET", "/providers/{key}/contacts", get(rooms::contacts)),
     ("GET", "/providers/{key}/people", get(rooms::people)),
@@ -362,13 +381,7 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("DELETE", "/room-moves/{roomId}", delete(room_moves::remove)),
     ("GET", "/rounds/openings", get(openings::openings)),
     ("GET", "/rounds/openings/{instructionId}", get(openings::instruction)),
-    ("GET", "/rounds/pipeline", get(stages::rounds)),
-    ("GET", "/instruction-stages", get(stages::chains)),
-    ("PUT", "/instruction-stages/{agentName}", put(stages::set_chain)),
-    ("DELETE", "/instruction-stages/{agentName}", delete(stages::remove_chain)),
-    ("GET", "/instruction-texts", get(stages::texts)),
-    ("PUT", "/instruction-texts/{agentName}/{name}", put(stages::set_text)),
-    ("DELETE", "/instruction-texts/{agentName}/{name}", delete(stages::remove_text)),
+    ("GET", "/rounds/pipeline", get(round_log::rounds)),
     ("POST", "/supervisors", post(supervisors::add)),
     ("DELETE", "/supervisors/{supervisorName}", delete(supervisors::remove)),
     ("POST", "/supervisors/{supervisorName}/resets", post(supervisors::reset)),
@@ -480,14 +493,23 @@ async fn authorized(State(served): State<Served>, mut request: Request, next: Ne
     _ => None,
   };
 
-  match credential {
-    Some(credential) => {
-      request.extensions_mut().insert(credential);
-      next.run(request).await
-    }
-    None => refused(StatusCode::UNAUTHORIZED, "unauthorized", "The bearer token is missing or wrong.")
-      .into_response(),
+  if let Some(credential) = credential {
+    request.extensions_mut().insert(credential);
+
+    return next.run(request).await;
   }
+
+  // Any other bearer is a unit's key, which the web unit judges.
+  if let Some(key) = carried.filter(|key| !key.is_empty()) {
+    let key = key.to_owned();
+
+    return match keys::admit(&served.receiver, &key, &mut request).await {
+      Ok(()) => next.run(request).await,
+      Err(refusal) => refusal.into_response(),
+    };
+  }
+
+  refused(StatusCode::UNAUTHORIZED, "unauthorized", "The bearer token is missing or wrong.").into_response()
 }
 
 async fn no_route(request: Request) -> Answered {
@@ -533,6 +555,11 @@ fn unit(why: PortFailure) -> Refusal {
 /// The store failed while answering.
 fn store(why: Fault) -> Refusal {
   refused(StatusCode::INTERNAL_SERVER_ERROR, "failed", &why.detail)
+}
+
+/// A room's providers could not be read, which names the room and the cause.
+fn room_unread(why: String) -> Refusal {
+  refused(StatusCode::INTERNAL_SERVER_ERROR, "failed", &why)
 }
 
 /// The receiver is up but a part it needs does not stand yet.

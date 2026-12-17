@@ -1,4 +1,4 @@
-//! A run past its clock, as the agency asks about it (docs/voiced-notices.md, 「A turn past its clock」): the order
+//! A run past its clock, as the agency asks about it (docs/voiced-notices.md, 「A run past its clock」): the order
 //! to keep or cut it queued for the default answerer in the owner's own chat on `overtime-request.created`, under the
 //! run's own kind, and withdrawn on `overtime-request.changed` where no round has taken it yet.
 
@@ -87,24 +87,22 @@ pub fn order(asked: &Asked, now: i64) -> String {
     ),
   };
   let started = asked.started_at.unwrap_or(now);
-  let mut lines = vec![
-    said.head.clone(),
-    fill_marks(&said.ask, &[("ask", &ask)]),
-    fill_marks(&said.what, &[("what", &asked.what)]),
-    fill_marks(&said.run, &[("agent", &asked.agent), ("run", &asked.run)]),
+  let mut parts = vec![
+    fill_marks(
+      &said.head,
+      &[("ask", &ask), ("agent", &asked.agent), ("run", &asked.run), ("what", &asked.what)],
+    ),
     fill_marks(&said.running, &[("running", &spoken(now - started)), ("since", &moment(started))]),
   ];
 
   if let Some(bound) = asked.bound_ms {
-    lines.push(fill_marks(&said.bound, &[("bound", &spoken(bound))]));
+    parts.push(fill_marks(&said.bound, &[("bound", &spoken(bound))]));
   }
 
-  lines.push(fill_marks(&said.activity, &[("activity", &activity)]));
-  lines.push(said.nothing_cut.clone());
-  lines.push(String::new());
-  lines.extend(said.steps.iter().map(|step| fill_marks(step, &[("verb", &asked.verb), ("ask", &ask)])));
+  parts.push(fill_marks(&said.activity, &[("activity", &activity)]));
+  parts.push(fill_marks(&said.verdict, &[("verb", &asked.verb), ("ask", &ask)]));
 
-  lines.join("\n")
+  parts.join(&said.joined)
 }
 
 /// The kind the order of one run stands under.
@@ -120,6 +118,7 @@ pub async fn ask(receiver: &Receiver, asked: &Asked) -> Result<i64, Fault> {
     kind: Some(&kind),
     sort: Some(&OWNER_FACTS.overtime.sort),
     summary: Some(&asked.what),
+    publisher: Some(&OWNER_FACTS.overtime.publisher),
     agent_only: true,
     ..Queued::default()
   };

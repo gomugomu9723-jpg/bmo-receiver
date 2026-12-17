@@ -1,10 +1,9 @@
-//! A generation the agency opens under an agent's session (docs/unified-bmo.md, 「Replacing the session」): a turn
+//! A generation the agency opens under an agent's session (docs/unified-bmo.md, 「Replacing the session」): a send
 //! whose state names a generation past the one the session last answered on releases what the ended generation held,
 //! once, and reports the fold to the brain; a resumed session and a return to another room release nothing. The
 //! round log the console reads then starts from zero. A room's own session handed over by the agency tells its room
-//! nothing of itself as a turn finds the generation: the agency asks for that line.
+//! nothing of itself as a send finds the generation: the agency asks for that line.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,19 +15,16 @@ use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::{Context, Inbound, Room};
 use bmo_receiver::store::settings;
-use receiver_policy::chat_line::CHAT_LINE;
-use receiver_policy::handover::HANDOVER;
-use receiver_ports::gate::{Entry, Source};
 use serde_json::{Value, json};
 
 use crate::integration::common::Scratch;
-use crate::integration::common::session::{StandInSession, no_stages};
+use crate::integration::common::session::{StandInSession, no_stages, session_words};
 use crate::integration::common::units::{
   ADDRESS, AGENT, BRAIN, OWNER, StandInChat, Standing as StandingUnits, deployment, registration, unrun,
   woken,
 };
 
-/// The room-scoped session the default answerer's turns go on.
+/// The room-scoped session the default answerer's rounds go on.
 const SESSION: &str = "agent-a@room";
 
 /// The one session across the agent's rooms.
@@ -38,9 +34,6 @@ const UNIFIED_SESSION: &str = "agent-a@agent";
 const OTHER: i64 = -7;
 
 const ANSWER: &str = "Here is what was asked.";
-
-const PIECE: &str = "knowledge/plans";
-const PIECE_TEXT: &str = "the plan for the week";
 
 fn owners_room() -> Room {
   Room {
@@ -72,6 +65,7 @@ fn said(chat_id: i64, message_id: i64, text: &str) -> Inbound {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -84,18 +78,9 @@ fn said(chat_id: i64, message_id: i64, text: &str) -> Inbound {
 fn timings() -> Timings {
   Timings {
     queue: Duration::from_millis(1),
-    wait: Duration::from_secs(60),
     window: Some(Duration::from_secs(60)),
     look: Duration::from_millis(5),
   }
-}
-
-fn documents(data: &Path) {
-  let chat = data.join("prompts").join("chat");
-
-  std::fs::create_dir_all(&chat).unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.room.owner_document), "The owner's own chat.").unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.capabilities.document), "What the agent can do.").unwrap();
 }
 
 async fn until(what: &str, holds: impl Fn() -> bool) {
@@ -107,16 +92,6 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
   .await;
 
   assert!(waited.is_ok(), "{what} never came");
-}
-
-fn piece() -> Entry {
-  Entry {
-    path: PIECE.to_owned(),
-    text: PIECE_TEXT.to_owned(),
-    source: Source::Knowledge,
-    fragment: None,
-    holds: None,
-  }
 }
 
 /// The owner's chat with the default answerer's conversations standing on the stand-in units, its session answering
@@ -138,8 +113,6 @@ impl Round {
     let data = tempfile::tempdir().unwrap();
     let chat = Arc::new(StandInChat::new("road-a").owners(OWNER).holding(&[OTHER]));
 
-    documents(data.path());
-
     let standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
     // The rooms stand on the console's room list, so the receiver listens to them (docs/wake.md).
     bmo_receiver::receiver::rows::allow_chat(scratch.db(), OTHER).await.unwrap();
@@ -152,8 +125,6 @@ impl Round {
       .await;
     let receiver = standing.receiver.clone();
     let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings(), AGENT);
-
-    *standing.gate.entries.lock().unwrap() = vec![piece()];
 
     let mut agent = registration(AGENT, "Agent A", vec![ADDRESS], None);
 
@@ -198,7 +169,7 @@ impl Round {
       self.session.prompts().len() > before && self.runner.idle() && !self.session.working()
     })
     .await;
-    // The round's log writes land after its turn ends.
+    // The round's log writes land after its send ends.
     tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
@@ -209,8 +180,8 @@ impl Round {
     self.standing.agency.loads.lock().unwrap().remove(&self.session.id);
   }
 
-  /// The owner's words on a session whose turn the agency hands over as it works: the agency says a generation
-  /// opened under it, its loads gone with the generation, and the turn runs on.
+  /// The owner's words on a session whose send the agency hands over as it works: the agency says a generation
+  /// opened under it, its loads gone with the generation, and the send runs on.
   async fn round_handed_over(&self, message_id: i64) {
     let before = self.session.prompts().len();
 
@@ -220,7 +191,7 @@ impl Round {
       .message(&said(OWNER, message_id, "the words"), &Context::default(), owners_room())
       .await
       .unwrap();
-    until("the round's turn", || self.session.working()).await;
+    until("the round's send", || self.session.working()).await;
     self.standing.agency.loads.lock().unwrap().remove(&self.session.id);
     self
       .session
@@ -233,36 +204,16 @@ impl Round {
     tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
-  /// The read marks the round logs build, the end row of each round in order.
-  async fn reads(&self) -> Vec<Value> {
-    self
-      .scratch
-      .texts(r#"SELECT "reads" FROM "instruction_rounds" WHERE "kind" = 'end' ORDER BY "id""#)
-      .await
-      .into_iter()
-      .map(|row| serde_json::from_str(&row).unwrap())
-      .collect()
-  }
-
   fn folds(&self) -> Vec<(i64, String)> {
     self.standing.brain.folds()
   }
-}
-
-fn how_of(reads: &Value, path: &str) -> Option<String> {
-  reads
-    .as_array()?
-    .iter()
-    .find(|read| read["path"] == json!(path))
-    .and_then(|read| read["how"].as_str())
-    .map(str::to_owned)
 }
 
 #[test]
 fn a_generation_is_changed_only_where_it_is_past_the_one_answered_on_or_the_session_is_gone() {
   assert!(
     !generation::changed(None, Standing::At(3)),
-    "a session no turn answered on opens nothing"
+    "a session no send answered on opens nothing"
   );
   assert!(!generation::changed(Some(0), Standing::At(3)), "a first generation opens nothing");
   assert!(generation::changed(Some(3), Standing::At(4)), "a higher generation opens one");
@@ -282,7 +233,6 @@ async fn a_generation_the_agency_opens_releases_the_session_once_and_the_round_l
 
   round.round(1).await;
   assert!(round.folds().is_empty(), "the first generation releases nothing: {:?}", round.folds());
-  assert_eq!(how_of(&round.reads().await[0], PIECE).as_deref(), Some("attached"));
 
   // The agency opens a generation under the session as it hands it over, releasing its loads there.
   round.opens_generation(2);
@@ -293,26 +243,16 @@ async fn a_generation_the_agency_opens_releases_the_session_once_and_the_round_l
     [(BRAIN, SESSION.to_owned())],
     "the ended generation's handouts clear, once"
   );
-  assert_eq!(
-    how_of(&round.reads().await[1], PIECE).as_deref(),
-    Some("attached"),
-    "the first turn of the new generation holds nothing"
-  );
   assert!(
     round.standing.agency.loads_forgotten().is_empty(),
     "the agency releases the loads as the generation opens; the receiver does not delete them again: {:?}",
     round.standing.agency.loads_forgotten()
   );
 
-  // The generation is answered on from then on: a turn on it releases nothing, and what it holds stands again.
+  // The generation is answered on from then on: a send on it releases nothing, and what it holds stands again.
   round.round(3).await;
 
   assert_eq!(round.folds(), [(BRAIN, SESSION.to_owned())], "released once and only then");
-  assert_eq!(
-    how_of(&round.reads().await[2], PIECE).as_deref(),
-    Some("held"),
-    "the same generation holds what it read"
-  );
 }
 
 #[tokio::test]
@@ -322,12 +262,7 @@ async fn a_session_resumed_on_its_generation_releases_nothing() {
   round.round(1).await;
   round.round(2).await;
 
-  assert!(round.folds().is_empty(), "a plain turn releases nothing: {:?}", round.folds());
-  assert_eq!(
-    how_of(&round.reads().await[1], PIECE).as_deref(),
-    Some("held"),
-    "the resumed session holds what it read"
-  );
+  assert!(round.folds().is_empty(), "a plain send releases nothing: {:?}", round.folds());
 }
 
 #[tokio::test]
@@ -342,14 +277,16 @@ async fn a_return_to_another_room_of_the_one_session_releases_nothing() {
     "a return to another room releases nothing: {:?}",
     round.folds()
   );
-  assert!(
+  assert_eq!(
     round
-      .standing
-      .agency
-      .loaded()
-      .get(UNIFIED_SESSION)
-      .is_some_and(|loads| loads.iter().any(|load| load.path.starts_with("room-context/"))),
-    "the one session keeps what it holds across rooms"
+      .scratch
+      .count(
+        r#"SELECT count(*) FROM "bmo_session_rooms" WHERE "session_id" = $1"#,
+        vec![UNIFIED_SESSION.into()]
+      )
+      .await,
+    2,
+    "the one session keeps the rooms it has been in"
   );
 }
 
@@ -358,21 +295,16 @@ async fn a_generation_the_agency_announces_for_the_one_session_across_rooms_is_r
   let round = Round::new(StandInSession::new(UNIFIED_SESSION, ANSWER).holding_the_first(), true).await;
 
   round.round_handed_over(1).await;
-  assert!(round.folds().is_empty(), "the turn the handover opened releases nothing itself");
+  assert!(round.folds().is_empty(), "the send the handover opened releases nothing itself");
 
   // The one session across rooms names no higher generation, so the agency's word carries the handover to the
-  // next turn, which releases it once.
+  // next send, which releases it once.
   round.round(2).await;
 
   assert_eq!(
     round.folds(),
     [(BRAIN, UNIFIED_SESSION.to_owned())],
     "the announced generation's handouts clear"
-  );
-  assert_eq!(
-    how_of(&round.reads().await[1], PIECE).as_deref(),
-    Some("attached"),
-    "the turn after the handover holds nothing"
   );
 
   round.round(3).await;
@@ -391,27 +323,9 @@ async fn the_release_forgets_the_receivers_records_and_reports_the_fold() {
   let round = Round::new(StandInSession::new(SESSION, ANSWER).at_generation(1), false).await;
 
   round.round(1).await;
-  round
-    .scratch
-    .run(
-      r#"INSERT INTO "bmo_session_notes" ("session_id", "chat_id", "fingerprint") VALUES ($1, $2, 'v1')"#,
-      vec![SESSION.into(), OTHER.into()],
-    )
-    .await;
   settings::set(round.scratch.db(), &state_key(AGENT, SESSION), "a cache record")
     .await
     .unwrap();
-
-  assert_eq!(
-    round
-      .scratch
-      .count(
-        r#"SELECT count(*) FROM "bmo_room_contexts" WHERE "session_id" = $1"#,
-        vec![SESSION.into()]
-      )
-      .await,
-    1
-  );
 
   // The agency released the session's loads as it opened the generation; the receiver does not delete an
   // already-empty record again.
@@ -419,28 +333,6 @@ async fn the_release_forgets_the_receivers_records_and_reports_the_fold() {
 
   generation::release(&round.standing.receiver, AGENT, SESSION).await;
 
-  assert_eq!(
-    round
-      .scratch
-      .count(
-        r#"SELECT count(*) FROM "bmo_room_contexts" WHERE "session_id" = $1"#,
-        vec![SESSION.into()]
-      )
-      .await,
-    0,
-    "the room block it read is gone"
-  );
-  assert_eq!(
-    round
-      .scratch
-      .count(
-        r#"SELECT count(*) FROM "bmo_session_notes" WHERE "session_id" = $1"#,
-        vec![SESSION.into()]
-      )
-      .await,
-    0,
-    "the note versions it held are gone"
-  );
   assert_eq!(
     settings::get(round.scratch.db(), &state_key(AGENT, SESSION)).await.unwrap(),
     None,
@@ -467,7 +359,7 @@ async fn the_release_forgets_the_receivers_records_and_reports_the_fold() {
 }
 
 #[tokio::test]
-async fn a_handoff_kept_ahead_of_a_fresh_generation_rides_its_first_turn() {
+async fn a_handoff_kept_ahead_of_a_fresh_generation_rides_its_first_send() {
   const NOTE: &str = "what the session before the fresh generation was in the middle of";
 
   let round = Round::new(StandInSession::new(SESSION, ANSWER).at_generation(1), false).await;
@@ -475,7 +367,7 @@ async fn a_handoff_kept_ahead_of_a_fresh_generation_rides_its_first_turn() {
   round.round(1).await;
 
   // The agency asks for the handoff as it hands the room's session over, then opens the fresh generation the
-  // receiver's next turn goes on.
+  // receiver's next send goes on.
   let kept = round._data.path().join("kept-handoff.md");
 
   std::fs::write(&kept, NOTE).unwrap();
@@ -487,8 +379,10 @@ async fn a_handoff_kept_ahead_of_a_fresh_generation_rides_its_first_turn() {
 
   let prompt = &round.session.prompts()[1];
 
-  assert!(prompt.starts_with(&HANDOVER.chat.handed_marker), "{prompt}");
-  assert!(prompt.contains(NOTE), "the handoff is not carried: {prompt}");
+  assert!(
+    session_words(prompt).is_some_and(|words| words.starts_with("new session, handoff ")),
+    "{prompt}"
+  );
   assert_eq!(
     settings::get(round.scratch.db(), &pending_key(AGENT)).await.unwrap(),
     None,
@@ -519,7 +413,7 @@ async fn a_generation_the_agency_opens_under_a_rooms_session_tells_the_room_noth
   let sent = round.chat.sent().len();
 
   // The agency hands the room's session over and opens the next generation; it tells that handover itself, so the
-  // turn that finds the generation releases what the ended one held and tells nothing.
+  // send that finds the generation releases what the ended one held and tells nothing.
   round.opens_generation(2);
   round.round(2).await;
   round.opens_generation(3);

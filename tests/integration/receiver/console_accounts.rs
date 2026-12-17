@@ -28,7 +28,6 @@ use crate::integration::common::queue::as_console;
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, SENDER, StandInChat, Standing, Woken, registration, standing, woken,
 };
-use bmo_receiver::chat::conversation::joins_round;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::private_rooms::{self, Asked};
 use bmo_receiver::receiver::{Context, How, Inbound, Room};
@@ -300,10 +299,6 @@ async fn words_another_account_says_carry_nothing_granted_to_the_owner() {
 
   assert_eq!(spoke, json!({ "owner": false, "spoke": false }));
 
-  // A round over her words is no owner's round: they never join one held as his, so no turn of theirs is marked
-  // privileged, files work as asked by the owner, or owes an owner's directive.
-  assert!(!joins_round(true, &[beas], |s| s == OWNER));
-
   // The owner's private room is his alone: her words there, where his answer to a job's question would be read and
   // he is always answered, are refused before anything is kept.
   let (status, refusal) = says(&stood.port, OWNER, BEA, "Bea", "the answer is yes").await;
@@ -343,7 +338,6 @@ async fn the_owners_account_through_the_console_speaks_as_his_own_sender_and_the
     "his identity is the sender his words stand under"
   );
   assert_eq!(woken_as_owner(&stood.standing, room, through_account), Some(true));
-  assert!(joins_round(true, &[OWNER], |s| s == OWNER));
 
   said(&stood.port, room, OWNERS, "Owner", "photos:on").await;
 
@@ -655,7 +649,10 @@ async fn a_bmos_private_room_wakes_on_its_accounts_words_alone_and_refuses_every
   let stood = stood(true).await;
   let beas = identity(&stood.port, BEA).await;
 
-  assert_eq!(stood.standing.receiver.roads().room_facts(BEAS_ROOM).await.private_to, Some(beas));
+  assert_eq!(
+    stood.standing.receiver.roads().room_facts(BEAS_ROOM).await.unwrap().private_to,
+    Some(beas)
+  );
 
   let words = said(&stood.port, BEAS_ROOM, BEA, "Bea", "good morning").await;
   let woken: Vec<(String, i64, i64)> = stood
@@ -825,6 +822,7 @@ async fn a_messengers_member_with_no_console_membership_is_answered_as_before() 
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".to_owned(),
     mode: None,
     via_reader: None,
@@ -832,7 +830,7 @@ async fn a_messengers_member_with_no_console_membership_is_answered_as_before() 
     reader_account: None,
     album: None,
   };
-  let room: Room = stood.standing.receiver.roads().room_facts(LINKED).await;
+  let room: Room = stood.standing.receiver.roads().room_facts(LINKED).await.unwrap();
 
   stood.standing.receiver.message(&message, &Context::default(), room).await.unwrap();
 
@@ -1268,7 +1266,7 @@ async fn a_forward_stands_under_the_account_that_forwards_it() {
 // The routes that change something and act for no account but a unit's own under the receiver's token, or for the
 // administrator alone by his standing, each with why no account's private room is judged there; every other write
 // names its room and is judged by the write guard.
-const UNIT_WRITES: [(&str, &str); 38] = [
+const UNIT_WRITES: [(&str, &str); 34] = [
   ("POST /rooms", "a room added is no one's yet"),
   ("POST /sends", "an agent's own act through its tools"),
   ("POST /instructions", "a unit's instruction"),
@@ -1297,10 +1295,6 @@ const UNIT_WRITES: [(&str, &str); 38] = [
     "DELETE /org-units/{unit}",
     "an organisation unit's removal, which takes nothing of a room",
   ),
-  ("PUT /instruction-stages/{agentName}", "an agent's setting"),
-  ("DELETE /instruction-stages/{agentName}", "an agent's setting"),
-  ("PUT /instruction-texts/{agentName}/{name}", "an agent's setting"),
-  ("DELETE /instruction-texts/{agentName}/{name}", "an agent's setting"),
   ("POST /supervisors", "a supervisor added, its room made with it"),
   (
     "DELETE /supervisors/{supervisorName}",
@@ -1639,7 +1633,7 @@ async fn a_private_room_kept_on_its_record_is_judged_without_the_agency() {
     StatusCode::OK,
     "the list asks no agency"
   );
-  assert!(stood.standing.receiver.roads().room_facts(BEAS_ROOM).await.one_to_one());
+  assert!(stood.standing.receiver.roads().room_facts(BEAS_ROOM).await.unwrap().one_to_one());
 }
 
 #[tokio::test]

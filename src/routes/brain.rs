@@ -1,6 +1,6 @@
 //! What a room's record is read for, across every caller (`docs/api.md`, 「People」, 「Answerers」 and
 //! 「Read marks」): the people a room has heard, the agents answering it, an agent's marks of what it has read,
-//! the room's road, and the readings a turn is held to. Every route is a resource read in the common wire format:
+//! the room's road, and the readings a round is held to. Every route is a resource read in the common wire format:
 //! camelCase keys, epoch milliseconds, signed 64-bit ids and one page of items and more.
 
 use axum::extract::{Path, RawQuery, State};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use room_calls::promises::waits_on_happening;
 
-use super::{Accepted, Answered, Refusal, Served, answered, query, read, refused, store};
+use super::{Accepted, Answered, Refusal, Served, answered, query, read, refused, room_unread, store};
 use crate::Fault;
 use crate::receiver::wake::agents;
 use crate::receiver::{NotReceived, Receiver, reads};
@@ -230,19 +230,7 @@ pub async fn spoke_between(State(served): State<Served>, Path(room): Path<i64>, 
 pub async fn own_number(State(served): State<Served>, Path(room): Path<i64>, raw: RawQuery) -> Answered {
   let asked = query::<OwnNumberAsk>(raw)?;
   let receiver: Receiver = (*served.receiver).clone();
-  let designated = agents::registered(&receiver, &asked.agent_name).await.map_err(reached)?;
-  let given = match (&designated, receiver.roads().room_road(room).await) {
-    (Some(designated), Some(road)) => {
-      let identity = receiver.roads().identity_in(room).await;
-
-      agents::own_number(&receiver, designated, &road, identity).await.map_err(reached)?
-    }
-    _ => None,
-  };
-  let number = match given {
-    Some(number) => Some(number),
-    None => agents::archived_number(receiver.db(), room, &asked.agent_name).await.map_err(reached)?,
-  };
+  let number = agents::number_in(&receiver, room, &asked.agent_name).await.map_err(reached)?;
 
   answered(json!({ "number": number }))
 }
@@ -300,7 +288,7 @@ pub async fn waits(State(_served): State<Served>, body: axum::body::Bytes) -> An
 /// told as anyone's is, by its person.
 pub async fn roads(State(served): State<Served>, Path(room): Path<i64>) -> Answered {
   let receiver: Receiver = (*served.receiver).clone();
-  let facts = receiver.roads().room_facts(room).await;
+  let facts = receiver.roads().room_facts(room).await.map_err(room_unread)?;
 
   answered(json!({
     "privateTo": facts.private_to,
@@ -316,7 +304,7 @@ pub async fn sender_is_owner(
 ) -> Answered {
   let _: SenderAsk = query(raw)?;
   let receiver: Receiver = (*served.receiver).clone();
-  let road = receiver.roads().room_road(room).await.unwrap_or_default();
+  let road = receiver.roads().room_road(room).await.map_err(room_unread)?.unwrap_or_default();
 
   reads::sender_is_owner(receiver.db(), &road, room, message)
     .await
@@ -329,7 +317,7 @@ pub async fn sender_is_owner(
 pub async fn owner_spoke(State(served): State<Served>, Path(room): Path<i64>, raw: RawQuery) -> Answered {
   let asked = query::<OwnerSpokeAsk>(raw)?;
   let receiver: Receiver = (*served.receiver).clone();
-  let road = receiver.roads().room_road(room).await.unwrap_or_default();
+  let road = receiver.roads().room_road(room).await.map_err(room_unread)?.unwrap_or_default();
   let owner = reads::owner_of_sender(receiver.db(), &road, room, asked.person).await.map_err(store)?;
   let spoke = owner
     && reads::spoke_between(

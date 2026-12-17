@@ -1,5 +1,5 @@
 //! The wake (docs/wake.md, 「Who reaches the session」): whom a message wakes, what stops it before anybody is
-//! woken, and the turn each woken agent's conversations are handed. The tests stand on the receiver's shared
+//! woken, and the round each woken agent's conversations are handed. The tests stand on the receiver's shared
 //! schema in rooms of their own, reaching the agency's registrations, bmo-job's questions and the web unit's
 //! account model through their stand-ins.
 
@@ -64,6 +64,7 @@ fn inbound(chat_id: i64, message_id: i64, sender_id: i64, text: &str) -> Inbound
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -85,8 +86,10 @@ async fn stood(rooms: &[i64]) -> (Scratch, tempfile::TempDir, Standing) {
 
   let stood = woken(standing(scratch.db(), DataRoot::new(data.path()), vec![chat]));
 
+  // A supervisor answering in the owner's account there takes each room's avatar switch on.
   for room in rooms {
     rows::allow_chat(scratch.db(), *room).await.unwrap();
+    bmo_receiver::roads::avatar::set(scratch.db(), *room, true, 0).await.unwrap();
   }
 
   (scratch, data, stood)
@@ -207,6 +210,7 @@ async fn agent_wrote(scratch: &Scratch, chat_id: i64, message_id: i64) {
 fn replying(message_id: i64, to: i64, text: &str) -> Inbound {
   Inbound {
     reply_to_message_id: Some(to),
+    quoted_passage: None,
     ..inbound(OWNER, message_id, OWNER, text)
   }
 }
@@ -300,7 +304,7 @@ async fn the_owners_words_replying_to_no_agents_words_are_no_talk_and_are_answer
   // Neither was written onto the question, so its clock runs on, and both went on to be answered.
   assert!(standing.job.talked().is_empty());
   assert!(standing.job.moved().is_empty());
-  let handed: Vec<i64> = standing.taken.handed().iter().map(|turn| turn.message_id).collect();
+  let handed: Vec<i64> = standing.taken.handed().iter().map(|round| round.message_id).collect();
 
   assert_eq!(handed, [1, 2]);
 }
@@ -333,12 +337,16 @@ async fn an_agent_called_where_no_account_its_words_could_go_in_is_taken_is_woke
       .unwrap();
   }
 
-  let handed: Vec<(String, i64)> =
-    standing.taken.handed().into_iter().map(|turn| (turn.agent, turn.message_id)).collect();
+  let handed: Vec<(String, i64)> = standing
+    .taken
+    .handed()
+    .into_iter()
+    .map(|round| (round.agent, round.message_id))
+    .collect();
 
   assert!(
     handed.iter().all(|(agent, _)| agent != "agent-c"),
-    "the voiceless agent is handed no turn: {handed:?}"
+    "the voiceless agent is handed no round: {handed:?}"
   );
   assert!(handed.contains(&("agent-d".to_owned(), 2)), "the owned agent is: {handed:?}");
 }
@@ -375,15 +383,14 @@ async fn an_owned_agent_is_woken_nowhere_where_the_service_does_not_take_its_own
     .unwrap();
 
   assert!(
-    standing.taken.handed().iter().all(|turn| turn.agent != "agent-d"),
+    standing.taken.handed().iter().all(|round| round.agent != "agent-d"),
     "{:?}",
     standing.taken.handed()
   );
 }
 
 #[tokio::test]
-async fn another_agent_called_is_taken_by_its_own_conversations_and_opens_its_window_and_its_own_words_wake_only_others()
- {
+async fn another_agent_called_is_taken_by_its_own_conversations_and_its_own_words_wake_only_others() {
   let (scratch, _data, standing) = stood(&[-121]).await;
 
   standing.agency.registering(
@@ -412,7 +419,8 @@ async fn another_agent_called_is_taken_by_its_own_conversations_and_opens_its_wi
     .await
     .unwrap();
 
-  // Her turn is her own conversations' in the one runner, never the default answerer's, and it opens her window.
+  // Her round is her own conversations' in the one runner, never the default answerer's. Being called opens her
+  // window in the room, so what the caller adds meanwhile is let in.
   assert_eq!(
     standing.taken.handed(),
     [Handed {
@@ -424,18 +432,19 @@ async fn another_agent_called_is_taken_by_its_own_conversations_and_opens_its_wi
       read_through: Some(false),
     }]
   );
-  assert!(
+  assert_eq!(
     scratch
       .count(
-        r#"SELECT "open_until" FROM "room_windows" WHERE "chat_id" = -121 AND "agent" = 'agent-c'"#,
+        r#"SELECT COUNT(*) FROM "room_windows" WHERE "chat_id" = -121 AND "agent" = 'agent-c' AND "open_until" > 0"#,
         vec![]
       )
-      .await
-      > 0
+      .await,
+    1,
+    "a call opens the agent's window"
   );
 
-  // Her answer, filed under her own number, calls the default answerer: it wakes him, and her open window does not
-  // wake her with her own words.
+  // Her answer, filed under her own number, calls the default answerer: it wakes him, and her own words do not
+  // wake her.
   scratch
     .run(
       r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "via", "agent_name")
@@ -923,7 +932,6 @@ async fn a_rule_subjects_file_wakes_only_on_the_grounds_words_do_and_rides_the_c
   assert_eq!(woken.len(), 1);
   assert_eq!(woken[0].message_id, 3);
   assert_eq!(woken[0].files, [2]);
-  assert!(woken[0].opens_window);
 }
 
 #[tokio::test]
@@ -950,14 +958,14 @@ async fn a_picture_wakes_the_agent_inside_the_rooms_open_window_and_in_the_owner
     .taken
     .handed()
     .into_iter()
-    .map(|one| (one.chat_id, one.message_id, one.opens_window))
-    .collect::<Vec<(i64, i64, bool)>>();
+    .map(|one| (one.chat_id, one.message_id))
+    .collect::<Vec<(i64, i64)>>();
 
-  assert_eq!(woken, [(-141, 2, false), (OWNER, 1, false)]);
+  assert_eq!(woken, [(-141, 2), (OWNER, 1)]);
 }
 
 #[tokio::test]
-async fn a_room_the_rest_closes_hands_its_turn_over_marked_so_and_the_owners_chat_waits_alike() {
+async fn a_room_the_rest_closes_hands_its_round_over_marked_so_and_the_owners_chat_waits_alike() {
   let (scratch, _data, standing) = stood(&[-125, OWNER]).await;
 
   named(&scratch, &[-125]).await;
@@ -982,11 +990,11 @@ async fn a_room_the_rest_closes_hands_its_turn_over_marked_so_and_the_owners_cha
     .await
     .unwrap();
 
-  // With the agent's road closed by the rest, neither the closed room's turn nor the owner's chat's is taken: the
+  // With the agent's road closed by the rest, neither the closed room's round nor the owner's chat's is taken: the
   // owner's words wait for the rest to lift.
   assert!(standing.taken.handed().is_empty());
 
-  // The agent's road answering through the rest takes the turns again.
+  // The agent's road answering through the rest takes the rounds again.
   standing.agency.answering_on_their_roads(vec![AGENT.to_owned()]);
   standing
     .receiver
@@ -1350,19 +1358,19 @@ async fn a_supervisors_own_account_answers_its_one_to_one_alone_and_the_default_
   );
   standing.agency.registering(vec![default, other]);
 
-  let facts = standing.receiver.roads().room_facts(own).await;
+  let facts = standing.receiver.roads().room_facts(own).await.unwrap();
   let (answerers, alone) = agents::room_designated(&standing.receiver, own, facts, WAKE).await.unwrap();
 
   assert_eq!(answerers.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["agent-b"]);
   assert!(alone, "a supervisor's own one-to-one is its alone");
 
-  let facts = standing.receiver.roads().room_facts(services).await;
+  let facts = standing.receiver.roads().room_facts(services).await.unwrap();
   let (answerers, _) = agents::room_designated(&standing.receiver, services, facts, WAKE).await.unwrap();
 
   assert!(answerers.iter().all(|one| one.name != "agent-b"), "{answerers:?}");
 
   // A person's words in the supervisor's own one-to-one wake it though no list holds the room.
-  let facts = standing.receiver.roads().room_facts(own).await;
+  let facts = standing.receiver.roads().room_facts(own).await.unwrap();
 
   standing
     .receiver

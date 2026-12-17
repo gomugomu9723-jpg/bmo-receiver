@@ -24,6 +24,17 @@ pub mod m20261204_000073_room_programs;
 pub mod m20261207_000074_read_counts;
 pub mod m20261208_000075_added_by;
 pub mod m20261208_000076_unlisted_rooms;
+pub mod m20261209_000077_avatar_rooms;
+pub mod m20261211_000078_quoted_passage;
+pub mod m20261211_000079_instruction_whisper;
+pub mod m20261211_000080_room_contexts_dropped;
+pub mod m20261211_000081_instruction_tables_dropped;
+pub mod m20261211_000082_session_notes_dropped;
+pub mod m20261214_000083_message_caption;
+pub mod m20261214_000084_message_file_state;
+pub mod m20261215_000085_message_place;
+pub mod m20261217_000086_instruction_attempts;
+pub mod m20261217_000087_instruction_whisper_dropped;
 
 /// The table the migrator keeps its record in, which is no part of the receiver's shape.
 pub const RECORD_TABLE: &str = "seaql_migrations";
@@ -62,6 +73,28 @@ pub const READ_COUNTS: &str = m20261207_000074_read_counts::NAME;
 pub const ADDED_BY: &str = m20261208_000075_added_by::NAME;
 /// The migration that keeps which rooms the console leaves off its room list.
 pub const UNLISTED_ROOMS: &str = m20261208_000076_unlisted_rooms::NAME;
+/// The migration that keeps each room's avatar switch.
+pub const AVATAR_ROOMS: &str = m20261209_000077_avatar_rooms::NAME;
+/// The migration that keeps the part of an answered message a reply quotes.
+pub const QUOTED_PASSAGE: &str = m20261211_000078_quoted_passage::NAME;
+/// The migration that keeps whether a quiet instruction is a whisper, one the room hears nothing of.
+pub const INSTRUCTION_WHISPER: &str = m20261211_000079_instruction_whisper::NAME;
+/// The migration that drops the record of the room block a session read.
+pub const ROOM_CONTEXTS_DROPPED: &str = m20261211_000080_room_contexts_dropped::NAME;
+/// The migration that drops the two instruction staging tables nothing reads.
+pub const INSTRUCTION_TABLES_DROPPED: &str = m20261211_000081_instruction_tables_dropped::NAME;
+/// The migration that drops the record of the situation note a session held.
+pub const SESSION_NOTES_DROPPED: &str = m20261211_000082_session_notes_dropped::NAME;
+/// The migration that keeps the words typed with a file.
+pub const MESSAGE_CAPTION: &str = m20261214_000083_message_caption::NAME;
+/// The migration that keeps where a message's file stands while none is kept.
+pub const MESSAGE_FILE_STATE: &str = m20261214_000084_message_file_state::NAME;
+/// The migration that keeps the place a message shares.
+pub const MESSAGE_PLACE: &str = m20261215_000085_message_place::NAME;
+/// The migration that renames the instruction row's carrying column to its attempt count.
+pub const INSTRUCTION_ATTEMPTS: &str = m20261217_000086_instruction_attempts::NAME;
+/// The migration that drops the flag whether a quiet instruction was one the room heard nothing of.
+pub const INSTRUCTION_WHISPER_DROPPED: &str = m20261217_000087_instruction_whisper_dropped::NAME;
 
 /// The record an install from before 1.0.0 holds once every migration of its last release ran. Its schema
 /// is the baseline's.
@@ -150,6 +183,17 @@ impl MigratorTrait for Migrator {
       Box::new(m20261207_000074_read_counts::Migration),
       Box::new(m20261208_000075_added_by::Migration),
       Box::new(m20261208_000076_unlisted_rooms::Migration),
+      Box::new(m20261209_000077_avatar_rooms::Migration),
+      Box::new(m20261211_000078_quoted_passage::Migration),
+      Box::new(m20261211_000079_instruction_whisper::Migration),
+      Box::new(m20261211_000080_room_contexts_dropped::Migration),
+      Box::new(m20261211_000081_instruction_tables_dropped::Migration),
+      Box::new(m20261211_000082_session_notes_dropped::Migration),
+      Box::new(m20261214_000083_message_caption::Migration),
+      Box::new(m20261214_000084_message_file_state::Migration),
+      Box::new(m20261215_000085_message_place::Migration),
+      Box::new(m20261217_000086_instruction_attempts::Migration),
+      Box::new(m20261217_000087_instruction_whisper_dropped::Migration),
     ]
   }
 }

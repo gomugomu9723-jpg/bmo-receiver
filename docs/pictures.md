@@ -10,9 +10,10 @@ receiver keeps the pictures and decides what a session is shown.
   `bmo photo [--chat <chatId>] [--via <road>] --url <imageUrl> [--label <word>] [--url ... [--label ...]]
   [--caption <text>]` (the owner's chat when `--chat` is absent).
 - **A picture carries no words of the agent's.** In the agent's own round a picture goes without a caption, and
-  what the agent says of it is its round's message, which the instruction pipeline reviews; a caption asked there is
-  refused, and pictures asked from outside that round, a caption among them, are handed to the room's supervisor
-  (`docs/messages.md`, 「Words handed to the room's supervisor」).
+  what the agent says of it is its own `say`; a caption is words, which go out as `say` sends them
+  (`docs/messages.md`, 「What an agent can send back」), and pictures asked from outside that round, or for another
+  supervisor's room, are handed to the room's supervisor (`docs/messages.md`, 「Words handed to the room's
+  supervisor」).
 - **One picture goes as a photo and several as one album**, as many to an album as the room's chat service
   declares and no more, on the road `via` names where that road reaches the room: a group larger than that number is
   divided at it, its words standing once. A service declaring no album takes each picture as a send of its own, in
@@ -26,7 +27,7 @@ receiver keeps the pictures and decides what a session is shown.
 - **A chat service may refuse a picture;** each picture that did not go is printed with why, and a call that sent
   none fails on a refusal naming each.
 - **If nothing can go, nothing is sent:** no text stands in for the pictures, and the call's refusal names each
-  picture with why, for the round's message to say.
+  picture with why, for the agent to say.
 - **A `--url` that is neither a web address nor a file under the data root is refused** before anything goes. A
   relative path is read against the folder that holds the data root, the data root itself and the working folder,
   in that order. A web address goes as it stands and the chat service fetches it; a file is handed over as a
@@ -79,18 +80,13 @@ receiver keeps the pictures and decides what a session is shown.
 - **The message is archived like any other,** with the caption as its text or the picture placeholder when there
   is none, and the archive row keeps the stored path plus the id of the message it replies to.
 - **A picture with no caption still reaches the session with its note.** The line stands its sender's words, empty
-  where there were none, then the note naming the saved path (`[attached image saved at <path>]` where the room
+  where there were none, then the note naming the saved path (`image: <path>` where the room
   looks at pictures, the note that it does not look where it does not). A picture that could not be written says
-  it was not stored rather than leaving a line with nothing in it; the turn reads the message after the file is
+  it was not stored rather than leaving a line with nothing in it; the round reads the message after the file is
   kept, never the hand-over that came before it.
-- **The note says how to look:** with the vision unit's tools called as tools, `eye/read` for a page of text — a
-  document, a form, a table — and `eye/see` for anything else, since a tool call hands the picture itself to an
-  agent whose model reads pictures where no backend can answer, which a shell's `bmo see` never does, and that
-  reaches an agent whose program stands where the saved path is not; the file itself is opened only where the
-  agent can reach it and neither tool answered.
 - **Several photos sent at once reach the agent as one message.** The archive keeps a row for each picture of an
   album, each naming the album's first message, and every list of a room's messages a session reads (the new
-  messages, the archived stretch, the messages waited on, a push mid-turn, the recent lines the gate reads) stands
+  messages, the archived stretch, the messages waited on, a push mid-round, the recent lines the gate reads) stands
   an album as one line: under its first message's number, its words once, a note for each picture, a note of how
   many pictures it holds and a note naming the other messages it went out with, so an answer can still be pinned
   to any of them. An album an agent sent stands the same way: its one row's later pictures, kept beside its first
@@ -210,19 +206,10 @@ receiver keeps the pictures and decides what a session is shown.
   `look on|off` with no room for the default, and `status` for what every room is doing and why.
 - **Where it is kept:** a room's word is a row in the receiver's `photo_chats` table and the default is the
   `photos_look` setting; every run reads them as it builds its prompt.
-- **While it is off,** a message with a picture reaches the session carrying only the note that an image is
-  attached and that it does not look at images (no path, no invitation to open anything) and an older picture is
-  never fetched either.
-- **While it is on,** the message's line in the prompt names the absolute path of the image file (and, for a reply,
-  the path of the replied-to message's image as well) so the agent opens the picture, and the same note tells it to
-  decide afterwards whether the picture calls for an answer at all: it answers when the picture is addressed to it,
-  asks something, or plainly invites a reaction, and otherwise stays silent with a skip naming on one line what the
-  picture was (`docs/instruction.md`, 「What it is」).
-- **An older picture is fetched on demand.** With the switch on, a new message in a turn with tools that replies to
-  a message whose image the receiver never stored or no longer holds has that message's media fetched through its
-  chat service into the same directory, so old photos stay answerable and a second question about the same photo
-  costs nothing.
-- **When the fetch fails,** the prompt says so instead of showing nothing. In a turn with tools off the file cannot
-  be opened and the agent says so instead of pretending to have looked.
+- **While it is off,** a message with a picture reaches the session carrying only the one-line note that the image
+  is not looked at in this room, with no path, and an older picture is never fetched either.
+- **While it is on,** the message's line in the prompt carries a note naming the absolute path of the image file,
+  `image: <path>`. A reply names the message it answers by number alone (`[reply:<id>]`); its picture is read from
+  that message and is never fetched for the line.
 - **A failed download is logged,** the message is still archived and answered without the image, and the receiver
   keeps running.

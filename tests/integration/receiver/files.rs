@@ -3,11 +3,11 @@
 //! or a video with no name named for what it is; the same file, by its message and id, kept once and two files of one
 //! name kept apart; a file that arrived in the spool moved in by a link and one standing elsewhere copied; a sticker
 //! or an animation that moves kept as it came, a still sticker keeping its transparency and a sticker's message
-//! marked whatever the sticker's type; a file a gathering promised telling the room's screen once it is kept; a
+//! marked whatever the sticker's type; a message saying its file is on its way or cannot arrive, and the room's
+//! screen told once that ends; a
 //! file that could not be written leaving its row for a later hand-over; and the stored files of a room some
 //! words name, read from that room's rows alone.
 
-use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -108,13 +108,9 @@ async fn voice_line(standing: &Standing, message_id: i64) -> String {
     .await
     .unwrap()
     .unwrap();
-  let shown = HashSet::new();
 
   Reading {
     receiver: &standing.receiver,
-    owner: 55,
-    fetch_on_demand: false,
-    shown: &shown,
   }
   .lines(&[message])
   .await
@@ -127,19 +123,22 @@ async fn line(standing: &Standing, message_id: i64) -> String {
     .await
     .unwrap()
     .unwrap();
-  let shown = HashSet::new();
 
   Reading {
     receiver: &standing.receiver,
-    owner: 55,
-    fetch_on_demand: false,
-    shown: &shown,
   }
   .lines(&[message])
   .await
   .unwrap()
   .remove(0)
 }
+
+// The head of a line the helpers' messages stand under: their sender, and the time 1_760_000_000 ms is at UTC+9.
+fn head(message_id: i64) -> String {
+  format!("[chat:{ROOM}][user:55][message:{message_id}]")
+}
+
+const THEN: &str = "[time:01-21 17:53]";
 
 fn encoded(picture: image::DynamicImage, format: ImageFormat) -> Vec<u8> {
   let mut out = Cursor::new(Vec::new());
@@ -413,7 +412,75 @@ async fn a_sticker_and_an_animation_keep_their_own_kind_and_a_sticker_file_marks
 }
 
 #[tokio::test]
-async fn a_sticker_a_gathering_promised_tells_the_rooms_screen_once_it_is_kept() {
+async fn inline_emoticon_pictures_are_kept_as_files_of_a_text_message_and_read_to_the_agent_as_emoticons() {
+  let scratch = Scratch::new().await;
+  let road = Arc::new(StandInChat::new("road-a").holding(&[ROOM]));
+  let front = stood_on(&scratch, 55, vec![road]).await;
+  let picture = encoded(RgbaImage::from_pixel(8, 8, Rgba([200, 30, 30, 120])).into(), ImageFormat::Png);
+  let emoticon =
+    |id: &str, name: &str| handed_as(ChatFileKind::Sticker, file(id, name, "image/png", picture.clone()));
+
+  front
+    .receiver()
+    .attachment(
+      &inbound(ROOM, 44, 55, "(first)(second)"),
+      &carrying(),
+      Room::default(),
+      &[emoticon("1", "emoji-100.emot_001.png"), emoticon("2", "emoji-100.emot_002.png")],
+    )
+    .await
+    .unwrap();
+
+  assert_eq!(message_kind(&scratch, 44).await, "");
+  assert_eq!(
+    scratch
+      .texts(&format!(
+        r#"SELECT COALESCE("image_path", '') FROM "messages" WHERE "chat_id" = {ROOM} AND "message_id" = 44"#
+      ))
+      .await,
+    [""]
+  );
+  assert!(!std::path::Path::new(&front.data.path().join(format!("images/{ROOM}/44.png"))).exists());
+
+  let (status, listed) = get(&front, &format!("/rooms/{ROOM}/messages/44/files")).await;
+
+  assert_eq!(status, StatusCode::OK, "{listed}");
+
+  let names: Vec<(&str, &str, bool)> = listed["items"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|item| {
+      (
+        item["kind"].as_str().unwrap(),
+        item["name"].as_str().unwrap(),
+        item["kept"].as_bool().unwrap(),
+      )
+    })
+    .collect();
+
+  assert_eq!(
+    names,
+    [("sticker", "emoji-100.emot_001.png", true), ("sticker", "emoji-100.emot_002.png", true)]
+  );
+
+  let message = rows::message(front.receiver().db(), ROOM, 44, "road-a").await.unwrap().unwrap();
+  let lines = Reading {
+    receiver: &front.receiver(),
+  }
+  .lines(&[message])
+  .await
+  .unwrap();
+  let notes: Vec<&str> = lines[0].lines().filter(|line| line.starts_with("emoticon: ")).collect();
+
+  assert_eq!(notes.len(), 2, "{}", lines[0]);
+  assert!(notes[0].ends_with("44-emoji-100.emot_001.png"), "{}", notes[0]);
+  assert!(notes[1].ends_with("emoji-100.emot_002.png"), "{}", notes[1]);
+  assert!(!lines[0].contains("\nfile: "), "{}", lines[0]);
+}
+
+#[tokio::test]
+async fn a_file_a_gathering_promised_reads_as_on_its_way_until_it_is_kept_or_fails() {
   let (scratch, _data, standing) = stood().await;
   let gathering = Context {
     carries_file: true,
@@ -430,13 +497,15 @@ async fn a_sticker_a_gathering_promised_tells_the_rooms_screen_once_it_is_kept()
 
   assert_eq!(standing.heard.told(), [(ROOM, 42)]);
   assert_eq!(message_kind(&scratch, 42).await, "");
+  assert_eq!(file_state(&scratch, 42).await, "gathering");
 
-  // A gathering that failed writes nothing on the row and tells nothing.
+  // A gathering that failed says so on the row and tells the screen to read it again.
   let failed = GatheredPatch::not_kept("the platform refused the file");
 
   standing.receiver.gathered(ROOM, 42, "road-a", &failed).await.unwrap();
 
-  assert_eq!(standing.heard.told(), [(ROOM, 42)]);
+  assert_eq!(file_state(&scratch, 42).await, "failed");
+  assert_eq!(standing.heard.told(), [(ROOM, 42), (ROOM, 42)]);
 
   // The scene it promised, kept, marks the message a sticker and tells the screen to read the row again.
   let scene = GatheredPatch::kept(vec![handed_as(
@@ -447,7 +516,17 @@ async fn a_sticker_a_gathering_promised_tells_the_rooms_screen_once_it_is_kept()
   standing.receiver.gathered(ROOM, 42, "road-a", &scene).await.unwrap();
 
   assert_eq!(message_kind(&scratch, 42).await, "sticker");
-  assert_eq!(standing.heard.told(), [(ROOM, 42), (ROOM, 42)]);
+  assert_eq!(file_state(&scratch, 42).await, "");
+  assert_eq!(standing.heard.told(), [(ROOM, 42), (ROOM, 42), (ROOM, 42)]);
+}
+
+async fn file_state(scratch: &Scratch, message_id: i64) -> String {
+  scratch
+    .texts(&format!(
+      r#"SELECT COALESCE("file_state", '') FROM "messages" WHERE "chat_id" = {ROOM} AND "message_id" = {message_id}"#
+    ))
+    .await
+    .concat()
 }
 
 #[tokio::test]
@@ -592,7 +671,7 @@ async fn a_file_that_could_not_be_written_keeps_its_row_without_the_file_until_a
 }
 
 #[tokio::test]
-async fn a_voice_note_is_heard_before_its_turn_and_kept_with_its_transcript() {
+async fn a_voice_note_is_heard_before_its_send_and_kept_with_its_transcript() {
   let (scratch, _data, standing) = stood().await;
 
   standing.hearing.saying("Good morning, the backup finished.", Some(2.5));
@@ -604,7 +683,7 @@ async fn a_voice_note_is_heard_before_its_turn_and_kept_with_its_transcript() {
 
   let line = voice_line(&standing, 1).await;
 
-  assert!(line.contains("heard as: Good morning, the backup finished."), "{line}");
+  assert_eq!(line, format!("{}[audio:2.5s]{THEN}: Good morning, the backup finished.", head(1)));
 
   let page = bmo_receiver::receiver::reads::latest(scratch.db(), ROOM, 1).await.unwrap();
   let shown = serde_json::to_value(&page[0]).unwrap();
@@ -625,7 +704,7 @@ async fn a_voice_note_that_cannot_be_heard_is_one_line_saying_so() {
 
   let line = voice_line(&standing, 1).await;
 
-  assert!(line.contains(&CHAT_ROUND.shape.voice_failed), "{line}");
+  assert_eq!(line, format!("{}[audio:?s]{THEN}:\n{}", head(1), CHAT_ROUND.shape.voice_failed));
 }
 
 #[tokio::test]
@@ -641,14 +720,7 @@ async fn a_picture_with_no_caption_carries_its_note_and_path() {
   let path = image_path(&scratch, 1).await;
   let line = line(&standing, 1).await;
 
-  assert!(line.contains(&path), "{line}");
-  assert!(
-    line.contains(&receiver_policy::fill_marks(
-      &CHAT_ROUND.shape.image_attached,
-      &[("path", &path), ("look", &CHAT_ROUND.shape.image_look)]
-    )),
-    "the note stands with the path: {line}"
-  );
+  assert_eq!(line, format!("{}{THEN}:\nimage: {path}", head(1)));
 }
 
 // An album of ten received, one row a picture under its first message, reads as one line: a note for each picture,
@@ -686,12 +758,8 @@ async fn a_received_album_of_ten_reads_as_one_line_with_every_picture_and_their_
         .unwrap(),
     );
   }
-  let shown = HashSet::new();
   let lines = Reading {
     receiver: &standing.receiver,
-    owner: 55,
-    fetch_on_demand: false,
-    shown: &shown,
   }
   .lines(&rows)
   .await
@@ -701,11 +769,8 @@ async fn a_received_album_of_ten_reads_as_one_line_with_every_picture_and_their_
   for message_id in 500..510 {
     assert!(lines[0].contains(&format!("{ROOM}/{message_id}.jpg")), "{}", lines[0]);
   }
-  assert!(
-    lines[0].contains(&receiver_policy::fill_marks(&CHAT_ROUND.shape.album_pictures, &[("count", "10")])),
-    "{}",
-    lines[0]
-  );
+  assert!(lines[0].starts_with(&format!("{}{THEN}:\n", head(500))), "{}", lines[0]);
+  assert!(lines[0].contains("\nalbum: 10 pictures"), "{}", lines[0]);
 }
 
 // The room's message list the message tool reads answers an album of ten an agent sent as a received one: its one
@@ -793,8 +858,7 @@ async fn a_picture_that_could_not_be_kept_says_it_was_not_stored() {
   let line = line(&standing, 2).await;
 
   assert_eq!(image_path_or_none(&scratch, 2).await, String::new());
-  assert!(line.contains(&CHAT_ROUND.shape.image_not_stored), "{line}");
-  assert!(!line.trim_end().ends_with("):"), "the line is not empty words: {line}");
+  assert_eq!(line, format!("{}{THEN}:\nimage: not stored", head(2)));
 }
 
 async fn image_path_or_none(scratch: &Scratch, message_id: i64) -> String {
@@ -819,9 +883,9 @@ async fn a_file_and_a_voice_note_with_no_caption_carry_their_notes() {
   let file_line = line(&standing, 3).await;
   let voice_line = line(&standing, 4).await;
 
-  assert!(file_line.contains("notes.txt") && file_line.contains("saved at"), "{file_line}");
-  assert!(voice_line.contains("heard as: the backup finished"), "{voice_line}");
-  assert!(!file_line.trim_end().ends_with("):") && !voice_line.trim_end().ends_with("):"));
+  assert!(file_line.starts_with(&format!("{}{THEN}:\nfile: ", head(3))), "{file_line}");
+  assert!(file_line.ends_with("3-notes.txt"), "{file_line}");
+  assert_eq!(voice_line, format!("{}[audio:2.5s]{THEN}: the backup finished", head(4)));
 }
 
 #[tokio::test]
@@ -836,8 +900,7 @@ async fn a_text_message_is_unchanged() {
 
   let line = line(&standing, 5).await;
 
-  assert!(line.ends_with("): hello there"), "{line}");
-  assert!(!line.contains("[attached"), "{line}");
+  assert_eq!(line, format!("{}{THEN}: hello there", head(5)));
 }
 
 #[tokio::test]
@@ -852,8 +915,7 @@ async fn a_message_that_carried_nothing_stays_empty() {
 
   let line = line(&standing, 6).await;
 
-  assert!(line.ends_with("): "), "{line}");
-  assert!(!line.contains("[attached"), "{line}");
+  assert_eq!(line, format!("{}{THEN}:", head(6)));
 }
 
 #[tokio::test]
@@ -866,11 +928,7 @@ async fn a_file_that_could_not_be_written_says_it_was_not_stored() {
 
   let line = line(&standing, 7).await;
 
-  assert!(
-    line.contains(&receiver_policy::fill_marks(&CHAT_ROUND.shape.file_not_stored, &[("name", "big.bin")])),
-    "{line}"
-  );
-  assert!(!line.trim_end().ends_with("):"), "{line}");
+  assert_eq!(line, format!("{}{THEN}:\nfile: big.bin not stored", head(7)));
 }
 
 #[tokio::test]

@@ -21,14 +21,16 @@ use receiver_ports::chat::Chat;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Accepted, Answered, Refusal, Served, answered, code, query, read, refused, store};
+use super::{
+  Accepted, Answered, Refusal, Served, answered, code, query, read, refused, room_unread, store,
+};
 use crate::Fault;
 use crate::accounts;
 use crate::listings::Read;
 use crate::receiver::wake::agents;
 use crate::receiver::{NotReceived, Receiver, reads, rows};
 use crate::roads::{Road, providers};
-use crate::roads::{added, brief, keeping, listed, own_program};
+use crate::roads::{added, avatar, brief, keeping, listed, own_program};
 use crate::routes::say::known;
 use crate::routes::writable::{WritableRoom, queried_account};
 
@@ -62,6 +64,15 @@ pub async fn private_room(State(served): State<Served>, Path(account): Path<i64>
   let room = room.ok_or_else(|| no_private_room(&format!("account {account}")))?;
 
   answered(json!({ "account": account, "room": room }))
+}
+
+/// The owner as a sender: the number every road knows him by, which a line of words names him by, and every sender
+/// of his account beside it (`docs/api.md`, 「Private rooms」).
+pub async fn owner(State(served): State<Served>) -> Answered {
+  let receiver = &served.receiver;
+  let senders = accounts::owner_senders(receiver).await;
+
+  answered(json!({ "sender": receiver.owner_id(), "senders": senders }))
 }
 
 /// A sender's private room: the private room of the account the web unit links the sender to, the owner's sender as
@@ -100,7 +111,9 @@ async fn room_read(receiver: &Receiver, room: i64) -> Result<Value, Refusal> {
   let privacy = accounts::privacy(receiver, room).await.map_err(reached)?;
   let own_program = own_program::own_program(db, room).await.map_err(store)?;
   let on_list = listed::listed(db, room).await.map_err(store)?;
+  let avatar_mode = receiver.roads().avatar_on(room).await;
   let brief = brief::brief(db, room).await.map_err(store)?;
+  let pair = crate::receiver::wake::agents::kept_pair(receiver, room).await.map_err(room_unread)?;
 
   Ok(json!({
     "id": room,
@@ -118,7 +131,9 @@ async fn room_read(receiver: &Receiver, room: i64) -> Result<Value, Refusal> {
     "sealed": privacy.sealed(),
     "ownProgram": own_program,
     "listed": on_list,
+    "avatarMode": avatar_mode,
     "brief": brief,
+    "pair": pair,
   }))
 }
 
@@ -140,12 +155,14 @@ async fn answerers_json(receiver: &Receiver, room: i64) -> Result<Value, Refusal
   // with how it stands and the account its words go out in (docs/wake.md, 「Who reaches the session」).
   let awake = agents::awake(receiver).await.map_err(reached)?;
   let named = agents::named_among(receiver.db(), room, &awake).await.map_err(reached)?;
-  let accounted = agents::accounted_in(receiver, room, &awake, crate::listings::Asked::By(ANSWERERS)).await;
+  let accounted = agents::accounted_in(receiver, room, &awake, crate::listings::Asked::By(ANSWERERS))
+    .await
+    .map_err(room_unread)?;
   let off = agents::turned_off(receiver.db(), room).await.map_err(reached)?;
   let owner_voice = added::owner_voice(receiver.db(), receiver.roads(), room).await.map_err(store)?;
   // The account each one's words go out in, by the one rule a send reads (docs/receiver.md, 「A room's chat
   // providers」); on the record alone no chat account carries them: each agent's words stand under its own number.
-  let service = match receiver.roads().own(room).await {
+  let service = match receiver.roads().own(room).await.map_err(room_unread)? {
     Some(Road::Service(key)) => Some(key),
     _ => None,
   };
@@ -170,7 +187,8 @@ async fn answerers_json(receiver: &Receiver, room: i64) -> Result<Value, Refusal
           room,
           crate::listings::Asked::By(ANSWERERS),
         )
-        .await,
+        .await
+        .map_err(room_unread)?,
       ),
       None => None,
     };
@@ -921,7 +939,7 @@ async fn registration(receiver: &Receiver, room: i64) -> Result<Value, Refusal> 
 
     services += 1;
 
-    if receiver.roads().reads_only(key, room).await {
+    if receiver.roads().reads_only(key, room).await.map_err(room_unread)? {
       read_only_by.push(key.clone());
     }
   }
@@ -1010,6 +1028,7 @@ pub async fn room_members(State(served): State<Served>, Path(room): Path<i64>) -
     receiver.listings().spans().wait,
   )
   .await
+  .map_err(room_unread)?
   else {
     return Err(code(&RoomMembersRefusal::RecordOnlyRoom { room }));
   };
@@ -1165,7 +1184,7 @@ pub async fn change_room_title(State(served): State<Served>, writable: WritableR
     return Err(refused(StatusCode::NOT_FOUND, "not-found", &format!("no chat {room} is held")));
   }
 
-  if !receiver.roads().record_alone(room).await {
+  if !receiver.roads().record_alone(room).await.map_err(room_unread)? {
     return Err(refused(
       StatusCode::CONFLICT,
       "titled-by-service",
@@ -1203,6 +1222,13 @@ struct OwnProgramBody {
 #[derive(Deserialize)]
 struct ListedBody {
   listed: bool,
+}
+
+/// A room's avatar switch as a write carries it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AvatarModeBody {
+  avatar_mode: bool,
 }
 
 /// A room's brief as a write carries it: null takes it away.
@@ -1272,8 +1298,8 @@ pub async fn set_room_keeping(State(served): State<Served>, writable: WritableRo
   answered(json!({ "keep": asked.keep }))
 }
 
-/// `PUT /rooms/{roomId}/own-program`: whether the room keeps a program of its own, its supervisors' turns there
-/// going on a lane and a session of the room's own from its next turn (docs/unified-bmo.md, 「A room with a
+/// `PUT /rooms/{roomId}/own-program`: whether the room keeps a program of its own, its supervisors' rounds there
+/// going on a lane and a session of the room's own from its next round (docs/unified-bmo.md, 「A room with a
 /// program of its own」).
 pub async fn set_own_program(State(served): State<Served>, writable: WritableRoom) -> Answered {
   let room = writable.room;
@@ -1299,8 +1325,37 @@ pub async fn set_listed(State(served): State<Served>, writable: WritableRoom) ->
   answered(json!({ "listed": asked.listed }))
 }
 
+/// `PUT /rooms/{roomId}/avatar-mode?by=`: a room's avatar switch, whether an agent's words may go out in a
+/// person's own messenger account there, set by an account that governs the room (docs/receiver.md, 「A room's
+/// avatar switch」). What the room's chat services said of it is let go, so the next send reads it afresh.
+pub async fn set_avatar_mode(
+  State(served): State<Served>,
+  raw: RawQuery,
+  writable: WritableRoom,
+) -> Answered {
+  let room = writable.room;
+  let asked = query::<ByAdministrator>(raw)?;
+  let changing = read::<AvatarModeBody>(writable.writer.body())?;
+  let receiver: Receiver = (*served.receiver).clone();
+  let by = asked.by.trim().to_owned();
+
+  if !known(&receiver, room).await? && !added::is_added(receiver.db(), room).await.map_err(store)? {
+    return Err(refused(StatusCode::NOT_FOUND, "not-found", &format!("no chat {room} is held")));
+  }
+
+  if !super::governs_room(&receiver, &by, room).await? {
+    return Err(super::not_room_leader("a room's avatar switch is set"));
+  }
+
+  avatar::set(receiver.db(), room, changing.avatar_mode, crate::now_ms())
+    .await
+    .map_err(store)?;
+
+  answered(json!({ "avatarMode": changing.avatar_mode }))
+}
+
 /// `PUT /rooms/{roomId}/brief`: the room's brief, or none where it is null or blank (docs/bmo-window.md, 「What
-/// every turn carries」).
+/// every round carries」).
 pub async fn set_brief(State(served): State<Served>, writable: WritableRoom) -> Answered {
   let room = writable.room;
   let asked = read::<BriefBody>(writable.writer.body())?;

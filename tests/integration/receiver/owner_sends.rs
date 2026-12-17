@@ -5,7 +5,8 @@
 //! caption on the first of them, words and files the room kept answered as kept and carried though the agency fails
 //! after, a file of any size kept and carried whole where no provider of the room declares a limit and one past a
 //! declared limit refused with it, a send asked of the receiver carried as its asker, and the owner's words taken
-//! under the console relay's credential alone, never under the receiver's own token (docs/api.md, 「Auth」).
+//! under the console relay's credential or a key holding them, never under the receiver's own token (docs/api.md,
+//! 「Auth」).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use axum::{
   extract::Request,
   http::StatusCode,
 };
-use bmo_chat_client::{AlbumItem, ChatCapability, ChatSend, ChatVerb, ChatVoice, FileItem};
+use bmo_chat_client::{AlbumItem, ChatCapability, ChatMention, ChatSend, ChatVerb, ChatVoice, FileItem};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tower::ServiceExt;
@@ -29,6 +30,7 @@ use crate::integration::common::units::{
 };
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::routes::routes;
+use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::roads::ROADS;
 
 const TOKEN: &str = "the-token";
@@ -154,7 +156,8 @@ async fn a_line_the_owner_typed_in_his_own_chat_is_kept_under_a_console_number_a
       ChatSend::Text {
         text: "Later, please.".to_owned(),
         silent: false,
-        fold: false
+        fold: false,
+        mentions: Vec::new(),
       },
       Some(ChatVoice::HumanReader)
     )],
@@ -172,6 +175,198 @@ async fn a_line_the_owner_typed_in_his_own_chat_is_kept_under_a_console_number_a
       .await,
     ["owner-a".to_owned()],
     "the owner's words stand under the name the console gives, never the agent's name",
+  );
+}
+
+#[tokio::test]
+async fn the_people_a_line_names_cross_to_the_room_service_as_spans_of_the_trimmed_words_in_utf16_units() {
+  let (_scratch, port, road) = stood(&[ROOM]).await;
+  let span =
+    |offset: u32, length: u32, person: i64| json!({ "offset": offset, "length": length, "person": person });
+  let (status, _) = asked(
+    &port,
+    &format!("/rooms/{OWNER}/words"),
+    TOKEN,
+    json_post(json!({
+      "account": OWNERS_ACCOUNT,
+      "name": "owner-a",
+      "text": "  \u{1F600} Ada and Bo  ",
+      // Ada after the picture, which counts as two units; one that starts in the trimmed blank, one past the end and one with no length.
+      "mentions": [span(5, 3, 42), span(0, 4, 7), span(13, 2, 43), span(17, 9, 8), span(12, 0, 9)],
+    })),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CREATED);
+  assert_eq!(
+    road.sent().iter().map(|held| held.send.clone()).collect::<Vec<ChatSend>>(),
+    [ChatSend::Text {
+      text: "\u{1F600} Ada and Bo".to_owned(),
+      silent: false,
+      fold: false,
+      mentions: vec![
+        ChatMention {
+          offset: 3,
+          length: 3,
+          person: 42
+        },
+        ChatMention {
+          offset: 11,
+          length: 2,
+          person: 43
+        },
+      ],
+    }],
+    "each name is carried at its own place in the words as they went out, and a span outside them is dropped",
+  );
+}
+
+// A room with a road that declares `canning` and holds a message 7 for the words to answer.
+async fn answering_on(canning: &[ChatCapability]) -> (Scratch, Router, Arc<StandInChat>) {
+  let data = tempdir().unwrap();
+  let (scratch, standing, road) =
+    standing_on(StandInChat::new("road-a").holding(&[ROOM]).owners(OWNER).canning(canning), data.path())
+      .await;
+
+  scratch
+    .run(
+      r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "via")
+         VALUES (-100, 7, 55, 'someone', 1000, 'the whole first message and then more', 'road-a')"#,
+      vec![],
+    )
+    .await;
+
+  (scratch, routes(standing.receiver.clone(), as_console(TOKEN)), road)
+}
+
+#[tokio::test]
+async fn a_passage_the_words_quote_goes_to_a_road_that_declares_quote_as_its_quote_and_is_kept_on_the_row()
+{
+  let (scratch, port, road) = answering_on(&[ChatCapability::Quote]).await;
+  let (status, answer) = asked(
+    &port,
+    &format!("/rooms/{ROOM}/words"),
+    TOKEN,
+    json_post(json!({
+      "account": OWNERS_ACCOUNT,
+      "name": "owner-a",
+      "text": "about this\n\n> another part",
+      "replyTo": 7,
+      "quotedPassage": "then more",
+    })),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CREATED, "{answer:?}");
+
+  let sent = road.sent();
+
+  assert_eq!(
+    sent.iter().map(|held| held.send.clone()).collect::<Vec<ChatSend>>(),
+    [ChatSend::Text {
+      text: "about this\n\n> another part".to_owned(),
+      silent: false,
+      fold: false,
+      mentions: Vec::new(),
+    }],
+    "the other quotes stand in the words as block quotes",
+  );
+  assert_eq!(
+    (sent[0].reply_to_message_id, sent[0].quoted_passage.as_deref()),
+    (Some(7), Some("then more")),
+    "the road is handed the part of the message answered",
+  );
+  assert_eq!(
+    scratch
+      .texts(r#"SELECT "quoted_passage" FROM "messages" WHERE "chat_id" = -100 AND "via" = 'record' AND "message_id" <> 7"#)
+      .await,
+    ["then more".to_owned()],
+    "the row keeps the passage, so the room reads a quote and not a reply to the whole",
+  );
+}
+
+#[tokio::test]
+async fn a_passage_the_road_cannot_quote_is_put_before_the_words_as_a_block_quote_and_the_mentions_move_with_it()
+ {
+  let (_scratch, port, road) = answering_on(&[]).await;
+  let (status, answer) = asked(
+    &port,
+    &format!("/rooms/{ROOM}/words"),
+    TOKEN,
+    json_post(json!({
+      "account": OWNERS_ACCOUNT,
+      "name": "owner-a",
+      "text": "Ada, see this",
+      "replyTo": 7,
+      "quotedPassage": "then more\n\n\u{1F600} and more",
+      "mentions": [{ "offset": 0, "length": 3, "person": 42 }],
+    })),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CREATED, "{answer:?}");
+
+  let sent = road.sent();
+  let before = "> then more\n>\n> \u{1F600} and more\n\n";
+
+  assert_eq!(
+    sent.iter().map(|held| held.send.clone()).collect::<Vec<ChatSend>>(),
+    [ChatSend::Text {
+      text: format!("{before}Ada, see this"),
+      silent: false,
+      fold: false,
+      mentions: vec![ChatMention {
+        offset: u32::try_from(before.encode_utf16().count()).unwrap(),
+        length: 3,
+        person: 42
+      }],
+    }],
+  );
+  assert_eq!(
+    (sent[0].reply_to_message_id, sent[0].quoted_passage.clone()),
+    (Some(7), None),
+    "the answer stays an answer, and the passage is not handed on twice",
+  );
+}
+
+#[tokio::test]
+async fn a_passage_with_no_message_to_answer_is_refused_and_a_blank_one_is_none() {
+  let (scratch, port, road) = answering_on(&[ChatCapability::Quote]).await;
+  let path = format!("/rooms/{ROOM}/words");
+  let (status, answer) = asked(
+    &port,
+    &path,
+    TOKEN,
+    json_post(json!({
+      "account": OWNERS_ACCOUNT, "name": "owner-a", "text": "words", "quotedPassage": "a part",
+    })),
+  )
+  .await;
+
+  assert_eq!(
+    (status, answer["code"].clone()),
+    (StatusCode::BAD_REQUEST, json!("bad-request")),
+    "{answer:?}"
+  );
+  assert!(road.sent().is_empty(), "nothing is carried for a refused line");
+
+  let (status, _) = asked(
+    &port,
+    &path,
+    TOKEN,
+    json_post(json!({
+      "account": OWNERS_ACCOUNT, "name": "owner-a", "text": "words", "replyTo": 7, "quotedPassage": "  ",
+    })),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CREATED);
+  assert_eq!(road.sent()[0].quoted_passage, None);
+  assert_eq!(
+    scratch
+      .texts(r#"SELECT COALESCE("quoted_passage", 'none') FROM "messages" WHERE "chat_id" = -100 AND "via" = 'record' AND "message_id" <> 7"#)
+      .await,
+    ["none".to_owned()],
   );
 }
 
@@ -235,7 +430,8 @@ async fn a_line_the_owner_typed_in_another_room_is_kept_as_his_and_carried_to_it
     [ChatSend::Text {
       text: "The game begins.".to_owned(),
       silent: false,
-      fold: false
+      fold: false,
+      mentions: Vec::new(),
     }]
     .to_vec(),
   );
@@ -370,7 +566,8 @@ async fn a_reply_to_a_message_the_room_does_not_hold_is_refused_and_one_it_holds
     [ChatSend::Text {
       text: "words".to_owned(),
       silent: false,
-      fold: false
+      fold: false,
+      mentions: Vec::new(),
     }]
     .to_vec(),
   );
@@ -642,12 +839,8 @@ async fn files_put_in_with_words_in_one_press_stand_as_one_message_carrying_ever
     .await
     .unwrap()
     .unwrap();
-  let shown = std::collections::HashSet::new();
   let read_line = bmo_receiver::chat::shape::Reading {
     receiver: &standing.receiver,
-    owner: 55,
-    fetch_on_demand: false,
-    shown: &shown,
   }
   .lines(&[message])
   .await
@@ -655,8 +848,9 @@ async fn files_put_in_with_words_in_one_press_stand_as_one_message_carrying_ever
 
   assert_eq!(read_line.len(), 1, "{read_line:?}");
   assert_eq!(read_line[0].matches("Both trips.").count(), 1, "{read_line:?}");
-  assert_eq!(read_line[0].matches("attached file plan.pdf").count(), 2, "{read_line:?}");
-  assert_eq!(read_line[0].matches("an image is attached").count(), 2, "{read_line:?}");
+  assert_eq!(read_line[0].matches("\nfile: ").count(), 2, "{read_line:?}");
+  let unlooked = format!("\n{}", CHAT_ROUND.shape.image_attached_blind);
+  assert_eq!(read_line[0].matches(&unlooked).count(), 2, "{read_line:?}");
 
   // An agent that looks at the room's pictures is handed each of them on the same line.
   scratch
@@ -669,9 +863,6 @@ async fn files_put_in_with_words_in_one_press_stand_as_one_message_carrying_ever
     .unwrap();
   let looked = bmo_receiver::chat::shape::Reading {
     receiver: &standing.receiver,
-    owner: 55,
-    fetch_on_demand: false,
-    shown: &shown,
   }
   .lines(&[message])
   .await

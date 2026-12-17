@@ -4,10 +4,10 @@
 //! the room, as the `bmo` commands doing the same asks ask it.
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use receiver_client::ReceiverClient;
+use receiver_client::{ReceiverClient, sent_under};
 use room_calls::additions;
 use room_calls::bot::Service;
-use room_calls::turn::Turn;
+use room_calls::line::Line;
 use room_calls::verbs::{self, Noun, Request};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -177,19 +177,22 @@ fn read<T: serde::de::DeserializeOwned>(name: &str, arguments: Value) -> Result<
 struct Receiver {
   base: String,
   token: String,
+  key: Option<String>,
 }
 
 impl Receiver {
   fn of(session: &Session) -> Result<Self, Answer> {
     let service = Service::of(&session.data_root);
-    let token = service
-      .token
-      .filter(|token| !token.trim().is_empty())
-      .ok_or_else(|| Answer::failure("the receiver's token stands in no setting this call reads"))?;
+    let token = service.token.unwrap_or_default();
+
+    if token.trim().is_empty() && service.agency_key.is_none() {
+      return Err(Answer::failure("the receiver's token stands in no setting this call reads"));
+    }
 
     Ok(Self {
       base: service.address.trim().to_owned(),
       token,
+      key: service.agency_key,
     })
   }
 
@@ -199,11 +202,12 @@ impl Receiver {
 
   fn typed(&self) -> Result<ReceiverClient, Answer> {
     ReceiverClient::new(&self.base, self.token.clone())
+      .map(|client| client.keyed(self.key.clone()))
       .map_err(|why| Answer::failure(format!("the receiver could not be called: {why}")))
   }
 
   async fn answered(&self, request: reqwest::RequestBuilder, path: &str) -> Answer {
-    let answer = match request.bearer_auth(&self.token).send().await {
+    let answer = match sent_under(request, self.key.as_deref(), &self.token).await {
       Ok(answer) => answer,
       Err(why) => return Answer::failure(format!("the receiver did not answer {path}: {why}")),
     };
@@ -226,7 +230,7 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
     Ok(receiver) => receiver,
     Err(answer) => return answer,
   };
-  let turn = Turn::of(&session.turn_variables());
+  let line = Line::of(&session.line_variables());
   let client = receiver.client();
 
   match name {
@@ -237,7 +241,7 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
       };
       let mut members = input.supervisors;
 
-      if let Some(agent) = turn.agent
+      if let Some(agent) = line.agent
         && !members.iter().any(|name| name == &agent)
       {
         members.push(agent);
@@ -253,8 +257,8 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
         Ok(input) => input,
         Err(answer) => return answer,
       };
-      let Some(supervisor) = input.supervisor.or(turn.agent) else {
-        return Answer::failure("the call names no supervisor and stands in no agent's turn");
+      let Some(supervisor) = input.supervisor.or(line.agent) else {
+        return Answer::failure("the call names no supervisor and stands in no agent's round");
       };
       let path = format!("/supervisors/{supervisor}/rooms");
 
@@ -296,10 +300,6 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
         Err(answer) => return answer,
       };
 
-      if let Err(why) = additions::admitted(&session.turn_variables()) {
-        return Answer::failure(why);
-      }
-
       let chosen =
         match additions::chosen(input.room_id, input.contact_id, input.contact_ids, input.title.as_deref())
         {
@@ -313,7 +313,7 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
 
       // The rooms and contacts are the acting account's own, and the room is added through it (docs/receiver.md,
       // 「Adding a room」).
-      let account = match client.acting_account(turn.agent.as_deref()).await {
+      let account = match client.acting_account(line.agent.as_deref()).await {
         Ok(acting) => acting.account,
         Err(why) => return Answer::failure(why.to_string()),
       };
@@ -334,29 +334,29 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
       }
     }
     other => match Noun::of_entry(other) {
-      Some(noun) => worked(&receiver, turn.agent.as_deref(), noun, arguments).await,
+      Some(noun) => worked(&receiver, line.agent.as_deref(), noun, arguments).await,
       None => Answer::failure(format!("this executable holds no entry {other}")),
     },
   }
 }
 
-// One step of a room or message noun, worked as the account the turn's agent acts as.
+// One step of a room or message noun, worked as the account the round's agent acts as.
 async fn worked(receiver: &Receiver, agent: Option<&str>, noun: Noun, arguments: Value) -> Answer {
   let asked: Request = match read(noun.entry(), arguments) {
     Ok(asked) => asked,
     Err(answer) => return answer,
   };
-  // The account is the turn's agent's; a call standing in no agent's turn acts as no one (docs/verbs.md).
+  // The account is the round's agent's; a call standing in no agent's round acts as no one (docs/verbs.md).
   let Some(agent) = agent else {
     return Answer::failure(format!(
-      "{} acts as the account of the agent whose turn calls it, and this call stands in no agent's turn; call it \
-       from your own turn, or run bmo {} on the operations machine",
+      "{} acts as the account of the agent whose round calls it, and this call stands in no agent's round; call it \
+       from your own round, or run bmo {} on the operations machine",
       noun.entry(),
       noun.command()
     ));
   };
   let verbs = match verbs::Receiver::new(&receiver.base, receiver.token.clone()) {
-    Ok(verbs) => verbs,
+    Ok(verbs) => verbs.keyed(receiver.key.clone()),
     Err(why) => return Answer::failure(format!("the receiver could not be called: {why}")),
   };
   let worked = match verbs.actor(Some(agent)).await {

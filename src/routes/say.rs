@@ -7,7 +7,7 @@ use axum::{
   extract::{Multipart, Path, State},
   http::StatusCode,
 };
-use bmo_chat_client::{ChatFileKind, FileBody, FileItem, MessageFile};
+use bmo_chat_client::{ChatFileKind, ChatMention, FileBody, FileItem, MessageFile};
 use receiver_codes::{Code, FileUnsent, OwnerSendRefusal};
 use receiver_policy::roads::ROADS;
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::accounts::speaker;
 use super::writable::WritableRoom;
-use super::{Answered, Refusal, Served, answered, code, read, refused, store};
+use super::{Answered, Refusal, Served, answered, code, read, refused, room_unread, store};
 use crate::data_root::{DataRoot, room_path};
 use crate::now_ms;
 use crate::receiver::agent_pictures::People;
@@ -98,6 +98,31 @@ pub(super) struct Speaking {
   pub said_by: SaidBy,
 }
 
+/// The mentions of words that were trimmed, moved to the trimmed text's own places and kept where they still stand
+/// whole inside it; a span is counted in UTF-16 code units, as the mention carries it.
+pub(super) fn mentions_in(written: &str, trimmed: &str, mentions: Vec<ChatMention>) -> Vec<ChatMention> {
+  let lead = written.len() - written.trim_start().len();
+  let lead = written[..lead].encode_utf16().count();
+  let end = trimmed.encode_utf16().count();
+
+  mentions
+    .into_iter()
+    .filter_map(|mention| {
+      let start = usize::try_from(mention.offset).ok()?.checked_sub(lead)?;
+      let stop = start.checked_add(usize::try_from(mention.length).ok()?)?;
+
+      if mention.length == 0 || stop > end {
+        return None;
+      }
+
+      Some(ChatMention {
+        offset: u32::try_from(start).ok()?,
+        ..mention
+      })
+    })
+    .collect()
+}
+
 /// Words to put into a room as they were written: refused where nothing is left, where the receiver does not hold
 /// the room, and where the room is archived.
 pub(super) async fn speakable(receiver: &Receiver, chat_id: i64, text: &str) -> Result<String, Refusal> {
@@ -129,8 +154,19 @@ pub(super) async fn said(
   text: &str,
   reply_to: Option<&Value>,
   speaking: Speaking,
+  mentions: Vec<ChatMention>,
+  quoted_passage: Option<String>,
 ) -> Result<i64, Refusal> {
   let reply = reply_target(receiver, chat_id, reply_to).await?;
+
+  if quoted_passage.is_some() && reply.is_none() {
+    return Err(refused(
+      StatusCode::BAD_REQUEST,
+      "bad-request",
+      "quotedPassage quotes the message replyTo names, so it needs replyTo",
+    ));
+  }
+
   let message_id = record::next_number(receiver.db(), chat_id).await.map_err(store)?;
   let message = Inbound {
     chat_id,
@@ -145,6 +181,7 @@ pub(super) async fn said(
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: reply,
+    quoted_passage,
     via: Road::Record.key().to_owned(),
     mode: None,
     via_reader: None,
@@ -153,7 +190,7 @@ pub(super) async fn said(
     album: None,
   };
 
-  let room = receiver.roads().room_facts(chat_id).await;
+  let room = receiver.roads().room_facts(chat_id).await.map_err(room_unread)?;
 
   if receiver.message_kept(&message, &Context::default(), room).await.map_err(failed)?
     && let Err(why) = receiver.message_woken(&message, room).await
@@ -161,7 +198,7 @@ pub(super) async fn said(
     unwoken(&message, &why);
   }
 
-  carried_after_keeping(receiver, &message, speaking.said_by, Carried::words(text)).await;
+  carried_after_keeping(receiver, &message, speaking.said_by, Carried::words_naming(text, mentions)).await;
 
   Ok(message_id)
 }
@@ -198,6 +235,7 @@ async fn carried(
     prefix: None,
     standing: vec![kept.via.clone()],
     carried,
+    quoted_passage: kept.quoted_passage.clone(),
   };
 
   receiver.speech().deliver(&delivery).await;
@@ -350,6 +388,7 @@ pub(super) async fn files_said(
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: reply,
+    quoted_passage: None,
     via: Road::Record.key().to_owned(),
     mode: None,
     via_reader: None,
@@ -441,7 +480,7 @@ async fn kept_and_woken(
 ) -> Result<Inbound, NotReceived> {
   message.message_id = record::next_number(receiver.db(), message.chat_id).await?;
 
-  let room = receiver.roads().room_facts(message.chat_id).await;
+  let room = receiver.roads().room_facts(message.chat_id).await?;
   let Some(kept) = receiver.attachment_kept(&message, context, room, items).await? else {
     return Ok(message);
   };
@@ -502,6 +541,7 @@ async fn say_voice(
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: reply,
+    quoted_passage: None,
     via: Road::Record.key().to_owned(),
     mode: None,
     via_reader: None,
@@ -661,6 +701,7 @@ pub async fn forward(
       voice_seconds: None,
       voice_state: None,
       reply_to_message_id: None,
+      quoted_passage: None,
       via: Road::Record.key().to_owned(),
       mode: None,
       via_reader: None,
@@ -690,6 +731,7 @@ pub async fn forward(
   .map_err(store)?;
 
   let delivery = Delivery {
+    quoted_passage: None,
     chat_id: asked.to,
     message_id: copy,
     reply_to: None,

@@ -2,8 +2,8 @@
 //! its state read, one not yet taken withdrawn, and the notices a room was voiced. Bodies are camelCase, times are
 //! epoch milliseconds and every refusal is the common error shape.
 //!
-//! An instruction whose `said` holds a fact is framed the way every voiced notice is, so the room's voice says it;
-//! one whose `said` holds an order goes to the session as the words it was given. One for a room whose
+//! An instruction whose `said` holds a fact or an order goes to the session as the words it was given, a fact as
+//! its string or its compact JSON. One for a room whose
 //! registration is gone goes to the administrator's private room instead, naming the room, never into the platform room.
 //! A job's status notice follows the supervisor that ordered its item to a room it answers; any other row whose
 //! agent no longer answers its room goes to the room's voice.
@@ -23,18 +23,12 @@ use super::rooms::no_private_room;
 use super::{Accepted, Answered, Refusal, Served, answered, query, read, refused, store};
 use crate::accounts;
 use crate::chat::instructions::{Cause, Queued, queue, queue_told};
-use crate::receiver::notices::frame;
 use crate::receiver::wake::agents;
 use crate::receiver::{NotReceived, Receiver, rows};
 use crate::room_moves::led;
 use crate::routes::writable::WritableRoom;
 use crate::store::settings;
 use crate::{one, run};
-
-// What a fact an instruction carries is said for, where the call names no intent of its own: told, and the work
-// it calls for carried on in the same turn (docs/voiced-notices.md, 「The rule」).
-const FACT_INTENT: &str =
-  "tell this chat what the system recorded, and carry on, in this turn, whatever work it calls for.";
 
 // The family a voiced notice is listed under.
 const NOTICE_SORT: &str = "notice";
@@ -84,14 +78,14 @@ struct Instruction {
   agent_only: bool,
   #[serde(default)]
   rides_until: Option<i64>,
-  /// Whether it rides its room's rounds for good, opening no turn of its own.
+  /// Whether it rides its room's rounds for good, opening no round of its own.
   #[serde(default)]
   rides_for_good: bool,
   #[serde(default)]
   via: Option<String>,
   #[serde(default)]
   run: Option<i64>,
-  /// The unit that published it, kept with the row and named in every turn it rides.
+  /// The unit that published it, kept with the row and named in every round it rides.
   #[serde(default)]
   publisher: Option<String>,
   /// A fixed line the room hears at once as the service's own, as the row is written, for a fact a person must not
@@ -105,11 +99,6 @@ struct Instruction {
 #[serde(rename_all = "camelCase")]
 struct Notice {
   fact: Value,
-  intent: String,
-  #[serde(default)]
-  follow_up: Option<String>,
-  #[serde(default)]
-  optional: bool,
   #[serde(default)]
   kind: Option<String>,
   #[serde(default)]
@@ -258,7 +247,7 @@ pub async fn queue_instruction(State(served): State<Served>, body: Bytes) -> Acc
   if let Some(removed) = room.removed {
     let told_here = CHAT_ROUND.instructions.room_removed.replace("{room}", &removed.to_string());
 
-    text = format!("{told_here}\n\n{text}");
+    text = format!("{told_here} {text}");
     // The removed room's road is not the private room's, and its kind must not replace a pending row of its own.
     queued.via = None;
     queued.kind = None;
@@ -299,7 +288,7 @@ pub async fn queue_instruction(State(served): State<Served>, body: Bytes) -> Acc
     println!("chat {chat_id}: the {} line beside instruction {id} went unsaid: {why}", line.code());
   }
 
-  // A room reply, or a quiet instruction, opens the agent's turn there at once; housekeeping and a row that rides
+  // A room reply, or a quiet instruction, opens the agent's round there at once; housekeeping and a row that rides
   // wait for the pass.
   let replies = queued.cause == Cause::Reply
     && !queued.agent_only
@@ -332,7 +321,8 @@ fn asked_line(line: Value) -> Result<FixedLine, Refusal> {
   }
 }
 
-/// The words the session is handed: an order as it was given, a fact in the notice's frame.
+/// The words the session is handed: an order as it was given, a fact as its string, or as its compact JSON where
+/// it is no string.
 fn said(said: &Said) -> String {
   match said {
     Said {
@@ -342,7 +332,10 @@ fn said(said: &Said) -> String {
     Said {
       order: _,
       fact: Some(fact),
-    } => frame(&json!(fact).to_string(), FACT_INTENT, None, false),
+    } => match fact {
+      Value::String(text) => text.clone(),
+      other => other.to_string(),
+    },
     Said { order: _, fact: _ } => String::new(),
   }
 }
@@ -402,12 +395,10 @@ pub async fn notice(State(served): State<Served>, writable: WritableRoom) -> Acc
   let asked = read::<Notice>(writable.writer.body())?;
   let receiver: Receiver = (*served.receiver).clone();
   let agent = voice(&receiver, room).await.map_err(reached)?;
-  let text = frame(
-    &json!(asked.fact).to_string(),
-    &asked.intent,
-    asked.follow_up.as_deref(),
-    asked.optional,
-  );
+  let text = said(&Said {
+    order: None,
+    fact: Some(asked.fact.clone()),
+  });
   let queued = Queued {
     kind: asked.kind.as_deref(),
     events: asked.events.clone(),

@@ -10,6 +10,7 @@ import type { components, paths } from "./generated/openapi";
 type Schemas = components["schemas"];
 
 export type Health = Schemas["Health"];
+export type Owner = Schemas["Owner"];
 export type PrivateRoom = Schemas["PrivateRoom"];
 export type RemovalCounts = Schemas["RemovalCounts"];
 export type RemovalTaken = Schemas["RemovalTaken"];
@@ -20,6 +21,7 @@ export type ServiceKeeping = Schemas["ServiceKeeping"];
 export type RoomKeeping = Schemas["RoomKeeping"];
 export type OwnProgram = Schemas["OwnProgram"];
 export type Listed = Schemas["Listed"];
+export type AvatarMode = Schemas["AvatarMode"];
 export type RoomBrief = Schemas["RoomBrief"];
 export type Answerers = Schemas["Answerers"];
 export type OwnerVoice = Schemas["OwnerVoice"];
@@ -47,6 +49,7 @@ export type LetInAccounts = Schemas["LetInAccounts"];
 export type LetInUnit = Schemas["LetInUnit"];
 export type LetInUnitAccounts = Schemas["LetInUnitAccounts"];
 export type KeptFixedLine = Schemas["KeptFixedLine"];
+export type KeptPlace = Schemas["KeptPlace"];
 export type AccountIdentity = Schemas["AccountIdentity"];
 export type AccountNaming = Schemas["AccountNaming"];
 export type AccountMemberships = Schemas["AccountMemberships"];
@@ -95,10 +98,6 @@ export type PublishedEvent = Schemas["PublishedEvent"];
 export type Live = Schemas["Live"];
 export type RoundPipeline = Schemas["RoundPipeline"];
 export type PipelineRound = Schemas["PipelineRound"];
-export type InstructionChain = Schemas["InstructionChain"];
-export type InstructionChainSet = Schemas["InstructionChainSet"];
-export type InstructionText = Schemas["InstructionText"];
-export type InstructionTextSet = Schemas["InstructionTextSet"];
 export type Pins = Schemas["Pins"];
 export type Sticker = Schemas["Sticker"];
 export type Stickers = Schemas["Stickers"];
@@ -159,6 +158,11 @@ export function receiverClient(options: ReceiverOptions) {
     /** `GET /health`. */
     async health(): Promise<Health> {
       return answered(await client.GET("/health"));
+    },
+
+    /** `GET /owner`. */
+    async owner(): Promise<Owner> {
+      return answered(await client.GET("/owner"));
     },
 
     /** `GET /accounts/{account}/private-room`. */
@@ -407,6 +411,16 @@ export function receiverClient(options: ReceiverOptions) {
       return answered(await client.PUT("/rooms/{roomId}/listed", { params: { path: { roomId } }, body }));
     },
 
+    /** `PUT /rooms/{roomId}/avatar-mode`, as an account that governs the room. */
+    async setAvatarMode(roomId: number, by: string, body: AvatarMode): Promise<AvatarMode> {
+      return answered(
+        await client.PUT("/rooms/{roomId}/avatar-mode", {
+          params: { path: { roomId }, query: { by } },
+          body,
+        }),
+      );
+    },
+
     /** `PUT /rooms/{roomId}/brief`. */
     async setRoomBrief(roomId: number, body: RoomBrief): Promise<RoomBrief> {
       return answered(await client.PUT("/rooms/{roomId}/brief", { params: { path: { roomId } }, body }));
@@ -592,7 +606,7 @@ export function receiverClient(options: ReceiverOptions) {
       return result.response.status === 204 ? (answered(result), null) : answered(result);
     },
 
-    /** `POST /handovers/{agentName}`: the agent's one session hands over at its next turn. */
+    /** `POST /handovers/{agentName}`: the agent's one session hands over at its next round. */
     async handOver(agentName: string, body: HandoverAsked): Promise<HandoverPending> {
       return answered(await client.POST("/handovers/{agentName}", { params: { path: { agentName } }, body }));
     },
@@ -704,59 +718,10 @@ export function receiverClient(options: ReceiverOptions) {
       return answered(await client.PUT("/rooms/{roomId}/supervisors", { params: { path: { roomId } }, body }));
     },
 
-    /** `GET /rounds/pipeline`: what each named round's instruction pipeline wrote. */
+    /** `GET /rounds/pipeline`: what each named round's log wrote. */
     async roundPipeline(room: number, rounds: string[]): Promise<Page<RoundPipeline>> {
       return answered(
         await client.GET("/rounds/pipeline", { params: { query: { room, rounds: rounds.join(",") } } }),
-      );
-    },
-
-    /** `GET /instruction-stages`: every chain, or with a supervisor named the one chain it follows. */
-    async instructionChains(agentName?: string): Promise<Page<InstructionChain>> {
-      return answered(
-        await client.GET("/instruction-stages", {
-          params: { query: agentName === undefined ? {} : { agentName } },
-        }),
-      );
-    },
-
-    /** `PUT /instruction-stages/{agentName}`: a supervisor's own chain. */
-    async setInstructionChain(agentName: string, body: InstructionChainSet): Promise<InstructionChain> {
-      return answered(
-        await client.PUT("/instruction-stages/{agentName}", { params: { path: { agentName } }, body }),
-      );
-    },
-
-    /** `DELETE /instruction-stages/{agentName}`: the supervisor follows the policy's chain again. */
-    async removeInstructionChain(agentName: string): Promise<void> {
-      answered(await client.DELETE("/instruction-stages/{agentName}", { params: { path: { agentName } } }));
-    },
-
-    /** `GET /instruction-texts`: a supervisor's catalogue, or the policy's alone where none is named. */
-    async instructionTexts(agentName?: string): Promise<Page<InstructionText>> {
-      return answered(
-        await client.GET("/instruction-texts", {
-          params: { query: agentName === undefined ? {} : { agentName } },
-        }),
-      );
-    },
-
-    /** `PUT /instruction-texts/{agentName}/{name}`. */
-    async setInstructionText(agentName: string, name: string, body: InstructionTextSet): Promise<InstructionText> {
-      return answered(
-        await client.PUT("/instruction-texts/{agentName}/{name}", {
-          params: { path: { agentName, name } },
-          body,
-        }),
-      );
-    },
-
-    /** `DELETE /instruction-texts/{agentName}/{name}`. */
-    async removeInstructionText(agentName: string, name: string): Promise<void> {
-      answered(
-        await client.DELETE("/instruction-texts/{agentName}/{name}", {
-          params: { path: { agentName, name } },
-        }),
       );
     },
 

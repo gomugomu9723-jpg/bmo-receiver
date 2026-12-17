@@ -1,5 +1,5 @@
 //! Which road the owner's private chat is answered on (docs/unified-bmo.md, 「The cases」): each road carries the
-//! answer to words that came in on it, and whatever nobody asked for there — a turn opened by the bot's lines alone,
+//! answer to words that came in on it, and whatever nobody asked for there — a round opened by the bot's lines alone,
 //! a line the service says itself, a send that names no road — is kept in the chat's own record, which a road whose
 //! screen shows it reaches, and goes on from there to the chat's other providers. Every other room keeps its own
 //! road for all of it.
@@ -25,14 +25,14 @@ fn roads() -> (Arc<StandInChat>, Arc<StandInChat>) {
 }
 
 #[tokio::test]
-async fn a_turn_of_the_owners_chat_answers_on_a_road_only_for_words_that_came_in_on_it() {
+async fn a_round_of_the_owners_chat_answers_on_a_road_only_for_words_that_came_in_on_it() {
   let scratch = Scratch::new().await;
   let data = tempfile::tempdir().unwrap();
   let (platform, screen) = roads();
   let standing = standing(scratch.db(), DataRoot::new(data.path()), vec![platform, screen]);
   let roads = standing.receiver.roads();
   let road = async |chat_id: i64, came: &[&str], asked: &[&str]| {
-    roads.turn_road(chat_id, came, asked).await.map(|road| road.key().to_owned())
+    roads.round_road(chat_id, came, asked).await.unwrap().map(|road| road.key().to_owned())
   };
   let named = |key: &str| Some(key.to_owned());
 
@@ -51,8 +51,8 @@ async fn a_turn_of_the_owners_chat_answers_on_a_road_only_for_words_that_came_in
   assert_eq!(road(ROOM, &[], &["record"]).await, named("road-a"));
 
   // A room no road holds has no road at all.
-  assert_eq!(roads.unasked(-999).await, None);
-  assert_eq!(roads.unasked(ROOM).await, Some(Road::Service("road-a".to_owned())));
+  assert_eq!(roads.unasked(-999).await.unwrap(), None);
+  assert_eq!(roads.unasked(ROOM).await.unwrap(), Some(Road::Service("road-a".to_owned())));
 }
 
 #[tokio::test]

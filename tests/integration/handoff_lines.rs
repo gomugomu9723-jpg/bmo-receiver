@@ -16,15 +16,12 @@ use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::{Context, Inbound, Room};
 use bmo_receiver::routes::routes;
 use bmo_receiver::store::settings;
-use receiver_policy::fill_marks;
 use receiver_policy::handover::HANDOVER;
 use serde_json::{Value, json};
 
 use crate::integration::common::Scratch;
 use crate::integration::common::queue::{TOKEN, posted_to};
-use crate::integration::common::session::{
-  StandInSession, handoff_path, prompt_documents, writing_handoff,
-};
+use crate::integration::common::session::{StandInSession, handoff_path, session_words, writing_handoff};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, StandInChat, Standing, deployment, registration, unrun, woken,
 };
@@ -46,7 +43,7 @@ impl Stood {
   // A receiver whose default answerer keeps one session across its rooms where `unified`, else one in each room,
   // stood with documents, a chat service holding the owner's chat and one other room, the agent registered, the
   // session given, and a runner taking its rounds and the handoffs asked of it. No round updates a room's
-  // situation note first and no stage follows a turn, so a round's own turn is the only one it sends.
+  // situation note first and no stage follows a send, so a round's own send is the only one it sends.
   async fn new(session: Arc<StandInSession>, unified: bool) -> Self {
     let scratch = Scratch::new().await;
 
@@ -54,8 +51,6 @@ impl Stood {
 
     let data = tempfile::tempdir().unwrap();
     let chat = Arc::new(StandInChat::new("road-a").owners(OWNER).holding(&[OTHER]));
-
-    prompt_documents(data.path());
 
     let mut standing =
       woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
@@ -65,7 +60,6 @@ impl Stood {
     let receiver = standing.receiver.clone();
     let timings = Timings {
       queue: Duration::from_millis(1),
-      wait: Duration::from_secs(60),
       window: Some(Duration::from_secs(60)),
       look: Duration::from_millis(5),
     };
@@ -142,6 +136,7 @@ fn worded(message_id: i64, text: &str) -> Inbound {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -181,23 +176,18 @@ async fn a_clean_asking_consolidates_with_no_handoff_keeps_nothing_and_the_fresh
 
   assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
-  // The one turn asked consolidates and folds by its marker, whose rule stands in the room's block, and names no
-  // handoff file.
-  let turns = session.turns.lock().unwrap().clone();
+  // The one send asked is the clean close, one line of the system's own, and names no handoff file.
+  let sends = session.sends.lock().unwrap().clone();
 
-  assert_eq!(turns.len(), 1, "one turn is asked: {:?}", session.prompts());
-  assert!(turns[0].prompt.starts_with(&HANDOVER.chat.clean_marker), "{}", turns[0].prompt);
-  assert!(!turns[0].prompt.contains(&HANDOVER.chat.ask_marker), "{}", turns[0].prompt);
-  assert_eq!(handoff_path(&turns[0].prompt), None, "no handoff file is named");
-
-  let block = &turns[0].room.as_ref().expect("the turn carries its room's block").text;
-  let rule = fill_marks(
-    &HANDOVER.chat.clean_rule,
-    &[("marker", &HANDOVER.chat.clean_marker), ("handoff", &HANDOVER.chat.ask_marker)],
+  assert_eq!(sends.len(), 1, "one send is asked: {:?}", session.prompts());
+  assert_eq!(
+    session_words(&sends[0].prompt),
+    Some(HANDOVER.chat.clean.as_str()),
+    "{}",
+    sends[0].prompt
   );
-
-  assert!(block.contains(&rule), "the clean rule stands in the block");
-  assert!(rule.contains(&HANDOVER.chat.ask_marker) && rule.contains("brain_fold"), "{rule}");
+  assert!(!sends[0].prompt.contains("handoff to "), "{}", sends[0].prompt);
+  assert_eq!(handoff_path(&sends[0].prompt), None, "no handoff file is named");
 
   // Nothing is kept for the fresh session, and it is marked to start clean.
   assert_eq!(stood.kept(&pending_key(AGENT)).await, None);
@@ -229,15 +219,12 @@ async fn a_clean_asking_consolidates_with_no_handoff_keeps_nothing_and_the_fresh
 
   assert!(waited.is_ok(), "the round never ended");
 
-  // A note rides at the head of the first turn; here the room's block, which names every marker's rule, comes
-  // first.
+  // A note rides at the head of the first send; this one carries none.
   let first = &session.prompts()[1];
 
-  for marker in [&HANDOVER.chat.handed_marker, &HANDOVER.chat.carried_marker, &HANDOVER.chat.lost_marker] {
-    assert!(!first.starts_with(marker.as_str()), "the first turn opens on {marker}: {first}");
-  }
+  assert!(session_words(first).is_none(), "the first send opens on a note: {first}");
 
-  assert!(!first.contains("an old answer"), "no transcript rides the first turn: {first}");
+  assert!(!first.contains("an old answer"), "no transcript rides the first send: {first}");
   assert_eq!(stood.kept(&clean_key(AGENT, None)).await, None, "the mark is taken once");
   assert!(
     stood
@@ -249,7 +236,7 @@ async fn a_clean_asking_consolidates_with_no_handoff_keeps_nothing_and_the_fresh
       .is_empty(),
     "the owner is told of no lost memory"
   );
-  assert_eq!(stood.lines(OTHER).await.len(), 1, "the fresh session's turn tells nothing more");
+  assert_eq!(stood.lines(OTHER).await.len(), 1, "the fresh session's send tells nothing more");
 }
 
 #[tokio::test]

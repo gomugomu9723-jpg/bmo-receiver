@@ -1,6 +1,6 @@
 //! The wake (docs/wake.md, 「Who reaches the session」): which designated agents of the room a message wakes,
-//! decided for every one of them by one rule, and each woken agent's turn handed on to its conversations in the
-//! one runner, every agent the same way. Everything else stops here, before any queue, so no gate and no turn is
+//! decided for every one of them by one rule, and each woken agent's round handed on to its conversations in the
+//! one runner, every agent the same way. Everything else stops here, before any queue, so no gate and no round is
 //! spent on it. A conversation already running in the room is no ground: an instruction or a skipped round keeps
 //! one alive with no window, and a room is never listened to on that account. A read-only room wakes no agent at
 //! all.
@@ -16,9 +16,7 @@ use receiver_policy::wake::WAKE;
 
 use super::{How, Inbound, NotReceived, Receiver, Room, Wake, rows};
 use crate::roads::{Road, providers};
-use agents::{
-  Designated, default_designated, group_room, holds_own, owned_by, room_designated, window_until,
-};
+use agents::{Designated, group_room, holds_own, owned_by, room_designated, window_until};
 use rest::{resting, road_answers};
 
 /// How a message is woken on: the words its call is read from, a file's caption where it carries one, and
@@ -143,7 +141,7 @@ pub async fn woken_on(
   }
 
   // The owner's private chat is gated like any room: his words wait for the rest to lift rather than going into a
-  // turn that could only fail (docs/receiver.md, 「What it carries」).
+  // round that could only fail (docs/receiver.md, 「What it carries」).
   let rest_gated = resting(receiver).await?;
   let (agents, alone) = room_designated(receiver, chat_id, room, crate::listings::Asked::Wake).await?;
   let mut kept_out = KeptOut::default();
@@ -170,7 +168,7 @@ pub async fn woken_on(
       Vec::new()
     };
 
-    // Every woken agent's turn goes to its own conversations, which open and close its window in the room.
+    // Every woken agent's round goes to its own conversations, which open and close its window in the room.
     let handed = hand(
       receiver,
       &agent.name,
@@ -343,13 +341,14 @@ pub async fn wakes(
     return Ok(false);
   };
 
+  let words = rows::wake_words(receiver.db(), inbound.chat_id, inbound.message_id, &inbound.text).await?;
   let weighed = weigh(
     receiver,
     agent,
     inbound,
     alone,
     &Basis {
-      text: &inbound.text,
+      text: &words,
       by_agent: false,
     },
     crate::now_ms(),
@@ -361,16 +360,18 @@ pub async fn wakes(
 
 /// Whether a room is a person's one-to-one with a supervisor's own account: starting it called that supervisor, so
 /// it is listened to as the room list's rooms are (docs/wake.md, 「Who reaches the session」).
-pub async fn own_one_to_one(receiver: &Receiver, chat_id: i64) -> bool {
-  if !receiver.roads().room_facts(chat_id).await.one_to_one() {
-    return false;
+pub async fn own_one_to_one(receiver: &Receiver, chat_id: i64) -> Result<bool, String> {
+  if !receiver.roads().room_facts(chat_id).await?.one_to_one() {
+    return Ok(false);
   }
 
-  let Ok(awake) = agents::awake(receiver).await else { return false };
+  let Ok(awake) = agents::awake(receiver).await else { return Ok(false) };
 
-  !agents::accounted_in(receiver, chat_id, &awake, crate::listings::Asked::Wake)
-    .await
-    .is_empty()
+  Ok(
+    !agents::accounted_in(receiver, chat_id, &awake, crate::listings::Asked::Wake)
+      .await?
+      .is_empty(),
+  )
 }
 
 // Why the room wakes no agent at all, where it wakes none: one the receiver does not listen to, one added for the
@@ -379,7 +380,7 @@ pub async fn own_one_to_one(receiver: &Receiver, chat_id: i64) -> bool {
 async fn wakes_nobody(receiver: &Receiver, chat_id: i64) -> Result<Option<&'static str>, NotReceived> {
   // A room the console's room list does not hold is kept and not listened to (docs/wake.md, 「Who reaches the
   // session」).
-  if !receiver.listens(chat_id).await? && !own_one_to_one(receiver, chat_id).await {
+  if !receiver.listens(chat_id).await? && !own_one_to_one(receiver, chat_id).await? {
     return Ok(Some("the room is not listened to"));
   }
 
@@ -501,10 +502,15 @@ async fn files_leading_up(
   for one in before {
     let leads = one.sender_id == Some(sender)
       && one.message_id != inbound.message_id
-      && (inbound.sent_at - WAKE.file_lead_seconds * 1_000..=inbound.sent_at).contains(&one.sent_at)
-      && !agents.iter().any(|agent| agent.called_by(&one.text));
+      && (inbound.sent_at - WAKE.file_lead_seconds * 1_000..=inbound.sent_at).contains(&one.sent_at);
 
-    if leads && rows::carries_file(archive, one.chat_id, one.message_id).await? {
+    if !leads || !rows::carries_file(archive, one.chat_id, one.message_id).await? {
+      continue;
+    }
+
+    let words = rows::wake_words(archive, one.chat_id, one.message_id, &one.text).await?;
+
+    if !agents.iter().any(|agent| agent.called_by(&words)) {
       files.push(one.clone());
     }
   }
@@ -512,9 +518,9 @@ async fn files_leading_up(
   Ok(files)
 }
 
-/// A woken agent's turn handed to its conversations: the files leading up to the message first, then the
+/// A woken agent's round handed to its conversations: the files leading up to the message first, then the
 /// message, opening the window where its ground does, each read through a reader where it came by a mode its
-/// road cannot pin an answer to; taken, or why not. A turn the rest's gate closed is taken only where the agent's
+/// road cannot pin an answer to; taken, or why not. A round the rest's gate closed is taken only where the agent's
 /// one road answers through the rest.
 #[allow(clippy::too_many_arguments)]
 pub async fn hand(
@@ -578,11 +584,11 @@ pub async fn hand(
 /// has a voice there, its words going in its owner's account only where the room's services take that account;
 /// why not where they cannot.
 async fn speaks_in(receiver: &Receiver, agent: &str, chat_id: i64) -> Result<(), String> {
-  let Some(crate::roads::Road::Service(key)) = receiver.roads().own(chat_id).await else {
+  let Some(crate::roads::Road::Service(key)) = receiver.roads().own(chat_id).await? else {
     return Ok(());
   };
 
-  match crate::chat::reply::speaking(receiver, &key, agent, chat_id, crate::listings::Asked::Wake).await {
+  match crate::chat::reply::speaking(receiver, &key, agent, chat_id, crate::listings::Asked::Wake).await? {
     crate::chat::reply::Speaking::Voiceless(why) => Err(crate::chat::reply::voiceless(agent, chat_id, why)),
     crate::chat::reply::Speaking::Owners(account) => {
       match crate::roads::added::owner_voice(receiver.db(), receiver.roads(), chat_id).await {
@@ -595,41 +601,4 @@ async fn speaks_in(receiver: &Receiver, agent: &str, chat_id: i64) -> Result<(),
     }
     _ => Ok(()),
   }
-}
-
-/// Words the owner said through another road — the screen, a talk — handed straight to his own conversation as
-/// his own, opening nothing; whether a conversation took them.
-pub async fn hand_owner_words(receiver: &Receiver, message: Inbound) -> Result<bool, NotReceived> {
-  let Some(runner) = receiver.runner() else {
-    eprintln!(
-      "chat {}: no conversations stand to take message {}",
-      message.chat_id, message.message_id
-    );
-
-    return Ok(false);
-  };
-
-  // The room the words are handed to, as its road says it; these words name no answerer.
-  let room = Room {
-    identity: None,
-    ..receiver.roads().room_facts(message.chat_id).await
-  };
-  let agent = default_designated(receiver).await?;
-
-  Ok(
-    runner
-      .hand(
-        &agent.name,
-        &[],
-        &Inbound {
-          via_reader: Some(false),
-          agents_own: Some(false),
-          ..message
-        },
-        room,
-        false,
-        false,
-      )
-      .await,
-  )
 }

@@ -9,6 +9,7 @@ use axum::{Router, body::Body, extract::Request, http::StatusCode};
 use bmo_chat_client::{
   ChatAccountWay, ChatMessengerAccount, ChatModeStanding, ChatSend, ChatSent, ChatVoice,
 };
+use bmo_receiver::chat::reply::{OutgoingReply, send_reply};
 use bmo_receiver::receiver::wake::agents;
 use bmo_receiver::roads::Road;
 use bmo_receiver::roads::providers::{self, Carried, Delivery, SaidBy};
@@ -142,7 +143,8 @@ async fn a_kept_message_goes_to_every_provider_of_its_room_but_the_ones_it_stand
     ChatSend::Text {
       text: "kept in the record".to_owned(),
       silent: false,
-      fold: false
+      fold: false,
+      mentions: Vec::new(),
     }
   );
   assert!(sent[0].tag.is_some(), "the send names its delivery");
@@ -362,18 +364,18 @@ async fn a_chosen_list_rules_both_ways_and_names_the_rooms_own_road() {
   let roads = receiver.roads();
 
   assert_eq!(
-    roads.own(ROOM).await,
+    roads.own(ROOM).await.unwrap(),
     Some(Road::Record),
     "the first provider named is the room's own road"
   );
   assert_eq!(
-    roads.answering(ROOM, Some("road-a")).await,
+    roads.answering(ROOM, Some("road-a")).await.unwrap(),
     Some(Road::Record),
     "a road off the list answers nothing"
   );
-  assert_eq!(roads.answering(ROOM, Some("record")).await, Some(Road::Record));
+  assert_eq!(roads.answering(ROOM, Some("record")).await.unwrap(), Some(Road::Record));
   assert_eq!(
-    roads.unasked(ROOM).await,
+    roads.unasked(ROOM).await.unwrap(),
     Some(Road::Record),
     "a line nobody asked for stays on the record"
   );
@@ -394,7 +396,7 @@ async fn a_chosen_list_rules_both_ways_and_names_the_rooms_own_road() {
 
   assert_eq!(hand(&routes, 7, handed("said on the road again", None)).await, StatusCode::CREATED);
   assert_eq!(kept(7).await, vec!["said on the road again".to_owned()]);
-  assert_eq!(roads.own(ROOM).await, Some(Road::Service("road-a".to_owned())));
+  assert_eq!(roads.own(ROOM).await.unwrap(), Some(Road::Service("road-a".to_owned())));
 }
 
 #[tokio::test]
@@ -554,9 +556,7 @@ async fn a_reply_to_the_services_copy_of_a_line_the_record_numbered_answers_that
 }
 
 #[tokio::test]
-async fn an_answer_folds_only_where_its_own_mark_asks_it() {
-  use bmo_receiver::chat::reply::{OutgoingReply, send_reply};
-
+async fn an_answer_goes_out_unfolded_and_keeps_its_words() {
   let scratch = Scratch::new().await;
   let (front, road) = front(&scratch).await;
   let receiver = front.receiver();
@@ -570,8 +570,7 @@ async fn an_answer_folds_only_where_its_own_mark_asks_it() {
     "A short lead.\n\n- the first long point of the body\n- the second long point of the body\n- the third";
 
   assert!(send_reply(&receiver, &answer(long)).await.is_ok());
-  assert!(send_reply(&receiver, &answer(&format!("{long}\n\n<<FOLD>>"))).await.is_ok());
-  assert!(send_reply(&receiver, &answer("Quoted: `<<FOLD>>`")).await.is_ok());
+  assert!(send_reply(&receiver, &answer("A short line.")).await.is_ok());
 
   let sent: Vec<ChatSend> = road.sent().iter().map(|held| held.send.clone()).collect();
 
@@ -582,29 +581,16 @@ async fn an_answer_folds_only_where_its_own_mark_asks_it() {
         text: long.to_owned(),
         silent: false,
         fold: false,
+        mentions: Vec::new(),
       },
       ChatSend::Text {
-        text: long.to_owned(),
-        silent: false,
-        fold: true,
-      },
-      ChatSend::Text {
-        text: "Quoted: `<<FOLD>>`".to_owned(),
+        text: "A short line.".to_owned(),
         silent: false,
         fold: false,
+        mentions: Vec::new(),
       },
     ],
-    "an unmarked answer goes out unfolded however long it runs, and the mark never reaches the room"
-  );
-  assert_eq!(
-    scratch
-      .count(
-        r#"SELECT COUNT(*) FROM "messages" WHERE "chat_id" = $1 AND "text" LIKE '%<<FOLD>>%'"#,
-        vec![ROOM.into()]
-      )
-      .await,
-    1,
-    "the room's record keeps the words without the mark, a quoted one aside"
+    "an answer goes out unfolded however long it runs"
   );
 }
 
@@ -626,6 +612,9 @@ async fn a_room_never_added_is_answered_in_the_one_voice_its_service_stands_on_a
   .await;
   let receiver = front.receiver();
 
+  // The receiver's own line goes in a person's account only where the room's avatar switch is on.
+  bmo_receiver::roads::avatar::set(receiver.db(), ROOM, true, 0).await.unwrap();
+
   // A line that names no voice goes in human-avatar, the one mode the service has active.
   let line = receiver.speech().kept(ROOM, "answered as the person", None, None, None).await.unwrap();
 
@@ -641,6 +630,7 @@ async fn a_room_never_added_is_answered_in_the_one_voice_its_service_stands_on_a
   front.standing.owner_speaking_on(&road).await;
 
   let delivery = Delivery {
+    quoted_passage: None,
     chat_id: ROOM,
     message_id: line,
     reply_to: None,
@@ -676,6 +666,9 @@ async fn a_rooms_stated_modes_say_whether_the_services_own_account_or_the_owners
   let front = stood_on(&scratch, OWNER, vec![road.clone()]).await;
   let receiver = front.receiver();
   let speech = receiver.speech();
+
+  // The owner's account answers the second room only with its avatar switch on.
+  bmo_receiver::roads::avatar::set(receiver.db(), -200, true, 0).await.unwrap();
 
   // The service's own account is in the first room, so it answers there in its own voice; it is not in the second,
   // so the owner's account answers there.
@@ -728,6 +721,8 @@ async fn an_agent_with_no_account_registered_answers_in_its_owners_account_and_t
     owned_by(registration("agent-b", "Agent B", vec!["agent-b"], None), 88),
     registration("agent-x", "Agent X", vec!["agent-x"], None),
   ]);
+  // The agent answers in its owner's own account, which takes the room's avatar switch on.
+  bmo_receiver::roads::avatar::set(receiver.db(), ROOM, true, 0).await.unwrap();
 
   assert!(send_reply(&receiver, &answer(Some("agent-b".to_owned()))).await.is_ok());
   assert!(send_reply(&receiver, &answer(Some(receiver.default_answerer()))).await.is_ok());
@@ -765,6 +760,8 @@ async fn an_answer_hands_its_agents_name_tag_as_the_sends_prefix() {
     .standing
     .agency
     .registering(vec![owned_by(registration("agent-b", "agent-b", vec!["agent-b"], None), 88)]);
+  // The agent answers in its owner's own account, which takes the room's avatar switch on.
+  bmo_receiver::roads::avatar::set(receiver.db(), ROOM, true, 0).await.unwrap();
   // The agent wrote its own tag before its words, with the line break the service puts there.
   let answer = OutgoingReply {
     agent: Some("agent-b".to_owned()),

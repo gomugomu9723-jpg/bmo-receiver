@@ -30,10 +30,11 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use receiver_ports::agency::{
   Agency, Agent, Agents, Delivery, Event, Events, FieldRefusal, Forgotten, KeptEvents, Load, NewSupervisor,
-  OpenRun, Passed, PersonGround, Removal, Repository, ResetPoint, Rest, RestKind, Role, Run, RunGround,
-  RunLine, RunningJob, Said, Scope, Session, SessionState, Switches, Turn, TurnRead, TypedTurn, UnitGround,
+  OpenRun, Output, Passed, PersonGround, Removal, Repository, ResetPoint, Rest, RestKind, Role, Run,
+  RunGround, RunLine, RunningJob, Said, Scope, SendAsk, Session, SessionState, Switches, TypedLine,
+  UnitGround,
 };
-use receiver_ports::brain::{BrainUnit, Known};
+use receiver_ports::brain::{BrainUnit, Joined, Known};
 use receiver_ports::chat::{Chat, ChatAnswer, ChatServices};
 use receiver_ports::gate::{Audience, Entry, Envelope, Gate, IndexGroup, Judgement};
 use receiver_ports::hearing::{Heard as HearingHeard, Hearing};
@@ -43,7 +44,9 @@ use receiver_ports::job::{Chosen, ItemRow, Job, Moved, OpenQuestion, RoomHolding
 use receiver_ports::room_moves::{Followers, MovedRoom, MovedRows};
 use receiver_ports::voice::{Briefing, NewBriefing, VoiceEngine};
 use receiver_ports::warmer::{Target, Used, Warmer};
-use receiver_ports::web::{EntryCheck, Offered, OrganisationUnit, Relation, Render, User, UserNode, Web};
+use receiver_ports::web::{
+  Declined, Designed, EntryCheck, Offered, OrganisationUnit, Relation, Render, User, UserNode, Verdict, Web,
+};
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 
@@ -1197,6 +1200,12 @@ pub struct StandInWeb {
   // Whether an owner itself holds no `admin` on what it owns, as the web unit's store answers; off, the stand-in
   // lets an owner govern what it owns.
   pub owners_ungoverning: std::sync::atomic::AtomicBool,
+  // The keys it knows, each the unit it belongs to.
+  pub keys: Mutex<BTreeMap<String, String>>,
+  // Every list of relations a unit declared to it, and the status it refuses the next declaration with, where it
+  // refuses one.
+  pub declared: Mutex<Vec<Vec<Designed>>>,
+  pub declaration_refused: Mutex<Option<u16>>,
 }
 
 impl StandInWeb {
@@ -1222,7 +1231,37 @@ impl StandInWeb {
       link_heard: tokio::sync::Notify::new(),
       links_down: std::sync::atomic::AtomicBool::new(false),
       owners_ungoverning: std::sync::atomic::AtomicBool::new(false),
+      keys: Mutex::default(),
+      declared: Mutex::default(),
+      declaration_refused: Mutex::default(),
     }
+  }
+
+  /// A key it knows from now on, belonging to the unit named.
+  pub fn keying(&self, key: &str, unit: &str) {
+    self.keys.lock().unwrap().insert(key.to_owned(), unit.to_owned());
+  }
+
+  /// A unit given a relation on an object from now on: `service:<unit>` holds it, as a declaration gives it.
+  pub fn granting(&self, unit: &str, relation: &str, object: &str) {
+    self.relating(relations::tuple(format!("service:{unit}"), relation, object));
+  }
+
+  // Whether a subject holds a relation on an object as the store reads it: the tuple itself or on the object standing
+  // for its kind, a relation implying the weaker (`owner` and `editor` for `viewer`, `owner` for `editor`).
+  fn holds_as_written(&self, subject: &str, relation: &str, object: &str) -> bool {
+    let wide = object.rsplit_once(':').map(|(kind, _)| format!("{kind}:*"));
+    let implied: &[&str] = match relation {
+      "viewer" => &["viewer", "editor", "owner"],
+      "editor" => &["editor", "owner"],
+      other => &[other],
+    };
+
+    self.relations.lock().unwrap().iter().any(|held| {
+      held.subject == subject
+        && implied.contains(&held.relation.as_str())
+        && (held.object == object || wide.as_deref() == Some(held.object.as_str()))
+    })
   }
 
   /// An owner governs nothing it owns from now on, as the web unit's store answers: `admin` on what it owns is held
@@ -1495,6 +1534,55 @@ impl Web for StandInWeb {
     Box::pin(async { Ok(()) })
   }
 
+  fn caller_verdict<'a>(
+    &'a self,
+    key: &'a str,
+    relation: &'a str,
+    object: &'a str,
+    acting_for: Option<&'a str>,
+  ) -> BoxFuture<'a, Answer<Verdict>> {
+    if *self.down.lock().unwrap() {
+      return Box::pin(async move { Err(unanswered("callers/check")) });
+    }
+
+    let caller = self.keys.lock().unwrap().get(key).cloned();
+    let holds = caller.as_ref().is_some_and(|caller| {
+      let service = format!("service:{caller}");
+
+      match acting_for {
+        None => self.holds_as_written(&service, relation, object),
+        Some(person) => {
+          let id = person.strip_prefix("user:").unwrap_or_default();
+          let acts = self.holds_as_written(&service, "act_for", &format!("receiver/user:{id}"));
+
+          acts && self.holds_as_written(person, relation, object)
+        }
+      }
+    });
+
+    Box::pin(async move { Ok(Verdict { caller, holds }) })
+  }
+
+  fn declare_designed<'a>(
+    &'a self,
+    _key: &'a str,
+    lines: &'a [Designed],
+    _pause: Duration,
+  ) -> BoxFuture<'a, Result<(), Declined>> {
+    if let Some(status) = *self.declaration_refused.lock().unwrap() {
+      return Box::pin(async move {
+        Err(Declined::Answered {
+          status,
+          said: "refused".to_owned(),
+        })
+      });
+    }
+
+    self.declared.lock().unwrap().push(lines.to_vec());
+
+    Box::pin(async { Ok(()) })
+  }
+
   fn senders_of_user<'a>(&'a self, user: &'a str) -> BoxFuture<'a, Answer<Vec<i64>>> {
     let linked = self
       .users
@@ -1583,7 +1671,7 @@ impl Web for StandInWeb {
     let mut users: BTreeSet<String> = self.admins.lock().unwrap().iter().cloned().collect();
 
     users.extend(self.messenger_accounts.lock().unwrap().keys().map(|(account, _)| account.to_string()));
-    users.extend(self.users.lock().unwrap().keys().map(i64::to_string));
+    users.extend(self.users.lock().unwrap().values().cloned());
 
     Box::pin(async move { Ok(users.into_iter().collect()) })
   }
@@ -1723,10 +1811,10 @@ pub fn deployment() -> Deployment {
   }
 }
 
-/// The newest run the stand-in agency answers every round's turns opened, the one before it beside it.
+/// The newest run the stand-in agency answers every round's sends opened, the one before it beside it.
 pub const ROUND_RUN: i64 = 77;
 
-/// The length of window the stand-in conversations open when a turn's ground does, in seconds.
+/// The length of window the stand-in conversations open when a round's ground does, in seconds.
 pub const WINDOW: i64 = 60;
 
 /// The default answerer as the stand-in agency registers it where a test registers it not: holding each stand-in
@@ -1783,7 +1871,7 @@ pub fn registration(name: &str, label: &str, words: Vec<&str>, window: Option<i6
 /// The agency: the agents it registers, the supervisors whose road answers through the rest,
 /// the deployment's rest, every other agent removal it was asked, the field it refuses another agent's call on
 /// where a test sets one, every push it was asked with what it says of it (a push failing where it says
-/// nothing), and the session its turns go on where a test stands one.
+/// nothing), and the session its rounds go on where a test stands one.
 pub struct StandInAgency {
   pub session: Mutex<Option<Arc<StandInSession>>>,
   /// Every owner whose slots it was asked to give back, in order.
@@ -1794,17 +1882,17 @@ pub struct StandInAgency {
   pub removal_refused: Mutex<Option<String>>,
   /// Every reset it was asked, the supervisor and the body, in order.
   pub resets: Mutex<Vec<(String, Value)>>,
-  pub pushes: Mutex<Vec<(String, i64, String)>>,
+  pub pushes: Mutex<Vec<(String, String)>>,
   /// The files each push named, in the order of `pushes`.
   pub pushed_files: Mutex<Vec<Vec<String>>>,
   pub saying: Mutex<Option<Said>>,
-  /// Whether every push is answered that no such turn is going.
-  pub turn_gone: Mutex<bool>,
-  /// Every turn it was asked to read, the session and the turn, in order.
-  pub turn_reads: Mutex<Vec<(String, i64)>>,
-  /// Whether its turn read reaches nothing at all, as an agency that is not there does. Where the read reaches
-  /// the session it stands, it answers that turn's standing as the session knows it.
-  pub turn_read_unreachable: std::sync::atomic::AtomicBool,
+  /// Whether every push is answered that no such run is going.
+  pub run_gone: Mutex<bool>,
+  /// Every session whose output it was asked to read, in order.
+  pub output_reads: Mutex<Vec<String>>,
+  /// Whether its output read reaches nothing at all, as an agency that is not there does. Where the read reaches
+  /// the session it stands, it answers that send's standing as the session knows it.
+  pub output_unreachable: std::sync::atomic::AtomicBool,
   /// Where a test holds pushes: each one, once recorded, answers only after the test lets one go here.
   pub held_pushes: Mutex<Option<Arc<tokio::sync::Notify>>>,
   pub agents: Mutex<Vec<Agent>>,
@@ -1857,9 +1945,9 @@ pub struct StandInAgency {
   /// The streams it opens in their order where a test scripts them: each carries its events and then ends, as a
   /// stream an agency's restart cuts; one opened past the script is refused as an agency that is down.
   pub streams: Mutex<Option<std::collections::VecDeque<Vec<Event>>>>,
-  /// What its progress read answers for each turn, where a test sets it; `unknown-turn` for any other.
-  pub turns: Mutex<BTreeMap<i64, TurnRead>>,
-  /// The agency on a real port that carries its turns, their events and their reads, where a test stands one.
+  /// What its output read answers for each session, where a test sets it; `unknown-session` for any other.
+  pub outputs: Mutex<BTreeMap<String, Output>>,
+  /// The agency on a real port that carries its sends, their events and their reads, where a test stands one.
   pub carrier: Mutex<Option<Arc<dyn Agency>>>,
   /// The supervisors whose settings switch their brain off, where a test names any.
   pub brain_off: Mutex<BTreeSet<String>>,
@@ -1867,8 +1955,8 @@ pub struct StandInAgency {
   pub reference_off: Mutex<BTreeSet<String>>,
   /// Whether no session stands to start, its program gone: a start answers 404.
   pub none_standing: Mutex<bool>,
-  /// The typed turn every supervisor's program is on, where a test sets one.
-  pub typed: Mutex<Option<TypedTurn>>,
+  /// The typed line every supervisor's program is on, where a test sets one.
+  pub typed: Mutex<Option<TypedLine>>,
 }
 
 impl StandInAgency {
@@ -1886,9 +1974,9 @@ impl StandInAgency {
       pushes: Mutex::default(),
       pushed_files: Mutex::default(),
       saying: Mutex::default(),
-      turn_gone: Mutex::default(),
-      turn_reads: Mutex::default(),
-      turn_read_unreachable: std::sync::atomic::AtomicBool::new(false),
+      run_gone: Mutex::default(),
+      output_reads: Mutex::default(),
+      output_unreachable: std::sync::atomic::AtomicBool::new(false),
       held_pushes: Mutex::default(),
       agents: Mutex::default(),
       agents_asked: AtomicUsize::new(0),
@@ -1921,18 +2009,18 @@ impl StandInAgency {
       ends: Mutex::default(),
       kept: Mutex::default(),
       streams: Mutex::default(),
-      turns: Mutex::default(),
+      outputs: Mutex::default(),
       carrier: Mutex::default(),
       typed: Mutex::default(),
     }
   }
 
-  /// The typed turn every supervisor's program is on from now on: none where `typed` is none.
-  pub fn typing(&self, typed: Option<TypedTurn>) {
+  /// The typed line every supervisor's program is on from now on: none where `typed` is none.
+  pub fn typing(&self, typed: Option<TypedLine>) {
     *self.typed.lock().unwrap() = typed;
   }
 
-  /// Its turns, their events and their reads carried from now on by `carrier`.
+  /// Its sends, their events and their reads carried from now on by `carrier`.
   pub fn carried_through(&self, carrier: Arc<dyn Agency>) {
     *self.carrier.lock().unwrap() = Some(carrier);
   }
@@ -1946,9 +2034,9 @@ impl StandInAgency {
     *self.streams.lock().unwrap() = Some(streams.into());
   }
 
-  /// What its progress read answers for the turn from now on.
-  pub fn reading(&self, turn: i64, read: TurnRead) {
-    self.turns.lock().unwrap().insert(turn, read);
+  /// What its output read answers for the session from now on.
+  pub fn reading(&self, session: &str, read: Output) {
+    self.outputs.lock().unwrap().insert(session.to_owned(), read);
   }
 
   /// The events it keeps from now on, oldest first.
@@ -2035,7 +2123,7 @@ impl StandInAgency {
     *self.none_standing.lock().unwrap() = true;
   }
 
-  /// The session its turns go on.
+  /// The session its rounds go on.
   pub fn carrying_on(&self, session: Arc<StandInSession>) {
     *self.session.lock().unwrap() = Some(session);
   }
@@ -2151,7 +2239,7 @@ impl Agency for StandInAgency {
     Box::pin(async move { Ok(answers) })
   }
 
-  fn typed_turn<'a>(&'a self, _supervisor: &'a str) -> BoxFuture<'a, Answer<Option<TypedTurn>>> {
+  fn typed_line<'a>(&'a self, _supervisor: &'a str) -> BoxFuture<'a, Answer<Option<TypedLine>>> {
     let typed = self.typed.lock().unwrap().clone();
 
     Box::pin(async move { Ok(typed) })
@@ -2241,14 +2329,14 @@ impl Agency for StandInAgency {
     Box::pin(async move { session.start(agent, scope).await })
   }
 
-  fn turn<'a>(&'a self, turn: &'a Turn) -> BoxFuture<'a, Answer<Delivery>> {
+  fn send<'a>(&'a self, send: &'a SendAsk) -> BoxFuture<'a, Answer<Delivery>> {
     if let Some(carrier) = self.carrier() {
-      return Box::pin(async move { carrier.turn(turn).await });
+      return Box::pin(async move { carrier.send(send).await });
     }
 
-    let Some(session) = self.standing_session() else { return not_asked_agency("a turn") };
+    let Some(session) = self.standing_session() else { return not_asked_agency("a send") };
 
-    Box::pin(async move { session.turn(turn).await })
+    Box::pin(async move { session.send(send).await })
   }
 
   fn state<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<SessionState>> {
@@ -2275,7 +2363,7 @@ impl Agency for StandInAgency {
     Box::pin(async { Ok(()) })
   }
 
-  fn interrupt<'a>(&'a self, _session: &'a str, _turn: i64) -> BoxFuture<'a, Answer<()>> {
+  fn interrupt<'a>(&'a self, _session: &'a str) -> BoxFuture<'a, Answer<()>> {
     not_asked_agency("an interrupt")
   }
 
@@ -2393,37 +2481,37 @@ impl Agency for StandInAgency {
     Box::pin(async { Ok(()) })
   }
 
-  fn turn_read<'a>(&'a self, session: &'a str, turn: i64) -> BoxFuture<'a, Answer<TurnRead>> {
-    self.turn_reads.lock().unwrap().push((session.to_owned(), turn));
+  fn output<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<Output>> {
+    self.output_reads.lock().unwrap().push(session.to_owned());
 
     if let Some(carrier) = self.carrier() {
-      return Box::pin(async move { carrier.turn_read(session, turn).await });
+      return Box::pin(async move { carrier.output(session).await });
     }
 
-    if self.turn_read_unreachable.load(Ordering::SeqCst) {
+    if self.output_unreachable.load(Ordering::SeqCst) {
       return Box::pin(async move {
         Err(PortFailure::Transport {
-          url: format!("agency/sessions/{session}/turns/{turn}"),
+          url: format!("agency/sessions/{session}/output"),
           why: "the agency is not there".to_owned(),
         })
       });
     }
 
     let read = self
-      .turns
+      .outputs
       .lock()
       .unwrap()
-      .get(&turn)
+      .get(session)
       .cloned()
-      .or_else(|| self.standing_session().and_then(|session| session.read(turn)));
+      .or_else(|| self.standing_session().and_then(|standing| standing.output()));
 
     Box::pin(async move {
       read.ok_or_else(|| PortFailure::Answered {
-        url: format!("http://agency.invalid/sessions/turns/{turn}"),
+        url: format!("http://agency.invalid/sessions/{session}/output"),
         status: 404,
         answer: Some(receiver_ports::WireError {
-          code: "unknown-turn".to_owned(),
-          error: "The session holds no such turn.".to_owned(),
+          code: "unknown-session".to_owned(),
+          error: "The session holds no run to read.".to_owned(),
         }),
       })
     })
@@ -2473,16 +2561,15 @@ impl Agency for StandInAgency {
   fn push<'a>(
     &'a self,
     session: &'a str,
-    turn: i64,
     words: &'a str,
     files: &'a [String],
   ) -> BoxFuture<'a, Answer<Said>> {
-    self.pushes.lock().unwrap().push((session.to_owned(), turn, words.to_owned()));
+    self.pushes.lock().unwrap().push((session.to_owned(), words.to_owned()));
     self.pushed_files.lock().unwrap().push(files.to_vec());
 
     let said = *self.saying.lock().unwrap();
     let held = self.held_pushes.lock().unwrap().clone();
-    let gone = *self.turn_gone.lock().unwrap();
+    let gone = *self.run_gone.lock().unwrap();
 
     Box::pin(async move {
       if let Some(held) = held {
@@ -2516,7 +2603,7 @@ impl Agency for StandInAgency {
 
     let mut row = serde_json::Map::<String, Value>::new();
 
-    row.insert("turnShape".to_owned(), serde_json::json!("pieces"));
+    row.insert("promptShape".to_owned(), serde_json::json!("pieces"));
     row.insert("seeded".to_owned(), serde_json::json!(false));
     row.insert("windowSeconds".to_owned(), serde_json::json!(180));
 
@@ -2682,16 +2769,32 @@ pub struct Handed {
   pub read_through: Option<bool>,
 }
 
-/// The conversations, keeping every turn they were handed and opening the room's window where asked, as the
+/// What a round's own `say` put into a room: the agent that said it, the room its round works in, the room the
+/// words went into, the words, the message they answer, the road they went on and whether they went said aloud.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaidWords {
+  pub agent: String,
+  pub round_chat: i64,
+  pub chat_id: i64,
+  pub words: String,
+  pub reply_to: Option<i64>,
+  pub via: Option<String>,
+  pub spoken: bool,
+}
+
+/// The conversations, keeping every round they were handed and opening the room's window where asked, as the
 /// conversations of a room do.
-/// Every agent's round stands as working in every room, so a send asked as an agent's turn is carried as its
+/// Every agent's round stands as working in every room, so a send asked as an agent's round is carried as its
 /// own, unless the test lets the rounds stand idle.
 pub struct Taken {
   db: DatabaseConnection,
   handed: Mutex<Vec<Handed>>,
+  said: Mutex<Vec<SaidWords>>,
+  next: std::sync::atomic::AtomicI64,
   idle: std::sync::atomic::AtomicBool,
   answering: Mutex<Option<Answering>>,
   room_lane: std::sync::atomic::AtomicBool,
+  working: Mutex<std::collections::BTreeSet<i64>>,
 }
 
 impl Taken {
@@ -2699,18 +2802,37 @@ impl Taken {
     Taken {
       db,
       handed: Mutex::default(),
+      said: Mutex::default(),
+      next: std::sync::atomic::AtomicI64::new(1),
       idle: std::sync::atomic::AtomicBool::new(false),
       answering: Mutex::default(),
       room_lane: std::sync::atomic::AtomicBool::new(false),
+      working: Mutex::default(),
     }
   }
 
-  /// Whether a room's own program of every agent carries a turn now.
+  /// Whether a round stands in the room, so it is not at rest.
+  pub fn working_in(&self, room: i64, working: bool) {
+    let mut rooms = self.working.lock().unwrap();
+
+    if working {
+      rooms.insert(room);
+    } else {
+      rooms.remove(&room);
+    }
+  }
+
+  /// Every word a round's own `say` put into a room, in order.
+  pub fn says(&self) -> Vec<SaidWords> {
+    self.said.lock().unwrap().clone()
+  }
+
+  /// Whether a room's own program of every agent carries a round now.
   pub fn room_lane_carrying(&self, carrying: bool) {
     self.room_lane.store(carrying, std::sync::atomic::Ordering::SeqCst);
   }
 
-  /// The turn every agent carries now, as its record of it reads: none where no turn is carried.
+  /// The round every agent carries now, as its record of it reads: none where no round is carried.
   pub fn carrying(&self, answering: Option<Answering>) {
     *self.answering.lock().unwrap() = answering;
   }
@@ -2761,8 +2883,43 @@ impl Runner for Taken {
     Box::pin(async {})
   }
 
+  fn at_rest(&self, chat_id: i64) -> bool {
+    !self.working.lock().unwrap().contains(&chat_id)
+  }
+
   fn in_round(&self, _agent: &str, _chat_id: i64) -> bool {
     !self.idle.load(std::sync::atomic::Ordering::SeqCst)
+  }
+
+  fn say<'a>(
+    &'a self,
+    agent: &'a str,
+    round_chat: i64,
+    chat_id: i64,
+    said: bmo_receiver::chat::conversation::Saying,
+  ) -> BoxFuture<'a, Result<bmo_receiver::chat::conversation::Sent, String>> {
+    let words = said.words.clone();
+    let reply_to = said.reply_to;
+    let via = said.via.clone();
+    let spoken = said.spoken.is_some();
+    let message_id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    self.said.lock().unwrap().push(SaidWords {
+      agent: agent.to_owned(),
+      round_chat,
+      chat_id,
+      words: words.clone(),
+      reply_to,
+      via,
+      spoken,
+    });
+
+    Box::pin(async move {
+      Ok(bmo_receiver::chat::conversation::Sent {
+        message_id,
+        text: words,
+      })
+    })
   }
 
   fn answering(&self, _agent: &str) -> Option<Answering> {
@@ -2847,6 +3004,7 @@ pub struct StandInBrain {
   pub folds: Mutex<Vec<(i64, String)>>,
   pub people: Mutex<Option<HashMap<String, Known>>>,
   pub about: Mutex<HashMap<i64, Vec<String>>>,
+  pub joins: Mutex<Vec<Vec<String>>>,
 }
 
 impl StandInBrain {
@@ -2856,6 +3014,7 @@ impl StandInBrain {
       folds: Mutex::default(),
       people: Mutex::default(),
       about: Mutex::default(),
+      joins: Mutex::default(),
     }
   }
 
@@ -2864,6 +3023,14 @@ impl StandInBrain {
     let held = known.iter().map(|(key, known)| ((*key).to_owned(), *known)).collect();
 
     *self.people.lock().unwrap() = Some(held);
+  }
+
+  /// Every join of a person's keys told since the last call, in order, the keys after the first sorted.
+  pub fn joins(&self) -> Vec<Vec<String>> {
+    let mut joins = std::mem::take(&mut *self.joins.lock().unwrap());
+
+    joins.iter_mut().for_each(|keys| keys[1..].sort());
+    joins
   }
 
   /// Every fold reported, in order.
@@ -2905,6 +3072,12 @@ impl BrainUnit for StandInBrain {
     let people = memories.iter().flat_map(|id| about.get(id).cloned().unwrap_or_default()).collect();
 
     Box::pin(async move { Ok(Some(people)) })
+  }
+
+  fn join_person<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Answer<Joined>> {
+    self.joins.lock().unwrap().push(keys.to_vec());
+
+    Box::pin(async { Ok(Joined::default()) })
   }
 }
 
@@ -3307,7 +3480,7 @@ impl Standing {
 }
 
 /// The same standing, with the receiver's own wake in place of the recording one: the rule every message is
-/// judged by, so the turns the wake hands are kept in `taken`.
+/// judged by, so the rounds the wake hands are kept in `taken`.
 pub fn woken(mut standing: Standing) -> Standing {
   standing.receiver = standing.receiver.with_wake(Arc::new(bmo_receiver::receiver::wake::Waking));
 
@@ -3332,7 +3505,7 @@ pub fn standing_on(
   standing
 }
 
-/// The same standing with no conversations held: the first runner a test holds takes the turns the wake hands.
+/// The same standing with no conversations held: the first runner a test holds takes the rounds the wake hands.
 pub fn unrun(
   db: &DatabaseConnection,
   data_root: DataRoot,
@@ -3374,7 +3547,6 @@ pub fn unrun(
     .with_news(heard.clone())
     .with_wake(waking.clone())
     .with_situation_updates(false)
-    .with_instruction_gate(false)
     .stopping_voice_every(Duration::from_millis(2));
 
   // The relation store holds the owner's account a platform administrator, which his sender's words carry, so what

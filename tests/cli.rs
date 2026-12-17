@@ -3,15 +3,22 @@
 //! router answers, each once.
 
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 
+use axum::http::{HeaderMap, StatusCode};
+use axum::{Json, Router};
 use bmo_receiver::routes::served;
+use serde_json::json;
+
+use crate::tool_env::configuration;
 
 // The commands the binary declares, as its subcommands' names come to.
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 23] = [
   "serve",
   "routes",
   "deliver-waiting",
   "tool-env",
+  "keyed",
   "health",
   "nouns",
   "private-rooms",
@@ -33,11 +40,12 @@ const COMMANDS: [&str; 22] = [
 ];
 
 // What the help lists: the commands, and the built-in `help` beside them.
-const LISTED: [&str; 23] = [
+const LISTED: [&str; 24] = [
   "serve",
   "routes",
   "deliver-waiting",
   "tool-env",
+  "keyed",
   "health",
   "nouns",
   "private-rooms",
@@ -191,14 +199,14 @@ fn every_noun_reads_as_the_command_bmo_dispatches() {
 }
 
 #[test]
-fn the_handoff_help_says_the_session_hands_over_at_its_next_turn() {
+fn the_handoff_help_says_the_session_hands_over_at_its_next_round() {
   let help = run(&["handoff", "--help"]);
   let words = said(&help);
 
   assert!(help.status.success(), "the help was refused: {words}");
   assert!(
     words
-      .contains("hands over at its next turn: it writes its handoff note and a fresh session opens on it"),
+      .contains("hands over at its next round: it writes its handoff note and a fresh session opens on it"),
     "{words}"
   );
   assert!(!words.contains("--room"), "the handover is the agent's, not a room's: {words}");
@@ -287,4 +295,60 @@ fn a_noun_steps_words_make_its_request() {
   assert_eq!(asked.dry_run, Some(false));
 
   assert!(step_of(Noun::Message, &mut words(&["read"])).is_err());
+}
+
+#[tokio::test]
+async fn a_room_verb_goes_under_the_rounds_key_or_the_command_lines_and_once_more_under_the_token() {
+  let carried: Arc<Mutex<Vec<String>>> = Arc::default();
+  let heard = carried.clone();
+  // A receiver that takes its token and refuses every key.
+  let answered = move |headers: HeaderMap| {
+    let heard = heard.clone();
+
+    async move {
+      let bearer = headers.get("authorization").and_then(|value| value.to_str().ok()).unwrap_or_default();
+      let bearer = bearer.strip_prefix("Bearer ").unwrap_or_default().to_owned();
+      let status = if bearer == "shared-token" { StatusCode::ACCEPTED } else { StatusCode::FORBIDDEN };
+
+      heard.lock().unwrap().push(bearer);
+
+      (status, Json(json!({ "agentName": "agent-a", "sessionReason": "asked" })))
+    }
+  };
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let listen = listener.local_addr().unwrap().to_string();
+
+  tokio::spawn(async move { axum::serve(listener, Router::new().fallback(answered)).await.unwrap() });
+
+  let folder = tempfile::tempdir().unwrap();
+  let data = tempfile::tempdir().unwrap();
+
+  std::fs::create_dir_all(data.path().join("env/identity")).unwrap();
+  std::fs::write(data.path().join("env/identity/agency.token"), "key-of-the-agency\n").unwrap();
+  std::fs::write(data.path().join("env/identity/cli.token"), "key-of-the-command-line\n").unwrap();
+
+  let config = configuration(folder.path(), data.path(), &listen, "shared-token");
+
+  for (round, key) in [(Some("agent-a"), "key-of-the-agency"), (None, "key-of-the-command-line")] {
+    let mut verb = tokio::process::Command::new(env!("CARGO_BIN_EXE_bmo-receiver"));
+
+    verb
+      .arg("--config")
+      .arg(&config)
+      .args(["handoff", "agent-a", "--reason", "start afresh"]);
+    verb.env_remove("BMO_AGENT_PLACE").env_remove("BMO_RUN_AGENT");
+
+    if let Some(agent) = round {
+      verb.env("BMO_RUN_AGENT", agent);
+    }
+
+    let output = verb.output().await.unwrap();
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert_eq!(
+      std::mem::take(&mut *carried.lock().unwrap()),
+      [key, "shared-token"],
+      "in the round of {round:?}"
+    );
+  }
 }

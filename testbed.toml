@@ -56,7 +56,7 @@ units = ["deploy/*.service"]
 health = "~/.local/share/bmo-receiver/deploy/bin/bmo-receiver --config ~/.local/share/bmo-receiver/deploy/settings.toml health"
 # The service is up once its health answers ready: no span it must stay up for besides.
 stay_up_seconds = 0
-# Answers 0 where no work stands under way that the restart would cut, a chat turn or a research run, asked from
+# Answers 0 where no work stands under way that the restart would cut, a chat round or a research run, asked from
 # the release just before the flip and waited on (docs/boundary-api.md, 「The service and its commands」, `quiet`).
 quiet = "bin/bmo-receiver --config settings.toml quiet"
 
@@ -76,6 +76,28 @@ if ! grep -q '[^[:space:]]' "$mode" 2>/dev/null; then
   mv "$mode.writing" "$mode"
 fi
 '''
+
+# The key the receiver calls under and is called by, made once before the flip, as the web unit reads it from the
+# data root's env/identity/ folder; a key that stands is left as it is.
+[[deploy.step]]
+id = "identity"
+phase = "before-flip"
+command = '''
+set -eu
+key="${BMO_DATA_DIR:-$HOME/.local/share/bmo/data}/env/identity/receiver.token"
+if [ ! -s "$key" ]; then
+  mkdir -p "${key%/*}"
+  ( umask 077; printf 'sk-bmo-%s\n' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" > "$key.writing" )
+  mv "$key.writing" "$key"
+fi
+'''
+
+# The units called under that key, written into a configuration an earlier release left without `keyed`, the list
+# the install writes; a list already there gains the units it lacks.
+[[deploy.step]]
+id = "keyed-units"
+phase = "before-flip"
+command = "bin/bmo-receiver --config settings.toml keyed agency gate job brain warmer voice roads.discord roads.telegram roads.kakao roads.teams"
 
 # The unit command, linked into the folder holding `bmo`, the first folder `bmo` looks for unit commands in. The
 # link names this repository's deploy tree, whose own link stands across releases; a link made to the release

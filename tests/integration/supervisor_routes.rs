@@ -1,6 +1,6 @@
 //! The supervisor routes (docs/api.md, 「Supervisors」): the agency writes a supervisor's half and the gate copies
 //! the default answerer's options before the receiver writes the room half; a removal hands the agency the rooms
-//! that name the supervisor, and a seeded supervisor, the default answerer and one a turn holds are refused; a
+//! that name the supervisor, and a seeded supervisor, the default answerer and one a round holds are refused; a
 //! field the agency refuses comes back as the receiver's code with nothing written; a reset is handed the rooms
 //! that name the supervisor alone and beside another; a room's list and the default answerer setting are read
 //! and written; and one supervisor is named in a room or taken off it, the others left as they are.
@@ -140,33 +140,9 @@ async fn a_supervisor_stands_with_its_gate_options_copied_and_its_rooms_go_to_th
   assert_eq!(status, StatusCode::OK, "{answer}");
   assert_eq!(answer["supervisors"], json!([ADDED]), "the new room names the supervisor alone");
 
-  // What the console set the supervisor goes with it: its chain of instruction stages and their texts.
-  let (status, answer) = put(
-    &front,
-    &format!("/instruction-texts/{ADDED}/tone"),
-    json!({ "text": "Is the tone right?" }),
-  )
-  .await;
-
-  assert_eq!(status, StatusCode::OK, "{answer}");
-
-  let (status, answer) =
-    put(&front, &format!("/instruction-stages/{ADDED}"), json!({ "stages": ["tone", "review"] })).await;
-
-  assert_eq!(status, StatusCode::OK, "{answer}");
-
   let (status, answer) = remove(&front, &format!("/supervisors/{ADDED}?by=tester&forgetBrain=true")).await;
 
   assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-
-  let (_, row) = get(&front, &format!("/instruction-stages?agentName={ADDED}")).await;
-  let (_, catalogue) = get(&front, &format!("/instruction-texts?agentName={ADDED}")).await;
-
-  assert_eq!(row["items"][0]["source"], json!("default"), "{row}");
-  assert!(
-    !catalogue["items"].as_array().unwrap().iter().any(|one| one["name"] == "tone"),
-    "{catalogue}"
-  );
 
   let removals = front.standing.agency.removals.lock().unwrap().clone();
 
@@ -573,9 +549,9 @@ async fn a_new_supervisors_console_room_is_born_on_the_record_and_its_first_answ
     ["record"],
     "the room is born with the record as its one provider"
   );
-  assert_eq!(receiver.roads().answering(room, Some("record")).await, Some(Road::Record));
-  assert_eq!(receiver.roads().answering(room, None).await, Some(Road::Record));
-  assert_eq!(receiver.roads().unasked(room).await, Some(Road::Record));
+  assert_eq!(receiver.roads().answering(room, Some("record")).await.unwrap(), Some(Road::Record));
+  assert_eq!(receiver.roads().answering(room, None).await.unwrap(), Some(Road::Record));
+  assert_eq!(receiver.roads().unasked(room).await.unwrap(), Some(Road::Record));
 
   // The agency now registers the supervisor under its label.
   front.standing.agency.registering(vec![Agent {
@@ -636,10 +612,10 @@ async fn a_room_whose_providers_are_the_record_alone_answers_on_it_and_an_unknow
 
   providers::choose(receiver.db(), -77, &["record".to_owned()]).await.unwrap();
 
-  assert_eq!(receiver.roads().answering(-77, Some("record")).await, Some(Road::Record));
-  assert_eq!(receiver.roads().unasked(-77).await, Some(Road::Record));
+  assert_eq!(receiver.roads().answering(-77, Some("record")).await.unwrap(), Some(Road::Record));
+  assert_eq!(receiver.roads().unasked(-77).await.unwrap(), Some(Road::Record));
   assert_eq!(
-    receiver.roads().answering(-78, None).await,
+    receiver.roads().answering(-78, None).await.unwrap(),
     None,
     "a room the receiver never saw has no road"
   );

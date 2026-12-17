@@ -1,9 +1,8 @@
-//! A working supervisor's thinking carried in its turn's picture (docs/receiver.md, 「The event stream」;
-//! docs/messages.md, 「A working turn's thinking」): the run's last block, cut past the policy's ceiling, on a
-//! turn working in the owner's private chat alone; never sent as a message; and a message of kind thinking a
-//! record holds left out of what a turn is handed.
+//! A working supervisor's thinking carried in its round's picture (docs/receiver.md, 「The event stream」;
+//! docs/messages.md, 「A working round's thinking」): the run's last block, cut past the policy's ceiling, on a
+//! round working in the owner's private chat alone; never sent as a message; and a message of kind thinking a
+//! record holds left out of what a round is handed.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,13 +12,12 @@ use bmo_receiver::chat::conversation::Timings;
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::{Context, Inbound, Room, rows};
-use receiver_policy::chat_line::CHAT_LINE;
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_ports::gate::{Entry, Source};
 use serde_json::json;
 
 use crate::integration::common::Scratch;
-use crate::integration::common::session::{StandInSession, no_stages};
+use crate::integration::common::session::{StandInSession, agent_says, no_stages};
 use crate::integration::common::units::{
   ADDRESS, AGENT, Heard, OWNER, StandInChat, Standing, deployment, registration, unrun, woken,
 };
@@ -58,6 +56,7 @@ fn said(chat_id: i64, message_id: i64, text: &str) -> Inbound {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -70,18 +69,9 @@ fn said(chat_id: i64, message_id: i64, text: &str) -> Inbound {
 fn timings() -> Timings {
   Timings {
     queue: Duration::from_millis(1),
-    wait: Duration::from_secs(60),
     window: Some(Duration::from_secs(60)),
     look: Duration::from_millis(5),
   }
-}
-
-fn documents(data: &Path) {
-  let chat = data.join("prompts").join("chat");
-
-  std::fs::create_dir_all(&chat).unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.room.owner_document), "The owner's own chat.").unwrap();
-  std::fs::write(chat.join(&CHAT_LINE.capabilities.document), "What the agent can do.").unwrap();
 }
 
 async fn until(what: &str, holds: impl Fn() -> bool) {
@@ -102,7 +92,7 @@ fn text_of(request: &ChatSendRequest) -> &str {
   }
 }
 
-/// The thinking block each picture the stream was told of a room's turn carried, in order, a picture carrying none
+/// The thinking block each picture the stream was told of a room's round carried, in order, a picture carrying none
 /// left out.
 fn thinking_shown(heard: &Heard, chat_id: i64) -> Vec<String> {
   heard
@@ -113,7 +103,7 @@ fn thinking_shown(heard: &Heard, chat_id: i64) -> Vec<String> {
     .collect()
 }
 
-/// The default answerer's conversations standing on the stand-in units, its turn answering as the test scripts.
+/// The default answerer's conversations standing on the stand-in units, its round answering as the test scripts.
 struct Round {
   scratch: Scratch,
   _data: tempfile::TempDir,
@@ -131,8 +121,6 @@ impl Round {
 
     let data = tempfile::tempdir().unwrap();
     let chat = Arc::new(StandInChat::new("road-a").owners(OWNER).holding(&[OTHER]));
-
-    documents(data.path());
 
     let standing = woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
     // The rooms stand on the console's room list, so the receiver listens to them (docs/wake.md).
@@ -178,14 +166,14 @@ impl Round {
     }
   }
 
-  /// A thinking block written into the working turn's run log.
+  /// A thinking block written into the working round's run log.
   fn thought(&self, at: i64, text: &str) {
     let line = json!({ "id": at, "kind": "thinking", "text": text });
 
     self.session.logged.lock().unwrap().push(line.as_object().unwrap().clone());
   }
 
-  /// The words in `chat_id`, waited on until the turn stands working.
+  /// The words in `chat_id`, waited on until the round stands working.
   async fn working(&self, chat_id: i64, room: Room, message_id: i64, text: &str) {
     self
       .standing
@@ -193,11 +181,12 @@ impl Round {
       .message(&said(chat_id, message_id, text), &Context::default(), room)
       .await
       .unwrap();
-    until("the turn to stand working", || self.session.working()).await;
+    until("the round to stand working", || self.session.working()).await;
   }
 
-  /// The held turn let go, the round run to its end, and every send it made.
-  async fn ended(&self) -> Vec<ChatSendRequest> {
+  /// The working round says the answer into `chat_id`, is let go, the round run to its end, and every send it made.
+  async fn ended(&self, chat_id: i64) -> Vec<ChatSendRequest> {
+    agent_says(&self.standing.receiver, AGENT, chat_id, "road-a", ANSWER).await;
     self.session.let_go();
     until("the round's end", || self.runner.idle() && !self.session.working()).await;
 
@@ -213,7 +202,7 @@ impl Round {
 }
 
 #[tokio::test]
-async fn a_working_turns_picture_carries_its_last_thinking_block_and_no_message_is_sent() {
+async fn a_working_rounds_picture_carries_its_last_thinking_block_and_no_message_is_sent() {
   const SHORT: &str = "weighing what the room asked";
   const LONG: &str = "thinking a very long thought";
   // Assembled at run time, so no tracked file holds a secret-shaped value.
@@ -228,7 +217,7 @@ async fn a_working_turns_picture_carries_its_last_thinking_block_and_no_message_
 
   round.thought(1, SHORT);
   until("the first block to stand in the picture", || last(&heard) == SHORT).await;
-  assert!(round.session.working(), "the picture carried it while the turn worked");
+  assert!(round.session.working(), "the picture carried it while the round worked");
 
   round.thought(2, &long);
   until("the newer block to take its place", || last(&heard).starts_with(LONG)).await;
@@ -242,7 +231,7 @@ async fn a_working_turns_picture_carries_its_last_thinking_block_and_no_message_
   until("the last block to take its place", || last(&heard) == leaked).await;
   assert_eq!(last(&heard), leaked, "the block stands in the picture as it was written");
 
-  let all = round.ended().await;
+  let all = round.ended(OWNER).await;
 
   assert_eq!(all.len(), 1, "the answer alone is sent: {all:?}");
   assert_eq!(text_of(&all[0]), ANSWER);
@@ -271,26 +260,26 @@ async fn a_working_turns_picture_carries_its_last_thinking_block_and_no_message_
 }
 
 #[tokio::test]
-async fn the_picture_of_a_turn_in_another_room_carries_no_thinking() {
+async fn the_picture_of_a_round_in_another_room_carries_no_thinking() {
   let round = Round::new(StandInSession::new(SESSION, ANSWER).holding_the_first(), true).await;
 
   round.working(OTHER, a_group(), 1, "agent-a, what is new in this room").await;
   round.thought(1, "a thought the owner's chat alone may see");
 
-  let all = round.ended().await;
+  let all = round.ended(OTHER).await;
 
   assert!(
     thinking_shown(&round.standing.heard, OTHER).is_empty(),
-    "no picture of a group room's turn carries thinking"
+    "no picture of a group room's round carries thinking"
   );
   assert!(
     !round.standing.heard.events("run-progress").is_empty(),
-    "the turn's picture still went out"
+    "the round's picture still went out"
   );
   assert!(all.iter().any(|request| text_of(request) == ANSWER), "the answer still goes out");
 }
 
-// A message of kind thinking a record holds is no part of the room's conversation: no turn is handed it.
+// A message of kind thinking a record holds is no part of the room's conversation: no round is handed it.
 #[tokio::test]
 async fn a_thinking_message_a_record_holds_is_none_of_the_rooms_recent_messages() {
   let scratch = Scratch::new().await;

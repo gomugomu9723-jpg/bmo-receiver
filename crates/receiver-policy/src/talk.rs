@@ -1,8 +1,8 @@
-//! The lines a console talk's turn is composed in (docs/api.md, 「Talks」, `POST /talks`).
+//! The lines a console talk's message is composed in (docs/api.md, 「Talks」, `POST /talks`).
 
 use serde::Deserialize;
 
-/// What an item's state is called in its talk's head.
+/// What an item's state is called in its talk's note.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemStates {
@@ -22,7 +22,8 @@ pub struct ItemStates {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
-  pub head: Vec<String>,
+  pub tag: String,
+  pub note: String,
   pub states: ItemStates,
 }
 
@@ -31,25 +32,31 @@ pub struct Item {
 #[serde(deny_unknown_fields)]
 pub struct Document {
   pub passage_clip: usize,
-  pub head: Vec<String>,
+  pub tag: String,
+  pub note: String,
   pub passage: String,
   pub under: String,
   pub translated: String,
-  pub passage_end: String,
+}
+
+/// The talk about anything a caller names.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct About {
+  pub tag: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Talk {
-  pub turns_given: usize,
-  pub turn_clip: usize,
-  pub earlier: String,
-  pub earlier_end: String,
+  pub messages_given: usize,
+  pub message_clip: usize,
+  pub before: String,
   pub owner: String,
   pub agent: String,
-  pub says_now: String,
   pub item: Item,
   pub document: Document,
+  pub about: About,
 }
 
 crate::part!(pub TALK: Talk = "talk.toml");

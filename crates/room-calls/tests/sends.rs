@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use room_calls::bot::Service;
+use room_calls::line::{Line, Room};
 use room_calls::sends::{
-  Act, Asked, Asker, FileInput, FileToSend, PhotoInput, Picture, RandomDrawInput, SENDS_PATH, SayInput,
-  StickerInput, TalkInput, Unsent, VoiceInput, answered, ask_within,
+  Act, Asked, Asker, BriefInput, BriefKind, FileInput, FileToSend, PhotoInput, Picture, RandomDrawInput,
+  ReactInput, SENDS_PATH, SayInput, SpeakInput, StickerInput, TalkInput, Unsent, VoiceInput, answered,
+  ask_within,
 };
-use room_calls::turn::{Room, Turn};
+use schemars::schema_for;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
@@ -43,6 +45,111 @@ fn an_asked_send_is_written_with_its_tool_its_input_and_its_asker() {
     }),
   );
   assert_eq!(serde_json::from_value::<Asked>(written).unwrap(), asked);
+}
+
+#[test]
+fn a_message_number_past_2_to_the_53_is_read_whole_from_a_string_or_an_integer() {
+  let number = 3_995_234_153_169_031_169_i64;
+  let replied = |reply_to: Value| {
+    serde_json::from_value::<SayInput>(json!({ "text": "hi", "replyTo": reply_to }))
+      .map(|input| input.reply_to)
+  };
+  let reacted = |message: Value| {
+    serde_json::from_value::<ReactInput>(json!({ "message": message, "emoji": "" }))
+      .map(|input| input.message)
+  };
+
+  for written in [json!("3995234153169031169"), json!(number)] {
+    assert_eq!(replied(written.clone()).unwrap(), Some(number));
+    assert_eq!(reacted(written).unwrap(), number);
+  }
+
+  for none in [json!(null), json!("")] {
+    assert_eq!(replied(none.clone()).unwrap(), None);
+    assert!(reacted(none).is_err());
+  }
+
+  for wrong in [json!("12a"), json!("+12"), json!(1.5), json!("9223372036854775808")] {
+    assert!(replied(wrong.clone()).is_err(), "{wrong}");
+    assert!(reacted(wrong.clone()).is_err(), "{wrong}");
+  }
+}
+
+// A number typed as one of a union is read by the caller as JSON, which rounds a long one.
+#[test]
+fn a_replied_message_is_declared_as_a_plain_string_no_call_has_to_name() {
+  for schema in [
+    schema_for!(SayInput),
+    schema_for!(PhotoInput),
+    schema_for!(FileInput),
+    schema_for!(VoiceInput),
+    schema_for!(TalkInput),
+    schema_for!(SpeakInput),
+    schema_for!(StickerInput),
+  ] {
+    let schema = schema.to_value();
+    let replied = &schema["properties"]["replyTo"];
+
+    assert_eq!(replied["type"], json!("string"), "{}", schema["title"]);
+    assert_eq!(replied["pattern"], json!("^-?[0-9]+$"), "{}", schema["title"]);
+    assert!(
+      !schema["required"]
+        .as_array()
+        .is_some_and(|required| required.contains(&json!("replyTo")))
+    );
+  }
+}
+
+#[test]
+fn a_brief_is_written_under_its_tool_with_its_kind_message_and_script() {
+  let asked = Asked {
+    asker: Asker {
+      room: Some(ROOM),
+      agent_name: Some("agent-a".to_owned()),
+      ..Asker::default()
+    },
+    act: Act::Brief(BriefInput {
+      chat: None,
+      kind: BriefKind::Summary,
+      message: 900,
+      text: "The backup finished.".to_owned(),
+      title: Some("Backup done".to_owned()),
+      emotion: Some("happy".to_owned()),
+    }),
+  };
+
+  assert_eq!(asked.act.tool(), "brief");
+  assert!(!asked.act.holds_words());
+  let written = serde_json::to_value(&asked).unwrap();
+
+  assert_eq!(
+    written,
+    json!({
+      "asker": { "room": ROOM, "agentName": "agent-a" },
+      "tool": "brief",
+      "input": {
+        "kind": "summary",
+        "message": 900,
+        "text": "The backup finished.",
+        "title": "Backup done",
+        "emotion": "happy",
+      },
+    }),
+  );
+  assert_eq!(serde_json::from_value::<Asked>(written).unwrap(), asked);
+
+  let schema = schema_for!(BriefInput).to_value();
+  let message = &schema["properties"]["message"];
+
+  assert_eq!(message["type"], json!("string"));
+  assert_eq!(message["pattern"], json!("^-?[0-9]+$"));
+  assert!(
+    schema["required"]
+      .as_array()
+      .is_some_and(|required| required.contains(&json!("message"))),
+    "{schema}"
+  );
+  assert_eq!(schema["properties"]["kind"]["enum"], json!(["summary", "full"]));
 }
 
 #[test]
@@ -183,18 +290,18 @@ fn a_draw_naming_a_mode_does_not_read() {
 }
 
 #[test]
-fn the_asker_of_a_turn_sets_the_send_off_from_the_turns_own_chat() {
-  let turn = Turn {
+fn the_asker_of_a_line_sets_the_send_off_from_the_lines_own_chat() {
+  let line = Line {
     agent: Some("agent-a".to_owned()),
     began: Some(1_000),
     chat: Some(ROOM),
     via: Some("road-a".to_owned()),
     job: true,
-    ..Turn::default()
+    ..Line::default()
   };
 
   assert_eq!(
-    Asker::of_turn(&turn, turn.room(Some(-200)).as_ref()),
+    Asker::of_line(&line, line.room(Some(-200)).as_ref()),
     Asker {
       room: Some(-200),
       via: None,
@@ -205,10 +312,10 @@ fn the_asker_of_a_turn_sets_the_send_off_from_the_turns_own_chat() {
       from: None,
     },
   );
-  assert_eq!(turn.room(None).unwrap().via.as_deref(), Some("road-a"));
-  assert_eq!(Turn::default().room(None), None);
+  assert_eq!(line.room(None).unwrap().via.as_deref(), Some("road-a"));
+  assert_eq!(Line::default().room(None), None);
   assert_eq!(
-    turn.room(Some(ROOM)).as_ref(),
+    line.room(Some(ROOM)).as_ref(),
     Some(&Room {
       chat: ROOM,
       via: Some("road-a".to_owned())

@@ -460,7 +460,7 @@ async fn an_album_read_through_an_account_in_one_second_is_kept_one_row_a_pictur
 }
 
 #[tokio::test]
-async fn a_friends_call_read_through_a_persons_account_opens_a_turn_in_a_room_added_through_it() {
+async fn a_friends_call_read_through_a_persons_account_opens_a_round_in_a_room_added_through_it() {
   let scratch = Scratch::new().await;
   // A guild channel the person's account alone reads: the service answers it in the person's own voices.
   let road = Arc::new(
@@ -487,6 +487,8 @@ async fn a_friends_call_read_through_a_persons_account_opens_a_turn_in_a_room_ad
     )
     .await;
   added::add(scratch.db(), GROUP, ROAD, None, Some(PERSON), PERSON).await.unwrap();
+  // The agent answers there in the person's own account, which takes the room's avatar switch on.
+  bmo_receiver::roads::avatar::set(scratch.db(), GROUP, true, 0).await.unwrap();
 
   handed(&front, GROUP, 1, Some(PERSON), line(&format!("{ADDRESS}, are you there?"), None)).await;
 

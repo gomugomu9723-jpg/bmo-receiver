@@ -1,7 +1,7 @@
 //! A session past its cache lifetime is woken only by what someone waits on (docs/unified-bmo.md, 「Replacing the
-//! session」; docs/wake.md, 「Quiet instructions」): the touch answers it expired, no housekeeping instruction and no
-//! spoken script opens a turn on it, and a room's own words or a room reply open a round that resumes it as it
-//! stands; the lifetime alone replaces nothing.
+//! session」; docs/wake.md, 「Quiet instructions」): the touch answers it expired, no housekeeping instruction opens a
+//! round on it, and a room's own words or a room reply open a round that resumes it as it stands; the lifetime alone
+//! replaces nothing.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,8 +18,7 @@ use bmo_receiver::receiver::{Context, Inbound, Room};
 use bmo_receiver::store::settings;
 use futures_util::future::BoxFuture;
 use receiver_codes::SkipReason;
-use receiver_policy::chat_line::CHAT_LINE;
-use receiver_ports::gate::TurnEvent;
+use receiver_ports::gate::SituationEvent;
 use serde_json::json;
 
 use crate::integration::common::Scratch;
@@ -31,7 +30,7 @@ use crate::integration::common::units::{
 const SESSION: &str = "agent-a@agent";
 const NOTE: &str = "what the expired session was in the middle of";
 
-// The agent's one session on Claude Code, its last turn `idle_minutes` ago.
+// The agent's one session on Claude Code, its last send `idle_minutes` ago.
 async fn kept(scratch: &Scratch, idle_minutes: i64) {
   let route = Route {
     provider: "claude-code".to_owned(),
@@ -52,11 +51,6 @@ async fn kept(scratch: &Scratch, idle_minutes: i64) {
 
 fn agent_standing(scratch: &Scratch, data: &std::path::Path, session: &Arc<StandInSession>) -> Standing {
   let chat = Arc::new(StandInChat::new("road-a").owners(OWNER));
-  let prompts = data.join("prompts").join("chat");
-
-  std::fs::create_dir_all(&prompts).unwrap();
-  std::fs::write(prompts.join(&CHAT_LINE.room.owner_document), "The owner's own chat.").unwrap();
-  std::fs::write(prompts.join(&CHAT_LINE.capabilities.document), "What the agent can do.").unwrap();
 
   let standing = woken(unrun(scratch.db(), DataRoot::new(data), vec![chat], deployment()));
   let mut agent = registration(AGENT, "Agent A", vec![ADDRESS], None);
@@ -70,7 +64,6 @@ fn agent_standing(scratch: &Scratch, data: &std::path::Path, session: &Arc<Stand
 fn timings() -> Timings {
   Timings {
     queue: Duration::from_millis(1),
-    wait: Duration::from_secs(60),
     window: Some(Duration::from_secs(60)),
     look: Duration::from_millis(5),
   }
@@ -88,7 +81,7 @@ impl Rooms for Recorded {
     _text: String,
     id: i64,
     _via: Option<String>,
-    _events: Vec<TurnEvent>,
+    _events: Vec<SituationEvent>,
   ) -> BoxFuture<'_, ()> {
     self.0.lock().unwrap().push(id);
     Box::pin(async {})
@@ -119,18 +112,15 @@ async fn an_expired_session_is_not_touched_and_no_housekeeping_wakes_it() {
   let mut last = 0;
 
   kept(&scratch, 61).await;
-  assert!(expired(scratch.db(), AGENT).await, "past its cache lifetime the session is expired");
+  assert!(
+    expired(scratch.db(), AGENT).await.unwrap(),
+    "past its cache lifetime the session is expired"
+  );
 
   let touched = touch(&receiver, &runner.of(AGENT), AGENT, None).await;
 
   assert_eq!((touched.outcome, touched.code), (TouchOutcome::Skipped, Some(SkipReason::Expired)));
   assert!(session.prompts().is_empty(), "nothing went into the session");
-  assert_eq!(
-    runner.of(AGENT).spoken(OWNER, "the job is done").await,
-    None,
-    "no spoken script wakes it"
-  );
-  assert!(session.prompts().is_empty(), "nothing went into the session for a script either");
 
   let housekeeping = Queued {
     cause: Cause::Housekeeping,
@@ -160,7 +150,7 @@ async fn an_expired_session_is_not_touched_and_no_housekeeping_wakes_it() {
 
   // Inside its lifetime the same row is handed over, and the session is not expired, past its touch's due time.
   kept(&scratch, 45).await;
-  assert!(!expired(scratch.db(), AGENT).await);
+  assert!(!expired(scratch.db(), AGENT).await.unwrap());
   deliver_pending(&receiver, &rooms, &mut last, now_ms(), 0).await.unwrap();
   assert_eq!(*rooms.0.lock().unwrap(), [id, only]);
 }
@@ -175,7 +165,7 @@ async fn a_room_reply_landing_on_an_expired_session_is_handed_at_once() {
   let mut last = 0;
 
   kept(&scratch, 600).await;
-  assert!(expired(scratch.db(), AGENT).await);
+  assert!(expired(scratch.db(), AGENT).await.unwrap());
 
   let id = queue(
     scratch.db(),
@@ -196,7 +186,7 @@ async fn a_room_reply_landing_on_an_expired_session_is_handed_at_once() {
 }
 
 #[tokio::test]
-async fn a_room_reply_on_an_expired_session_starts_a_turn_that_resumes_it() {
+async fn a_room_reply_on_an_expired_session_starts_a_send_that_resumes_it() {
   let scratch = Scratch::new().await;
 
   crate::integration::common::session::no_stages(scratch.db()).await;
@@ -242,7 +232,7 @@ async fn a_room_reply_on_an_expired_session_starts_a_turn_that_resumes_it() {
 
   let prompts = session.prompts();
 
-  assert_eq!(prompts.len(), 1, "the expired session takes the turn as it stands: {prompts:#?}");
+  assert_eq!(prompts.len(), 1, "the expired session takes the send as it stands: {prompts:#?}");
   assert!(
     !prompts[0].contains("/handoffs/"),
     "no handoff is asked for the lifetime: {}",
@@ -296,6 +286,7 @@ async fn a_real_message_after_expiry_resumes_the_session_as_it_stands() {
     voice_seconds: None,
     voice_state: None,
     reply_to_message_id: None,
+    quoted_passage: None,
     via: "road-a".into(),
     mode: Some("bot-account".into()),
     via_reader: None,
@@ -322,7 +313,7 @@ async fn a_real_message_after_expiry_resumes_the_session_as_it_stands() {
 
   let prompts = session.prompts();
 
-  assert_eq!(prompts.len(), 1, "the expired session takes the turn as it stands: {prompts:#?}");
+  assert_eq!(prompts.len(), 1, "the expired session takes the send as it stands: {prompts:#?}");
   assert!(
     !prompts[0].contains("/handoffs/"),
     "no handoff is asked for the lifetime: {}",
@@ -330,4 +321,18 @@ async fn a_real_message_after_expiry_resumes_the_session_as_it_stands() {
   );
   assert!(prompts[0].contains("are you there"), "{}", prompts[0]);
   assert!(standing.agency.ended().is_empty(), "the session is not replaced for its lifetime");
+}
+
+#[tokio::test]
+async fn a_cache_state_that_does_not_read_is_a_fault_not_a_session_that_has_not_expired() {
+  let scratch = Scratch::new().await;
+
+  kept(&scratch, 600).await;
+  settings::set(scratch.db(), &state_key(AGENT, SESSION), "not a cache state")
+    .await
+    .unwrap();
+
+  let fault = expired(scratch.db(), AGENT).await.expect_err("an unreadable state is refused");
+
+  assert!(fault.detail.contains(SESSION), "{}", fault.detail);
 }

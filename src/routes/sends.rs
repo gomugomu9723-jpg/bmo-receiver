@@ -1,38 +1,40 @@
 //! A send asked of the running receiver (docs/boundary-api.md, 「Sends」; docs/chat-mcp.md, 「How a call runs」):
 //! a picture or an album, a file or an album of files, a reaction, a pin, a sticker or a fair draw, carried on the
-//! receiver's own lines as the agent the asker names, on the road the turn names — since a sending tool's process
+//! receiver's own lines as the agent the asker names, on the road the round names — since a sending tool's process
 //! and a shell's hold none of them — and the verbs the road a room is answered on performs, which a procedure
 //! read there is held to.
 //!
-//! Words go into a room only as a round's message, which the round writes and its stages check (docs/messages.md,
-//! 「Words handed to the room's supervisor」). So only an act that holds no words, asked in its agent's own round,
-//! is carried; an act holding words — a line, a spoken talk, a voice note, a caption — asked there into the room
-//! that round answers is refused, and every other send is handed to the room's supervisor as an order, whose round
-//! there writes it, and nothing goes out on that call. `speak` marks the asker's own round's answer to go out said
-//! aloud, and is refused anywhere else (docs/voiced-notices.md, 「An answer said aloud」). A send an agent asks into
-//! a room its voice briefing turn is being carried in is refused before any of these, and so is one asked into a
-//! room its quiet turn works in, which no room's words opened and which holds only agent-only rows.
+//! Words go into a room as a `say` of the agent's own round (docs/messages.md, 「What an agent can send back」):
+//! an act holding words — a line, a voice note, words said aloud, a picture or a file with a caption — asked in
+//! its agent's own round for the room its round works in goes straight there through the round's own gates, and
+//! every other send — words for any other room, even one the same agent answers — is handed to that room's
+//! supervisor as an order, whose round there takes it up in its own round, and nothing goes out on that call. A
+//! send an agent asks into a room its quiet round works in is refused before any of these, which no room's words
+//! opened and which holds only agent-only rows.
 
 use axum::{
   body::Bytes,
   extract::{Path, RawQuery, State},
   http::StatusCode,
 };
-use receiver_codes::SendRefusal;
+use bmo_chat_client::ChatSend;
 use serde::Deserialize;
 use serde_json::json;
 
+use receiver_policy::chat_round::CHAT_ROUND;
+use receiver_policy::fill_marks;
+use room_calls::line::NO_ROOM;
 use room_calls::reach::Reach;
 use room_calls::sends::{Act, Asked, Asker};
-use room_calls::turn::NO_ROOM;
 
 use super::{Answered, Served, answered, query, read, refused};
-use crate::chat::briefing_turn;
+use crate::chat::conversation::Saying;
 use crate::chat::cut_off;
 use crate::chat::handed;
-use crate::chat::quiet_turn;
+use crate::chat::quiet_round;
 use crate::chat::relays::{self, Relay};
 use crate::chat::spoken;
+use crate::form::outgoing;
 use crate::receiver::Receiver;
 use crate::verbs::sends::Sends;
 use crate::verbs::{VerbError, draws, messages};
@@ -78,14 +80,166 @@ async fn carried(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, Verb
     Act::Pin(input) => messages::pin(&sends, chat, input.message, input.unpin).await,
     Act::Sticker(input) => messages::sticker(&sends, chat, &input.emoji, input.reply_to).await,
     Act::RandomDraw(input) => draws::draw(&sends, chat, &input.request(), asker.via.as_deref()).await,
-    // Words are never carried: `sends` refuses or hands an act holding them before it comes here.
-    Act::Say(_) | Act::Talk(_) | Act::Voice(_) => Err(VerbError::Refused(words_refusal(asked, chat))),
-    // An answer said aloud is marked on its round, never carried: `sends` marks it before it comes here.
-    Act::Speak(input) => spoken::mark(receiver, asker, input)
-      .await
-      .map(|line| vec![line])
-      .map_err(VerbError::Refused),
+    // Words are never carried: `sends` sends them in the round's own room or hands them before it comes here.
+    Act::Say(_) | Act::Talk(_) | Act::Voice(_) | Act::Speak(_) | Act::Brief(_) => Err(VerbError::Refused(
+      "words go into a room with a say of the agent's own round".to_owned(),
+    )),
   }
+}
+
+// One act holding words, asked by the agent's own round for the room its round works in: its send built as the
+// tool asked it, and put into the room through the round's own gates, which carry everything that follows the
+// room's answer going out (docs/messages.md, 「What an agent can send back」). The lines the room is answered with.
+async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String> {
+  let Asked { asker, act } = asked;
+  let chat = asker.room.ok_or_else(|| NO_ROOM.to_owned())?;
+  let agent = asker
+    .agent_name
+    .as_deref()
+    .map(str::trim)
+    .filter(|agent| !agent.is_empty())
+    .ok_or_else(|| "no agent's round asks this send".to_owned())?;
+  let round_chat = handed::round_room(asker).ok_or_else(|| NO_ROOM.to_owned())?;
+  let runner = receiver.runner().ok_or_else(|| "no conversations stand to say anything".to_owned())?;
+  let (words, send, reply_to, via, spoken, mut lines) = match act {
+    Act::Say(input) => (
+      input.text.clone(),
+      None,
+      input.reply_to,
+      input.via.clone().or_else(|| asker.via.clone()),
+      None,
+      vec![],
+    ),
+    Act::Speak(input) => (
+      input.text.clone(),
+      None,
+      input.reply_to,
+      input.via.clone().or_else(|| asker.via.clone()),
+      Some(spoken::said_aloud(receiver, agent, input).await?),
+      vec![],
+    ),
+    Act::Voice(input) => {
+      let reach = reach(receiver, asker).await.map_err(|why| why.to_string())?;
+      let audio = reach
+        .carried(&input.path)
+        .map_err(|why| format!("{} is no file on this machine: {why}", input.path))?;
+      let caption = input.caption.as_deref().map(outgoing).filter(|caption| !caption.trim().is_empty());
+      let said = input.said.as_deref().or(input.caption.as_deref()).map(outgoing).unwrap_or_default();
+      let send = ChatSend::Voice {
+        audio,
+        transcript: input.transcript.as_deref().map(outgoing),
+        caption: caption.clone(),
+        said: said.clone(),
+      };
+
+      (
+        said,
+        Some(send),
+        input.reply_to,
+        input.via.clone().or_else(|| asker.via.clone()),
+        None,
+        vec![],
+      )
+    }
+    Act::Photo(input) => {
+      let reach = reach(receiver, asker).await.map_err(|why| why.to_string())?;
+      let pictures: Vec<messages::Picture> = input
+        .pictures
+        .iter()
+        .map(|picture| messages::Picture {
+          url: picture.url.clone(),
+          label: picture.label.clone(),
+        })
+        .collect();
+      let caption = input.caption.as_deref().map(outgoing);
+      let (send, lines) =
+        messages::album(&reach, receiver.data_root(), chat, &pictures, caption.clone(), asker.job)
+          .await
+          .map_err(|why| why.to_string())?;
+
+      (
+        caption.unwrap_or_default(),
+        Some(send),
+        input.reply_to,
+        input.via.clone().or_else(|| asker.via.clone()),
+        None,
+        lines,
+      )
+    }
+    Act::File(input) => {
+      let reach = reach(receiver, asker).await.map_err(|why| why.to_string())?;
+      let sends = Sends::new(receiver.clone(), asker.agent_name.clone(), asker.via.clone());
+      let limit = sends.file_limit(chat).await.map_err(|why| why.to_string())?;
+      let files: Vec<messages::SendFile> = input
+        .files
+        .iter()
+        .map(|file| messages::SendFile {
+          path: file.path.clone(),
+          name: file.name.clone(),
+        })
+        .collect();
+      let caption = input.caption.as_deref().map(outgoing);
+      let send = messages::files_album(
+        &reach,
+        receiver.data_root(),
+        chat,
+        &files,
+        caption.clone(),
+        asker.job,
+        limit.as_ref(),
+      )
+      .await
+      .map_err(|why| why.to_string())?;
+
+      (
+        caption.unwrap_or_default(),
+        Some(send),
+        input.reply_to,
+        input.via.clone().or_else(|| asker.via.clone()),
+        None,
+        vec![],
+      )
+    }
+    // A spoken talk is asked by its words alone and goes to the room's supervisor, never straight out.
+    Act::Talk(_) => return Err("a spoken talk is handed to the room's supervisor".to_owned()),
+    Act::Brief(_) => return Err("a briefing is made by its own act".to_owned()),
+    other => return Err(format!("{} holds no words to say", other.tool())),
+  };
+  let sent = runner
+    .say(
+      agent,
+      round_chat,
+      chat,
+      Saying {
+        words,
+        send,
+        reply_to,
+        via,
+        spoken,
+      },
+    )
+    .await?;
+
+  lines.push(fill_marks(
+    &CHAT_ROUND.said.line,
+    &[("room", &chat.to_string()), ("id", &sent.message_id.to_string())],
+  ));
+
+  Ok(lines)
+}
+
+// Whether the words of the asker's own round go straight into the room the act names: only the room its round
+// works in. Every other room is handed to its supervisor, even one the asker's own agent answers.
+fn goes_direct(asked: &Asked) -> bool {
+  let Asked { asker, act } = asked;
+
+  if !matches!(act, Act::Say(_) | Act::Speak(_) | Act::Voice(_) | Act::Photo(_) | Act::File(_)) {
+    return false;
+  }
+
+  let Some(chat) = asker.room else { return false };
+
+  handed::goes_direct(asker, chat)
 }
 
 // How far the asker of a send reaches on this machine: the reach of the account the supervisor it names acts as,
@@ -95,15 +249,6 @@ async fn reach(receiver: &Receiver, asker: &Asker) -> Result<Reach, VerbError> {
   super::supervisors::reach(receiver, asker.agent_name.as_deref())
     .await
     .map_err(|why| VerbError::Refused(why.error))
-}
-
-// The refusal of words asked in the agent's own round into the room that round answers.
-fn words_refusal(asked: &Asked, chat: i64) -> String {
-  SendRefusal::WordsInAnswer {
-    agent: asked.asker.agent_name.clone().unwrap_or_default(),
-    room: chat,
-  }
-  .to_string()
 }
 
 // One send handed to the room's supervisor, answering the line saying so and the order's number. A line asking
@@ -120,7 +265,7 @@ async fn handed(receiver: &Receiver, asked: &Asked) -> Result<serde_json::Value,
 
   if let Act::Say(input) = act
     && input.reply
-    && let Some(asking) = handed::turn_room(asker).filter(|asking| *asking != chat)
+    && let Some(asking) = handed::round_room(asker).filter(|asking| *asking != chat)
     && relays::wait_on_order(receiver.db(), chat, asking, handing.id, &input.text)
       .await
       .map_err(VerbError::Store)?
@@ -140,30 +285,34 @@ pub async fn sends(State(served): State<Served>, body: Bytes) -> Answered {
     return answered(json!({ "lines": [], "refusal": refusal }));
   }
 
-  if let Some(refusal) = briefing_turn::refused(&receiver, &asked.asker) {
-    return answered(json!({ "lines": [], "refusal": refusal }));
+  if let Act::Brief(input) = &asked.act {
+    let answer = if asked.asker.job || !handed::own_round(&receiver, &asked.asker) {
+      json!({
+        "lines": [],
+        "refusal": "a briefing is made only in the agent's own round: call brief from a round working in the room \
+                    of its line",
+      })
+    } else {
+      match crate::chat::briefing::briefed(&receiver, &asked.asker, input).await {
+        Ok(lines) => json!({ "lines": lines }),
+        Err(refusal) => json!({ "lines": [], "refusal": refusal }),
+      }
+    };
+
+    return answered(answer);
   }
 
-  if let Some(refusal) = quiet_turn::refused(&receiver, &asked.asker) {
+  if let Some(refusal) = quiet_round::refused(&receiver, &asked.asker) {
     return answered(json!({ "lines": [], "refusal": refusal }));
-  }
-
-  // An answer said aloud is marked on the asker's own round, or refused; it is never handed.
-  if let Act::Speak(input) = &asked.act {
-    return answered(match spoken::mark(&receiver, &asked.asker, input).await {
-      Ok(line) => json!({ "lines": [line] }),
-      Err(refusal) => json!({ "lines": [], "refusal": refusal }),
-    });
   }
 
   let own_round = handed::own_round(&receiver, &asked.asker);
 
-  if own_round
-    && asked.act.holds_words()
-    && let Some(chat) = asked.asker.room
-    && handed::turn_room(&asked.asker) == Some(chat)
-  {
-    return answered(json!({ "lines": [], "refusal": words_refusal(&asked, chat) }));
+  if own_round && asked.act.holds_words() && goes_direct(&asked) {
+    return answered(match said(&receiver, &asked).await {
+      Ok(lines) => json!({ "lines": lines }),
+      Err(why) => json!({ "lines": [], "refusal": why }),
+    });
   }
 
   if !own_round || asked.act.holds_words() {

@@ -14,7 +14,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** An account removed for good: each of its private rooms removed whole, its memberships of every other room and its record identity taken; what it took, by kind. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator. */
+        /** An account removed for good: each of its private rooms removed whole, its memberships of every other room and its record identity taken; what it took, by kind. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator. */
         delete: operations["removeAccount"];
         options?: never;
         head?: never;
@@ -96,7 +96,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** What an account's removal would take now, by kind, every kind named; nothing written. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator. */
+        /** What an account's removal would take now, by kind, every kind named; nothing written. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator. */
         get: operations["accountRemoval"];
         put?: never;
         post?: never;
@@ -254,7 +254,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A standing session, named as the agency names it, asked for its handoff file ahead of a fresh session, kept for that session's first turn. */
+        /** A standing session, named as the agency names it, asked for its handoff file ahead of a fresh session, kept for that session's first round. */
         post: operations["handOff"];
         delete?: never;
         options?: never;
@@ -271,7 +271,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** An agent's one session asked to hand over at its next turn: it writes its handoff note and a fresh session opens on it. */
+        /** An agent's one session asked to hand over at its next round: it writes its handoff note and a fresh session opens on it. */
         post: operations["handOver"];
         delete?: never;
         options?: never;
@@ -308,76 +308,6 @@ export interface paths {
         /** A hook the agency calls at a point of its work. */
         post: operations["hook"];
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/instruction-stages": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Every row of the instruction stage table, the policy's and each supervisor's own; for a supervisor named, the one row it reads. */
-        get: operations["instructionChains"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/instruction-stages/{agentName}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** A supervisor's chain of instruction stages set by the console. */
-        put: operations["setInstructionChain"];
-        post?: never;
-        /** A supervisor's chain taken away, the supervisor reading the policy's again. */
-        delete: operations["removeInstructionChain"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/instruction-texts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** A supervisor's catalogue of questions, or the policy's alone where none is named. */
-        get: operations["instructionTexts"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/instruction-texts/{agentName}/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** A question's text set by the console for a supervisor. */
-        put: operations["setInstructionText"];
-        post?: never;
-        /** The console's text of a supervisor's question taken away. */
-        delete: operations["removeInstructionText"];
         options?: never;
         head?: never;
         patch?: never;
@@ -496,7 +426,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** An organisation unit's removal: nothing taken, since the receiver keys nothing by one. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator. */
+        /** An organisation unit's removal: nothing taken, since the receiver keys nothing by one. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator. */
         delete: operations["removeOrgUnit"];
         options?: never;
         head?: never;
@@ -510,8 +440,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** What an organisation unit's removal would take: nothing, since the receiver keys nothing by one. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator. */
+        /** What an organisation unit's removal would take: nothing, since the receiver keys nothing by one. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator. */
         get: operations["orgUnitRemoval"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The owner as a sender: the number every road knows him by. */
+        get: operations["owner"];
         put?: never;
         post?: never;
         delete?: never;
@@ -957,6 +904,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/rooms/{roomId}/avatar-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets a room's avatar switch, whether an agent's words may go out in a person's own messenger account there, by an account that governs it. */
+        put: operations["setAvatarMode"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/rooms/{roomId}/brief": {
         parameters: {
             query?: never;
@@ -965,7 +929,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Sets a room's brief, which rides that room's turns alone, or takes it away with null. */
+        /** Sets a room's brief, which rides that room's rounds alone, or takes it away with null. */
         put: operations["setRoomBrief"];
         post?: never;
         delete?: never;
@@ -1294,7 +1258,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A line's full reading, launched in the voice engine where none stands, answered as it stands there otherwise. */
+        /** A line's full reading, made from the line's own words in the voice engine where none stands, answered as it stands there otherwise. */
         post: operations["readLine"];
         delete?: never;
         options?: never;
@@ -1379,7 +1343,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Sets whether a room keeps a program of its own: every supervisor's turns there go on a lane and a session of the room's own from its next turn. */
+        /** Sets whether a room keeps a program of its own: every supervisor's rounds there go on a lane and a session of the room's own from its next round. */
         put: operations["setOwnProgram"];
         post?: never;
         delete?: never;
@@ -1791,7 +1755,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** For a room and the rounds named, or its newest rounds where none is named, every row each round's instruction pipeline wrote. */
+        /** For a room and the rounds named, or its newest rounds where none is named, every row each round's log wrote. */
         get: operations["roundPipeline"];
         put?: never;
         post?: never;
@@ -1879,7 +1843,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** A supervisor taken out, the rooms naming it handed to the agency as shared; a seeded supervisor, the default answerer and one a turn holds are refused. */
+        /** A supervisor taken out, the rooms naming it handed to the agency as shared; a seeded supervisor, the default answerer and one a round holds are refused. */
         delete: operations["removeSupervisor"];
         options?: never;
         head?: never;
@@ -2101,11 +2065,11 @@ export interface components {
              */
             folders?: string[] | null;
             /**
-             * @description Whether the turn the named supervisor carries now answers this account's own words and nobody else's, which a
-             *     tool of the person's own data acts on. Absent for a call naming no supervisor, which stands in no turn; a
+             * @description Whether the round the named supervisor carries now answers this account's own words and nobody else's, which a
+             *     tool of the person's own data acts on. Absent for a call naming no supervisor, which stands in no round; a
              *     caller finding it absent reads it as false.
              */
-            personalTurn?: boolean | null;
+            personalRound?: boolean | null;
             /** @description The agent asked for; a call naming none is refused `no-agent`, so an answer always names one. */
             supervisor: string | null;
         };
@@ -2240,7 +2204,7 @@ export interface components {
             agentName: string | null;
             /**
              * Format: int64
-             * @description The moment the asking turn took its words, in epoch milliseconds: a turn begun at or before its
+             * @description The moment the asking round took its words, in epoch milliseconds: a round begun at or before its
              *     agent's reset point is refused.
              */
             began?: number | null;
@@ -2280,6 +2244,10 @@ export interface components {
              * @description Epoch milliseconds.
              */
             takenAt: number;
+        };
+        /** @description A room's avatar switch: whether an agent's words may go out in a person's own messenger account there. */
+        AvatarMode: {
+            avatarMode: boolean;
         };
         /** @description The profile pictures kept, oldest taken first. */
         Avatars: {
@@ -2493,7 +2461,7 @@ export interface components {
             room?: number | null;
         };
         /**
-         * @description A handover written for an agent's one session, which its next turn carries out: the agent, and the reason the
+         * @description A handover written for an agent's one session, which its next round carries out: the agent, and the reason the
          *     replacement goes by.
          */
         HandoverPending: {
@@ -2524,19 +2492,6 @@ export interface components {
         };
         /** @description Whether somebody waits on an instruction (docs/wake.md, 「Quiet instructions」). */
         InstructionCause: "reply" | "housekeeping";
-        /** @description A row of a round's pipeline (docs/instruction.md, 「The round log」). */
-        InstructionChain: {
-            /** @description The supervisor's name, or `*` for the policy's default chain every supervisor follows until it sets one. */
-            agentName: string;
-            /** @description `set` or `default`. */
-            source: string;
-            /** @description The chain's stage names, in the order they are asked once the message stands; empty runs no stage. */
-            stages: string[];
-        };
-        /** @description A supervisor's chain set by the console. */
-        InstructionChainSet: {
-            stages: string[];
-        };
         /** @description An instruction queued for an agent's session. */
         InstructionRequest: {
             /** @default null */
@@ -2561,13 +2516,13 @@ export interface components {
              */
             line?: unknown;
             /**
-             * @description The unit or source that published the row, kept with it and named in every turn it rides; a row naming none
+             * @description The unit or source that published the row, kept with it and named in every round it rides; a row naming none
              *     is read by the first word of its kind.
              * @default null
              */
             publisher: string | null;
             /**
-             * @description Whether it rides its room's rounds for good, opening no turn of its own.
+             * @description Whether it rides its room's rounds for good, opening no round of its own.
              * @default false
              */
             ridesForGood: boolean;
@@ -2598,22 +2553,6 @@ export interface components {
          * @enum {string}
          */
         InstructionState: "pending" | "handed" | "delivered";
-        /**
-         * @description A stage of the catalogue: its name, its text and whether the console set the text; the policy's text of it where
-         *     the console set one for a supervisor and the policy holds it too, null for a stage the console added.
-         */
-        InstructionText: {
-            name: string;
-            /** @default null */
-            policyText: string | null;
-            /** @description `set` or `default`. */
-            source: string;
-            text: string;
-        };
-        /** @description A question's text set by the console. */
-        InstructionTextSet: {
-            text: string;
-        };
         /** @description The body that marks a room's messages read into an agent's book. */
         KeepMarks: {
             agentName: string;
@@ -2657,6 +2596,18 @@ export interface components {
          */
         KeptLineAsked: {
             line: unknown;
+        };
+        /** @description A place a message shares. */
+        KeptPlace: {
+            address?: string | null;
+            /** Format: double */
+            latitude: number;
+            /** @description The sender shares where they are as they move. */
+            live: boolean;
+            /** Format: double */
+            longitude: number;
+            /** @description The place's name, where the chat service names it. */
+            title?: string | null;
         };
         /** @description `PUT /rooms/{roomId}/accounts/{account}`: the account letting another in. */
         LetIn: {
@@ -2740,13 +2691,13 @@ export interface components {
             unreached: string | null;
         };
         /**
-         * @description A line's full reading: `making` while its script is written and the voice engine speaks it, `ready` once it
-         *     can be heard, and the engine's briefing, whose sound the engine serves.
+         * @description A line's full reading: `making` while the voice engine speaks it, `ready` once it can be heard, and the
+         *     engine's briefing, whose sound the engine serves.
          */
         LineReading: {
             /**
              * Format: int64
-             * @description Null while the line's agent is still writing its script.
+             * @description The engine's briefing of the line's full reading.
              */
             briefingId: number | null;
             state: string;
@@ -2781,7 +2732,7 @@ export interface components {
             listedAt: number;
             more: boolean;
         };
-        /** @description The live board: the process's turns, folds and each room's queued message. */
+        /** @description The live board: the process's rounds, folds and each room's queued message. */
         Live: {
             /**
              * Format: int64
@@ -2790,7 +2741,7 @@ export interface components {
             at: number;
             compacting: components["schemas"]["Compacting"][];
             queued: components["schemas"]["QueuedMessage"][];
-            turns: unknown[];
+            rounds: unknown[];
         };
         /** @description A member's rights as they now stand, answered after a grant. */
         MemberGrants: {
@@ -2868,6 +2819,11 @@ export interface components {
              * @default null
              */
             editedAt: number | null;
+            /**
+             * @description Whether the message's file is on its way (`gathering`) or cannot arrive (`failed`); null on any other message.
+             * @default null
+             */
+            fileState: string | null;
             files: components["schemas"]["KeptFile"][];
             /**
              * @description Where a copy the owner forwarded came from: the room, the message and who said it; null on any other message.
@@ -2906,6 +2862,17 @@ export interface components {
              * @default null
              */
             pinnedAt: number | null;
+            /**
+             * @description The place the message shares; null where it shares none.
+             * @default null
+             */
+            place: components["schemas"]["KeptPlace"] | null;
+            /**
+             * @description The part of the answered message the reply quotes, where its sender chose it; null for a reply to the whole
+             *     message.
+             * @default null
+             */
+            quotedPassage: string | null;
             /**
              * @description The reactions the record keeps on the message, in the order they were put there.
              * @default []
@@ -3051,6 +3018,13 @@ export interface components {
         OwnProgram: {
             ownProgram: boolean;
         };
+        /** @description `GET /owner`: the owner as a sender, the number every road knows him by, and every sender of his. */
+        Owner: {
+            /** Format: int64 */
+            sender: number;
+            /** @description His number first, then the other senders linked to his account. */
+            senders: number[];
+        };
         /** @description Whether the person is the owner, and whether the owner spoke in the span. */
         OwnerSpoke: {
             owner: boolean;
@@ -3060,7 +3034,8 @@ export interface components {
         OwnerVoice: {
             /**
              * @description `owner-voice-inactive`: the chat service's `human-avatar` mode does not stand active; `room-read-only`: its
-             *     answer for the room states modes without it.
+             *     answer for the room states modes without it; `avatar-off`: the service allows it and the room's avatar switch
+             *     is off.
              */
             code: string;
             /** @description The chat service's label. */
@@ -3090,21 +3065,11 @@ export interface components {
         };
         /** @description A page of a collection: its members, and whether anything stands past the last of them. */
         Page12: {
-            items: components["schemas"]["InstructionChain"][];
-            more: boolean;
-        };
-        /** @description A page of a collection: its members, and whether anything stands past the last of them. */
-        Page13: {
-            items: components["schemas"]["InstructionText"][];
-            more: boolean;
-        };
-        /** @description A page of a collection: its members, and whether anything stands past the last of them. */
-        Page14: {
             items: components["schemas"]["SupervisorRoom"][];
             more: boolean;
         };
         /** @description A page of a collection: its members, and whether anything stands past the last of them. */
-        Page15: {
+        Page13: {
             items: components["schemas"]["RoomMoved"][];
             more: boolean;
         };
@@ -3229,7 +3194,7 @@ export interface components {
         Pins: {
             items: components["schemas"]["Message"][];
         };
-        /** @description One turn of a round, or its end. */
+        /** @description One send of a round, or its end. */
         PipelineRound: {
             agentName: string;
             answer: string | null;
@@ -3244,10 +3209,7 @@ export interface components {
             detail: string | null;
             /** Format: int64 */
             id: number;
-            /**
-             * @description `supervisor` (the agent's own judgement before a round), `turn` (the round's own turn), `arrived` (the closing
-             *     check), `audit` (the audit of the people the message answers) or `stage` (an instruction stage), or `end`.
-             */
+            /** @description `round` (the round's own send) or `end`. */
             kind: string;
             /**
              * Format: int64
@@ -3260,17 +3222,12 @@ export interface components {
             ms: number;
             /**
              * Format: int64
-             * @description From 1, the round's own turn first and then the check of the words that arrived meanwhile, the audit and each
-             *     stage in the order asked; 0 for the agent's own judgement before a round its open window alone let in.
+             * @description From 1: the round's own send, then the round's end.
              */
             number: number;
-            /**
-             * @description `answered`, `send`, `no-verdict`, `skip` or `failed` for a turn or check, and `pass` for a check whose
-             *     empty answer kept the message; `pass`, `revised` or `failed` for the audit and a stage; `message` or `skip`
-             *     for the end.
-             */
+            /** @description `answered` or `failed` for the send, `message` for the end. */
             outcome: string;
-            /** @description The row's name: the stage it ran, `arrived` for the closing check, `message` for the round's own turn. */
+            /** @description The row's name: `message` for the round's own send, empty for its end. */
             question: string;
             /**
              * @description On the end, what the round read from the brain; empty on every other row.
@@ -3278,13 +3235,13 @@ export interface components {
              */
             reads: components["schemas"]["RoundRead"][];
             /**
-             * @description On the end, the agency session the round's turn ran on, null where it ran on none; null on every other row.
+             * @description On the end, the agency session the round's send ran on, null where it ran on none; null on every other row.
              * @default null
              */
             session: string | null;
             /**
-             * @description On a turn's row whose turn spanned more than one turn of the agent's program, each of those turns' answers in
-             *     order, the row's answer built from them; empty on every other row.
+             * @description On a send's row whose send spanned more than one round of the agent's program, each of those rounds' answers
+             *     in order, the row's answer built from them; empty on every other row.
              * @default []
              */
             versions: components["schemas"]["RoundVersion"][];
@@ -3356,7 +3313,7 @@ export interface components {
             /** @description `message.created`, `briefing.created` or `avatars.changed`. */
             kind: string;
         };
-        /** @description The message a room queued for a turn. */
+        /** @description The message a room queued for a round. */
         QueuedMessage: {
             /** Format: int64 */
             messageId: number;
@@ -3470,6 +3427,11 @@ export interface components {
              */
             added: boolean;
             /**
+             * @description Whether an agent's words may go out in a person's own messenger account in the room, its avatar switch.
+             * @default false
+             */
+            avatarMode: boolean;
+            /**
              * @description The room's brief, null where it has none.
              * @default null
              */
@@ -3494,11 +3456,18 @@ export interface components {
             /** Format: int64 */
             messageCount: number;
             /**
-             * @description Whether the room keeps a program of its own, its supervisors' turns there going on a lane and a session of
+             * @description Whether the room keeps a program of its own, its supervisors' rounds there going on a lane and a session of
              *     the room's own.
              * @default false
              */
             ownProgram: boolean;
+            /**
+             * @description The two people the room's last kept member list holds, where it holds exactly two, each with a sender
+             *     number; null for a room of any other count or whose members were never kept. It is read off the store alone,
+             *     so it names who a one-to-one is between and never asks the chat service.
+             * @default null
+             */
+            pair: number[] | null;
             pinned: boolean;
             /**
              * Format: int64
@@ -3772,7 +3741,7 @@ export interface components {
             instructions: components["schemas"]["Opening"][];
             round: string;
         };
-        /** @description What a round's turns wrote in the round log, row by row (docs/instruction.md, 「The round log」). */
+        /** @description What a round's sends wrote in the round log, row by row (docs/instruction.md, 「The round log」). */
         RoundPipeline: {
             round: string;
             rows: components["schemas"]["PipelineRound"][];
@@ -3782,7 +3751,7 @@ export interface components {
             /** @description What it holds: the index's words for it where the gate's index lists it, else the name it went in with. */
             holds: string | null;
             /**
-             * @description `attached` (a piece of the turn's core that went in full), `held` (one that went as a mark, the session
+             * @description `attached` (a piece of the send's core that went in full), `held` (one that went as a mark, the session
              *     holding that version, or a piece the agent read again through the index at a version the session already
              *     held) or `read` (a piece the agent read itself through the index during the round at a version new to it).
              */
@@ -3794,14 +3763,14 @@ export interface components {
             memoryId?: number | null;
             path: string;
         };
-        /** @description One answer of the program's turns a turn of the process spanned (docs/instruction.md, 「The round log」). */
+        /** @description One answer of the program's rounds a send of the process spanned (docs/instruction.md, 「The round log」). */
         RoundVersion: {
             /**
-             * @description What opened that turn: `handed`, words handed over (the turn's own prompt or words pushed into it), or
+             * @description What opened that round: `handed`, words handed over (the send's own prompt or words pushed into it), or
              *     `program`, the program on its own (a background task's notice).
              */
             opened: string;
-            /** @description That turn's answer as it wrote it. */
+            /** @description That round's answer as it wrote it. */
             text: string;
         };
         /**
@@ -3830,8 +3799,8 @@ export interface components {
             asker: components["schemas"]["Asker"];
             input: unknown;
             /**
-             * @description The tool's name: `say`, `photo`, `file`, `voice`, `react`, `pin`, `sticker` or `random_draw`, or `speak`, a
-             *     spoken talk asked by its words.
+             * @description The tool's name: `say`, `photo`, `file`, `voice`, `react`, `pin`, `sticker` or `random_draw`, `speak`, words
+             *     said aloud, or a spoken talk asked by its words.
              */
             tool: string;
         };
@@ -3950,21 +3919,21 @@ export interface components {
         };
         /** @description A talk's topic and what the owner says. */
         Talk: {
+            /** @default [] */
+            messages: components["schemas"]["TalkMessage"][];
             said: string;
             /**
              * @description What the talk is about: `kind` names it, `heading` is its head paragraph and `fields` are the values its
              *     head carries; a caller's own kind needs no code in the receiver.
              */
             topic: unknown;
-            /** @default [] */
-            turns: components["schemas"]["TalkTurn"][];
         };
-        /** @description What a talk's turn answered. */
+        /** @description What a talk's message answered. */
         TalkAnswer: {
             answer: string | null;
         };
-        /** @description A turn of a talk. */
-        TalkTurn: {
+        /** @description A message of a talk. */
+        TalkMessage: {
             owner: boolean;
             text: string;
         };
@@ -4702,198 +4671,6 @@ export interface operations {
             };
         };
     };
-    instructionChains: {
-        parameters: {
-            query?: {
-                agentName?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Answered. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page12"];
-                };
-            };
-            /** @description A refusal or failure: unauthorized, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
-    setInstructionChain: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agentName: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InstructionChainSet"];
-            };
-        };
-        responses: {
-            /** @description Answered. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InstructionChain"];
-                };
-            };
-            /** @description A refusal or failure: unauthorized, bad-request, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
-    removeInstructionChain: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agentName: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Done; no content. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description A refusal or failure: unauthorized, not-found, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
-    instructionTexts: {
-        parameters: {
-            query?: {
-                agentName?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Answered. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page13"];
-                };
-            };
-            /** @description A refusal or failure: unauthorized, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
-    setInstructionText: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agentName: string;
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InstructionTextSet"];
-            };
-        };
-        responses: {
-            /** @description Answered. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InstructionText"];
-                };
-            };
-            /** @description A refusal or failure: unauthorized, bad-request, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
-    removeInstructionText: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agentName: string;
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Done; no content. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description A refusal or failure: unauthorized, not-found, conflict, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
     queueInstruction: {
         parameters: {
             query?: never;
@@ -5171,6 +4948,35 @@ export interface operations {
                 };
             };
             /** @description A refusal or failure: unauthorized, forbidden, bad-request, upstream-failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    owner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Owner"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -5663,7 +5469,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page15"];
+                    "application/json": components["schemas"]["Page13"];
                 };
             };
             /** @description A refusal or failure: unauthorized, failed */
@@ -6400,6 +6206,44 @@ export interface operations {
                 };
             };
             /** @description A refusal or failure: unauthorized, not-found */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    setAvatarMode: {
+        parameters: {
+            query: {
+                by: string;
+                account?: number;
+            };
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AvatarMode"];
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AvatarMode"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, not-room-leader, not-found, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -8709,7 +8553,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page14"];
+                    "application/json": components["schemas"]["Page12"];
                 };
             };
             /** @description A refusal or failure: unauthorized, failed */

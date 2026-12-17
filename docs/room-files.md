@@ -26,11 +26,14 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
   or asked of the service again on its route of a message's files (bmo-chat's `docs/protocol.md`): for a
   replied-to picture (`docs/pictures.md`, 「Whether an agent looks」) and for a row filled in later (「Files filled
   in later」).
-- **A file a gathering promised tells the room's screen once it is kept.** The message stood on the record before
-  its bytes, under its placeholder and with no file, and a screen showing the room drew it so; keeping the file
-  writes the message again, a sticker marked as one, so the stream tells it as a message written again
-  (`docs/api.md`, 「Events and the live board」) and the screen reads the row afresh and draws the file it now
-  holds. A gathering that failed changes nothing on the row and tells nothing.
+- **A message says where its file stands while none is kept,** as `fileState`: `gathering` from the time the
+  message is kept, where the chat service promised the file or handed it over to be filed; `failed` where the
+  gathering failed; null once the files are filed, and on any other message. A kept agent's own line never reads
+  `gathering`.
+- **The room's screen is told once that state ends.** The message stood on the record before its file, and a
+  screen showing the room drew it so; filing the file, or the gathering failing, writes the message again, a
+  sticker marked as one, so the stream tells it as a message written again (`docs/api.md`, 「Events and the live
+  board」) and the screen reads the row afresh.
 - **A file a chat service carries as a part arrives on the disk:** the base library writes it, as its bytes come,
   into the spool, the folder `.spool/` in the message-file store, whether it comes with a hand-over, with a
   gathering's patch or in the answer of a fetch of a message's files (bmo-chat's `docs/contract.md`, 「A file's
@@ -72,11 +75,16 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
   file of any other type kept here alike, and once a pass fills such a row later. A message that holds a kept row
   of kind `sticker` reads that kind too, whenever the row was kept. A sticker whose file the chat service never
   handed over leaves its message as it stands, a placeholder line with nothing to draw.
+- **An inline emoticon is a file of kind `sticker` and no sticker of its own.** A file the chat service hands over as
+  a sticker whose name opens with `inline_emoticon_prefix` (`policy/roads.toml`, `gathering`) is a small emoticon set
+  among a message's words: it is kept here whatever its type, never as the message's picture, and marks no message a
+  sticker. The files route lists it, and the agent's note for it is `emoticon: <path>` in place of `file: <path>`.
 - **A video or an animation with no file name of its own** is filed as `video` with the extension its type
   implies, and a sound with none as `voice` with its own (`policy/roads.toml`, `gathering`).
-- **A turn names the room's files its words hand over.** A turn sent to a room's or a supervisor's session, and
-  words pushed into its working turn, name as `files` every stored file of the room their words name by its path:
-  a message file's stored path and a picture's, read from this room's rows alone. The agency lays each where the
+- **A send names the room's files its words hand over.** A send put into a room's or a supervisor's session names
+  as `files` every stored file of the room its words name by its path: a message file's stored path and a
+  picture's, read from that room's rows alone; words pushed into a working round name the stored files of every room
+  they came from, read from each of those rooms' rows. The agency lays each where the
   session's program opens it, on a node of another account among them, and the words then name it there
   (`docs/boundary-api.md`, 「Calls the receiver makes」); a person is never asked to send a file again because the
   program stands elsewhere.
@@ -128,22 +136,24 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
 ### Who a file wakes
 
 - **Most files wake nobody:** a voice note is not something a session can hear, and waking one for every note in a
-  busy room would be paid for and answer nothing, so the next turn reads the line out of the archived block like
+  busy room would be paid for and answer nothing, so the next round reads the line among its catch-up lines like
   any other.
 - **A file is held to the same grounds as words** (`docs/wake.md`, 「Who reaches the session」), its caption
   read as its words: a caption that calls the agent by name, a reply to a message of the agent's own, the room's
   open window, or a private chat that needs no name, the owner's file in the owner's own chat among them. What
-  passes is routed once the file is kept, and the session is never woken ahead of the bytes.
+  passes is routed once the file is kept, and the session is never woken ahead of the bytes. A file gathered
+  later is judged by the caption its row keeps, and a sentence the chat service writes for it (a sticker set's
+  name, a file's name) is no call.
 - **A file that woke nobody rides the request that follows it.** When somebody other than the owner posts a file
   and then, within two minutes of it (the wake policy's `file_lead_seconds`, looked for among the room's latest
   `file_lead_messages`), says something of their own that wakes the agent (a call, a reply to the agent, or
   words inside its open window), the receiver hands the agent that person's files from those two minutes first,
-  in their order, so the turn that reads the request reads the files beside it, each with its note. A file still
-  being fetched when the request arrives goes in without a note, and a file a turn already read is not read
+  in their order, so the round that reads the request reads the files beside it, each with its note. A file still
+  being fetched when the request arrives goes in without a note, and a file a round already read is not read
   again by the same conversation.
 - **The note beside the message.** Whenever a session is shown such a message it carries a note beside it for
-  every thing it carried: a file (`[attached file job.wav saved at <path>]`, or `was not stored` when keeping it
-  failed) read from the message's `collected_items` rows, a picture's stored path or its not-stored line, a voice
+  every thing it carried: a file (`file: <path>`, or `file: <name> not stored` when keeping it
+  failed; `emoticon: <path>` for an inline emoticon) read from the message's `collected_items` rows, a picture's stored path or its not-stored line, a voice
   note's transcript or the line saying it could not be heard, and a sticker's picture. A message with no caption
   is not an empty line: its words stand empty and its notes follow them. The note is written from the message as
   it stands after the file is kept and heard, never from the hand-over that came before either, so a path or a

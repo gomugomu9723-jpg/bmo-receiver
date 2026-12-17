@@ -1,9 +1,9 @@
 //! The handoff a replaced session leaves its successor (docs/unified-bmo.md, 「Replacing the session」): before the
-//! agent's one session is ended it is asked one more turn to write its handoff file under the data root, and the
-//! new session's first turn opens on that file, on the receiver's transcript of the old session where it wrote
+//! agent's one session is ended it is asked one more round to write its handoff file under the data root, and the
+//! new session's first round opens on that file, on the receiver's transcript of the old session where it wrote
 //! nothing, and on the word that nothing was recovered only where neither stands, the owner told so once.
-//! A session closed clean is asked one more turn that consolidates its brain and folds with no handoff, and its
-//! successor's first turn opens on no note at all.
+//! A session closed clean is asked one more round that consolidates its brain and folds with no handoff, and its
+//! successor's first round opens on no note at all.
 
 use std::path::{Path, PathBuf};
 
@@ -11,11 +11,10 @@ use futures_util::StreamExt;
 use receiver_codes::{HandoverCause, HealthFact, SessionReason};
 use receiver_policy::fill_marks;
 use receiver_policy::handover::HANDOVER;
-use receiver_ports::agency::{Events, Turn, TurnRoom};
+use receiver_ports::agency::{Events, SendAsk, SendRoom};
 use receiver_ports::http::PortFailure;
 
 use super::notices::{self, Voiced};
-use super::room::room_context;
 use crate::receiver::Receiver;
 use crate::{now_ms, rounds};
 
@@ -37,7 +36,7 @@ pub struct Handoff {
   pub text: String,
 }
 
-/// What a new session's first turn opens on: its predecessor's handoff, the receiver's transcript of it, or
+/// What a new session's first round opens on: its predecessor's handoff, the receiver's transcript of it, or
 /// nothing recovered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Note {
@@ -56,7 +55,7 @@ pub fn instruction(path: &Path) -> String {
   let path = path.display().to_string();
   let chat = &HANDOVER.chat;
 
-  format!("{}\n{}", chat.ask_marker, fill_marks(&chat.ask, &[("path", &path)]))
+  super::instructions::plain(&chat.tag, &fill_marks(&chat.ask, &[("path", &path)]), now_ms())
 }
 
 /// The handoff written at `path`, where it stands and is not empty, copied to the newest beside it.
@@ -79,25 +78,26 @@ pub fn read(path: &Path) -> Option<Handoff> {
   })
 }
 
-/// Whether the agency answered that the session is in a turn and takes no other until it ends.
+/// Whether the agency answered that the session is in a run and takes no other until it ends.
 pub fn busy(why: &PortFailure) -> bool {
   why.status() == Some(409)
 }
 
-/// The session's turn ended, as the agency's stream says, whether or not it was this asking's own turn; false
+/// The session's send ended, as the agency's stream says, whether or not it was this asking's own; false
 /// where the stream ended first.
 async fn waited(events: &mut Events, session: &str) -> bool {
   while let Some(read) = events.next().await {
     match read {
       Ok(event)
-        if event.kind == "turn.ended"
-          && event.data.get("session").and_then(serde_json::Value::as_str) == Some(session) =>
+        if event.kind == "session.changed"
+          && event.data.get("session").and_then(serde_json::Value::as_str) == Some(session)
+          && event.data.get("end").is_some() =>
       {
         return true;
       }
       Ok(_) => {}
       Err(why) => {
-        eprintln!("the agency's events failed while a handoff waited for {session}'s turn: {why}");
+        eprintln!("the agency's events failed while a handoff waited for {session}'s send: {why}");
 
         return false;
       }
@@ -107,17 +107,16 @@ async fn waited(events: &mut Events, session: &str) -> bool {
   false
 }
 
-/// The instruction a session about to be closed clean consolidates and folds by: its marker, with the rule in the
-/// room's block.
+/// The instruction a session about to be closed clean consolidates and folds by: one line of the system's own.
 pub fn clean_instruction() -> String {
-  format!("{}\n", HANDOVER.chat.clean_marker)
+  super::instructions::plain(&HANDOVER.chat.tag, &HANDOVER.chat.clean, now_ms())
 }
 
-/// The closing session asked one more turn to write its handoff file, waited on until the turn ends however long it
-/// takes; the file it wrote, where it stands and is not empty. A turn the session is already in is waited out on the
-/// agency's stream and the asking made again, so a handoff is not lost to a session that was working. A run that
-/// fails leaves whatever the file holds. The turn answers `chat_id`, carrying that room's block as every turn of a
-/// session across rooms does.
+/// The closing session asked one more send to write its handoff file, waited on until the send ends however long
+/// it takes; the file it wrote, where it stands and is not empty. A send the session is already in is waited out on
+/// the agency's stream and the asking made again, so a handoff is not lost to a session that was working. A send
+/// that fails leaves whatever the file holds. The send answers `chat_id`, carrying that room's block as every send
+/// of a session across rooms does.
 pub async fn ask(receiver: &Receiver, agent: &str, session: &str, chat_id: i64) -> Option<Handoff> {
   let folder = folder(receiver.data_root().path(), agent);
 
@@ -129,7 +128,7 @@ pub async fn ask(receiver: &Receiver, agent: &str, session: &str, chat_id: i64) 
 
   let path = folder.join(format!("{}.md", now_ms()));
 
-  closing_turn(receiver, agent, session, chat_id, instruction(&path)).await;
+  closing_send(receiver, agent, session, chat_id, instruction(&path)).await;
 
   let handed = read(&path);
 
@@ -140,78 +139,65 @@ pub async fn ask(receiver: &Receiver, agent: &str, session: &str, chat_id: i64) 
   handed
 }
 
-/// The closing session asked one more turn to consolidate its brain and tell it of the fold exactly as the handoff
-/// turn does, writing no handoff (docs/unified-bmo.md, 「Replacing the session」), waited on as that turn is.
+/// The closing session asked one more send to consolidate its brain and tell it of the fold exactly as the handoff
+/// send does, writing no handoff (docs/unified-bmo.md, 「Replacing the session」), waited on as that send is.
 pub async fn close_clean(receiver: &Receiver, agent: &str, session: &str, chat_id: i64) {
-  closing_turn(receiver, agent, session, chat_id, clean_instruction()).await;
+  closing_send(receiver, agent, session, chat_id, clean_instruction()).await;
 }
 
-// One more turn of a closing session, answering `chat_id` with that room's block, waited on until it ends however
-// long it takes: a turn the session is already in is waited out on the agency's stream and the asking made again.
-async fn closing_turn(receiver: &Receiver, agent: &str, session: &str, chat_id: i64, prompt: String) {
-  let room = match room_context(receiver, agent, chat_id, None).await {
-    Ok(room) => room,
-    Err(why) => {
-      eprintln!("{agent}: the closing turn's room {chat_id} could not be composed: {}", why.detail);
-
-      return;
-    }
-  };
-  let turn = Turn {
+// One more send of a closing session, answering `chat_id`, waited on until it ends however
+// long it takes: a send the session is already in is waited out on the agency's stream and the asking made again.
+async fn closing_send(receiver: &Receiver, agent: &str, session: &str, chat_id: i64, prompt: String) {
+  let send = SendAsk {
     session: session.to_owned(),
     prompt,
-    room: Some(TurnRoom {
-      chat_id,
-      text: room.text,
-      mark: room.mark,
-    }),
+    room: Some(SendRoom { chat_id }),
     via: None,
-    privileged: None,
     answers: vec![],
     began: Some(now_ms()),
-    round: Some(rounds::of_turn(chat_id)),
+    round: Some(rounds::of_round(chat_id)),
     files: vec![],
     key: None,
   };
   let agency = receiver.units().agency.clone();
-  // Whoever holds the agent's turn for this handoff waits on the agency from here on.
+  // Whoever holds the agent's round for this handoff waits on the agency from here on.
   let _at_agency = receiver.waits_on_agency(agent);
-  // And the handoff's own turn does, so an asking made from inside it is told apart from one in line.
+  // And the handoff's own send does, so an asking made from inside it is told apart from one in line.
   let _handing = receiver.handoff_waits_on_agency(agent);
 
-  // The stream is opened before the turn is tried: a turn that refuses this one ends after the refusal, and its
+  // The stream is opened before the send is tried: a send that refuses this one ends after the refusal, and its
   // end is what the asking waits on.
-  let mut ended = match agency.events(&["turn.ended"]).await {
+  let mut ended = match agency.events(&["session.changed"]).await {
     Ok(ended) => Some(ended),
     Err(why) => {
-      eprintln!("{agent}: the agency's events were not read for the closing turn: {why}");
+      eprintln!("{agent}: the agency's events were not read for the closing send: {why}");
 
       None
     }
   };
 
   loop {
-    match agency.turn(&turn).await {
+    match agency.send(&send).await {
       Ok(_) => break,
       Err(why) if busy(&why) => {
-        eprintln!("{agent}: session {session} is in a turn; the closing turn waits for it to end");
+        eprintln!("{agent}: session {session} is in a run; the closing send waits for it to end");
 
         let Some(ended) = ended.as_mut() else {
-          eprintln!("{agent}: the closing turn of session {session} was not waited on: no events are read");
+          eprintln!("{agent}: the closing send of session {session} was not waited on: no events are read");
 
           break;
         };
 
         if !waited(ended, session).await {
           eprintln!(
-            "{agent}: the closing turn of session {session} was not waited on: the stream ended first"
+            "{agent}: the closing send of session {session} was not waited on: the stream ended first"
           );
 
           break;
         }
       }
       Err(why) => {
-        eprintln!("{agent}: the closing turn of session {session} failed: {why}");
+        eprintln!("{agent}: the closing send of session {session} failed: {why}");
 
         break;
       }
@@ -219,24 +205,17 @@ async fn closing_turn(receiver: &Receiver, agent: &str, session: &str, chat_id: 
   }
 }
 
-/// The note a new session's first turn opens with, in the handover policy's lines.
+/// The note a new session's first round opens with: one line of the system's own, naming the handoff file where one
+/// stands and neither pasting it nor the transcript.
 pub fn carried_note(note: &Note) -> String {
   let chat = &HANDOVER.chat;
+  let words = match note {
+    Note::Handed(handoff) => fill_marks(&chat.handed, &[("path", &handoff.path.display().to_string())]),
+    Note::Carried(_) => chat.carried.clone(),
+    Note::Lost => chat.lost.clone(),
+  };
 
-  match note {
-    Note::Handed(handoff) => {
-      let path = handoff.path.display().to_string();
-      let block = fill_marks(&chat.handed, &[("path", &path), ("note", handoff.text.trim_end())]);
-
-      format!("{}\n{block}", chat.handed_marker)
-    }
-    Note::Carried(transcript) => {
-      let block = fill_marks(&chat.carried, &[("note", transcript.trim_end())]);
-
-      format!("{}\n{block}", chat.carried_marker)
-    }
-    Note::Lost => format!("{}\n{}", chat.lost_marker, chat.lost),
-  }
+  super::instructions::plain(&chat.tag, &words, now_ms())
 }
 
 /// The note a fresh session opens on where the session it replaced left no handoff: the transcript the receiver
@@ -269,9 +248,6 @@ pub async fn tell_lost(receiver: &Receiver, agent: &str, reason: SessionReason) 
       reason: reason.to_string(),
     }
     .to_string(),
-    intent: said.intent.clone(),
-    follow_up: None,
-    optional: false,
     kind: Some(said.kind.clone()),
     events: vec![],
     rides_ms: None,
@@ -288,15 +264,15 @@ pub async fn tell_lost(receiver: &Receiver, agent: &str, reason: SessionReason) 
 }
 
 /// The settings key a handoff written ahead of a fresh session the agency opens is kept under, until that session's
-/// first turn carries it (docs/unified-bmo.md, 「Replacing the session」).
+/// first round carries it (docs/unified-bmo.md, 「Replacing the session」).
 pub fn pending_key(agent: &str) -> String {
   format!("{agent}_handoff_pending")
 }
 
 // The agents whose handoff is being asked for now.
-type Turns = std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>;
+type Locks = std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>;
 
-static UNDER_WAY: std::sync::LazyLock<std::sync::Mutex<Turns>> = std::sync::LazyLock::new(Default::default);
+static UNDER_WAY: std::sync::LazyLock<std::sync::Mutex<Locks>> = std::sync::LazyLock::new(Default::default);
 
 /// An agent's handoff being asked for, held so a second asking for the same agent waits in line behind it, however
 /// long it takes. Dropped, it lets the next asking go.
@@ -305,9 +281,9 @@ pub struct Asking {
 }
 
 impl Asking {
-  /// The agent's turn to ask, once every asking for it ahead of this one has ended; none where an asking ahead
-  /// holds the line while its handoff turn waits on the agency, since the asking then comes from inside the very
-  /// handoff turn the one ahead waits on, and waiting in line behind it would never end.
+  /// The agent's round to ask, once every asking for it ahead of this one has ended; none where an asking ahead
+  /// holds the line while its handoff send waits on the agency, since the asking then comes from inside the very
+  /// handoff send the one ahead waits on, and waiting in line behind it would never end.
   pub async fn begin(receiver: &Receiver, agent: &str) -> Option<Self> {
     let line = UNDER_WAY
       .lock()
@@ -328,19 +304,19 @@ impl Asking {
 }
 
 /// The settings key the transcript of a session replaced while its agent was quiet is kept under where it wrote no
-/// handoff, until the fresh session's first turn carries it (docs/unified-bmo.md, 「Replacing the session」).
+/// handoff, until the fresh session's first round carries it (docs/unified-bmo.md, 「Replacing the session」).
 pub fn carried_key(agent: &str) -> String {
   format!("{agent}_transcript_pending")
 }
 
 /// The settings key the word that nothing of a replaced session was recovered is kept under, until the fresh
-/// session's first turn opens on it.
+/// session's first round opens on it.
 pub fn lost_key(agent: &str) -> String {
   format!("{agent}_handoff_lost")
 }
 
 /// The settings key the mark that an agent's session was asked to start clean is kept under, until the fresh
-/// session's first turn takes it: the agent's one session, or its session of `room` (docs/unified-bmo.md,
+/// session's first round takes it: the agent's one session, or its session of `room` (docs/unified-bmo.md,
 /// 「Replacing the session」).
 pub fn clean_key(agent: &str, room: Option<i64>) -> String {
   match room {
@@ -350,7 +326,7 @@ pub fn clean_key(agent: &str, room: Option<i64>) -> String {
 }
 
 /// The agent's next fresh session made to start clean: whatever was kept for it let go, and the mark kept that its
-/// first turn opens on no note — the agent's one session's, or its session of `room`'s.
+/// first round opens on no note — the agent's one session's, or its session of `room`'s.
 pub async fn keep_clean(receiver: &Receiver, agent: &str, room: Option<i64>) {
   let db = receiver.db();
 
@@ -376,7 +352,7 @@ pub async fn take_clean(receiver: &Receiver, agent: &str, room: Option<i64>) -> 
 }
 
 /// The note kept for an agent's next fresh session taken: the handoff where its file still stands, else the
-/// transcript kept for it, where the session the turn goes on is a fresh one; none otherwise. Taken either way, so a
+/// transcript kept for it, where the session the round goes on is a fresh one; none otherwise. Taken either way, so a
 /// session the agency resumed lets it go.
 pub async fn take_pending(receiver: &Receiver, agent: &str, fresh: bool) -> Option<Note> {
   let db = receiver.db();
@@ -402,7 +378,7 @@ pub async fn take_pending(receiver: &Receiver, agent: &str, fresh: bool) -> Opti
     .or_else(|| lost.map(|_| Note::Lost))
 }
 
-/// The note a session replaced while its agent was quiet left kept for the fresh session's first turn: the handoff's
+/// The note a session replaced while its agent was quiet left kept for the fresh session's first round: the handoff's
 /// path, or the transcript where it wrote none. Nothing recovered leaves nothing to keep.
 pub async fn keep_pending(receiver: &Receiver, agent: &str, note: &Note) {
   let db = receiver.db();

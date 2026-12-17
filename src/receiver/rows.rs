@@ -187,8 +187,8 @@ pub async fn save_message(
 ) -> Result<(), Fault> {
   run(
     db,
-    r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "image_path", "image_state", "transcript", "voice_seconds", "voice_state", "reply_to_message_id", "via", "album", "agent_name", "voice", "reader_account")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "image_path", "image_state", "transcript", "voice_seconds", "voice_state", "reply_to_message_id", "quoted_passage", "via", "album", "agent_name", "voice", "reader_account")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
        ON CONFLICT ("chat_id", "message_id") DO UPDATE SET "sender_id" = excluded."sender_id",
          "sender_name" = CASE WHEN excluded."agent_name" IS NULL AND "messages"."agent_name" IS NOT NULL
            THEN "messages"."sender_name" ELSE excluded."sender_name" END,
@@ -200,7 +200,8 @@ pub async fn save_message(
          "transcript" = COALESCE(excluded."transcript", "messages"."transcript"),
          "voice_seconds" = COALESCE(excluded."voice_seconds", "messages"."voice_seconds"),
          "voice_state" = COALESCE(excluded."voice_state", "messages"."voice_state"),
-         "reply_to_message_id" = excluded."reply_to_message_id", "via" = excluded."via", "album" = excluded."album",
+         "reply_to_message_id" = excluded."reply_to_message_id", "quoted_passage" = excluded."quoted_passage",
+         "via" = excluded."via", "album" = excluded."album",
          "agent_name" = COALESCE(excluded."agent_name", "messages"."agent_name"),
          "voice" = CASE WHEN excluded."agent_name" IS NULL THEN "messages"."voice" ELSE excluded."voice" END,
          "reader_account" = COALESCE(excluded."reader_account", "messages"."reader_account")"#,
@@ -217,6 +218,7 @@ pub async fn save_message(
       message.voice_seconds.into(),
       message.voice_state.clone().into(),
       message.reply_to_message_id.into(),
+      message.quoted_passage.clone().into(),
       message.via.clone().into(),
       message.album.into(),
       agent_name.into(),
@@ -226,6 +228,58 @@ pub async fn save_message(
   )
   .await
   .map(drop)
+}
+
+/// The words typed with a message's file, empty where none were.
+pub async fn save_caption(
+  db: &DatabaseConnection,
+  chat_id: i64,
+  message_id: i64,
+  caption: &str,
+) -> Result<(), Fault> {
+  run(
+    db,
+    r#"UPDATE "messages" SET "caption" = $1 WHERE "chat_id" = $2 AND "message_id" = $3"#,
+    vec![caption.into(), chat_id.into(), message_id.into()],
+  )
+  .await
+  .map(drop)
+}
+
+/// Where a message's file stands while none is kept: `gathering` on its way, `failed` where it cannot arrive, none
+/// otherwise.
+pub async fn set_file_state(
+  db: &DatabaseConnection,
+  chat_id: i64,
+  message_id: i64,
+  state: Option<&str>,
+) -> Result<(), Fault> {
+  run(
+    db,
+    r#"UPDATE "messages" SET "file_state" = $1 WHERE "chat_id" = $2 AND "message_id" = $3"#,
+    vec![state.map(str::to_owned).into(), chat_id.into(), message_id.into()],
+  )
+  .await
+  .map(drop)
+}
+
+/// The words a kept message is judged by for waking: those typed with its file where the row keeps them, else
+/// `text`.
+pub async fn wake_words(
+  db: &DatabaseConnection,
+  chat_id: i64,
+  message_id: i64,
+  text: &str,
+) -> Result<String, Fault> {
+  let row = one(
+    db,
+    r#"SELECT "caption" FROM "messages" WHERE "chat_id" = $1 AND "message_id" = $2"#,
+    vec![chat_id.into(), message_id.into()],
+  )
+  .await?;
+  let caption = row.map(|row| row.try_get::<Option<String>>("", "caption")).transpose()?.flatten();
+
+  Ok(caption.unwrap_or_else(|| text.to_owned()))
 }
 
 /// What a voice note's recording was heard as: its transcript, how long it ran and whether it could be heard.
@@ -269,6 +323,7 @@ fn inbound_of(row: &QueryResult, via: &str) -> Result<Inbound, DbErr> {
     voice_seconds: row.try_get("", "voice_seconds")?,
     voice_state: row.try_get("", "voice_state")?,
     reply_to_message_id: row.try_get("", "reply_to_message_id")?,
+    quoted_passage: row.try_get("", "quoted_passage")?,
     via: row.try_get::<Option<String>>("", "via")?.unwrap_or_else(|| via.to_owned()),
     reader_account: row.try_get("", "reader_account")?,
     mode: None,
@@ -312,7 +367,7 @@ pub async fn message(
 }
 
 // The rows of a room's record that are its conversation: every message but one of kind `thinking`, which the room
-// is shown and no turn is handed (docs/messages.md, 「A working turn's thinking」).
+// is shown and no round is handed (docs/messages.md, 「A working round's thinking」).
 const SPOKEN: &str = r#""kind" IS DISTINCT FROM 'thinking'"#;
 
 /// The room's latest messages, oldest first in the room's line: by when each was sent, and then by when it was
@@ -500,23 +555,6 @@ pub async fn shown_name(
       .transpose()?
       .filter(|name| !name.trim().is_empty()),
   )
-}
-
-/// The last message one sender left in the room, or nothing where they never spoke there.
-pub async fn last_from(
-  db: &DatabaseConnection,
-  chat_id: i64,
-  sender_id: i64,
-  via: &str,
-) -> Result<Option<Inbound>, Fault> {
-  let row = one(
-    db,
-    r#"SELECT * FROM "messages" WHERE "chat_id" = $1 AND "sender_id" = $2 ORDER BY "sent_at" DESC, "rowid" DESC LIMIT 1"#,
-    vec![chat_id.into(), sender_id.into()],
-  )
-  .await?;
-
-  Ok(row.map(|row| inbound_of(&row, via)).transpose()?)
 }
 
 /// The room's read position moved to a message.

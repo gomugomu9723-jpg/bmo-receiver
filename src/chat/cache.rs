@@ -1,8 +1,8 @@
-//! The road the room's turns stand on and what each session was opened against (docs/unified-bmo.md, 「Replacing
+//! The road the room's rounds stand on and what each session was opened against (docs/unified-bmo.md, 「Replacing
 //! the session」): kept in the receiver's own settings because the road outlives the session standing on it. A
-//! turn whose road moved or whose login is another goes out on a fresh session with the old one's note ahead of
-//! its words; a turn whose head moved, or that the owner asked to start afresh, goes on in the session as it
-//! stands and leaves the replacement owed, to be made once the agent is quiet; what a turn leaves is the road its
+//! round whose road moved or whose login is another goes out on a fresh session with the old one's note ahead of
+//! its words; a round whose head moved, or that the owner asked to start afresh, goes on in the session as it
+//! stands and leaves the replacement owed, to be made once the agent is quiet; what a round leaves is the road its
 //! session now stands on and the head it stood on.
 
 use std::sync::LazyLock;
@@ -18,7 +18,6 @@ use receiver_policy::handover::HANDOVER;
 use receiver_policy::providers::PROVIDERS;
 use receiver_ports::agency::SessionState;
 
-use super::sentinels::{is_skip, is_wait};
 use crate::store::{Fault, settings};
 use crate::{now_ms, run};
 
@@ -57,17 +56,14 @@ pub struct Route {
   pub transcript: Option<String>,
 }
 
-/// What the receiver knows of one session's cache between turns: the fingerprint of the head its last turn stood
-/// on, the reason the agency gave then for a changed prefix, the moment it was last seen, and whether a turn
+/// What the receiver knows of one session's cache between rounds: the fingerprint of the head its last round stood
+/// on, the reason the agency gave then for a changed prefix, the moment it was last seen, and whether a round
 /// resumed it and read nothing from the cache. A record kept before the head was fingerprinted holds none, and the
-/// next turn's head is taken as the one it stands on. `process` is the fingerprint of the block's rules for reading
-/// a turn as that turn carried them; a record that kept none has nothing to compare.
+/// next round's head is taken as the one it stands on.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CacheState {
   #[serde(default)]
   pub head: String,
-  #[serde(default)]
-  pub process: String,
   #[serde(default)]
   pub moved: Option<String>,
   pub at: i64,
@@ -75,35 +71,31 @@ pub struct CacheState {
 }
 
 /// The receiver's own measure of a session's head, where the agency names no reason for a changed prefix: the
-/// fingerprint of the fixed lines every round's turn is written in. A deployment that rewrites them moves it;
-/// nothing a room or a turn fills in does, so no turn's own composition is read for it.
+/// fingerprint of the fixed lines every round's send is written in. A deployment that rewrites them moves it;
+/// nothing a room or a send fills in does, so no send's own composition is read for it.
 pub fn composed_head() -> &'static str {
   &HEAD
 }
 
 static HEAD: LazyLock<String> = LazyLock::new(|| {
   let mut sections = vec![
-    format!("{:?}", CHAT_ROUND.header),
-    format!("{:?}", CHAT_ROUND.kinds),
-    format!("{:?}", CHAT_ROUND.blocks),
-    format!("{:?}", CHAT_ROUND.closing),
-    format!("{:?}", CHAT_ROUND.queue_line),
-    format!("{:?}", CHAT_ROUND.push),
     format!("{:?}", CHAT_ROUND.relay),
     format!("{:?}", CHAT_ROUND.handed),
     format!("{:?}", CHAT_ROUND.typed),
     format!("{:?}", CHAT_ROUND.voice),
-    format!("{:?}", CHAT_ROUND.supervisor),
-    format!("{:?}", CHAT_ROUND.notice),
     format!("{:?}", HANDOVER),
   ];
 
-  // `Instructions` carries clocks as well as lines; only the lines that stand in the room's block move the
-  // head.
-  sections.push(CHAT_ROUND.instructions.restarted_marker.clone());
-  sections.push(CHAT_ROUND.instructions.restarted_rule.clone());
+  // `Instructions` carries clocks as well as lines; only the fields of a quiet instruction's line move the head.
+  sections.push(format!("{:?}", CHAT_ROUND.line));
+  sections.push(format!("{:?}", CHAT_ROUND.shape));
+  sections.extend([
+    CHAT_ROUND.instructions.tag.clone(),
+    CHAT_ROUND.instructions.room.clone(),
+    CHAT_ROUND.instructions.again.clone(),
+  ]);
 
-  let lines = format!("{}\n{}", CHAT_ROUND.scope, sections.join("\n"));
+  let lines = sections.join("\n");
 
   format!("{:x}", Sha256::digest(lines.as_bytes()))
 });
@@ -125,9 +117,9 @@ async fn forget_setting(db: &DatabaseConnection, key: &str) -> Result<(), Fault>
   run(db, r#"DELETE FROM "settings" WHERE "key" = $1"#, vec![key.into()]).await.map(drop)
 }
 
-/// Why the road the room stands on is not one this turn may go on: another provider or model. A provider or model
+/// Why the road the room stands on is not one this round may go on: another provider or model. A provider or model
 /// the agency's state does not name — a state it could not answer while it restarts, or a session opened afresh
-/// and not yet through its first turn — says nothing of the road, so it moves nothing. A move of the effort or the
+/// and not yet through its first round — says nothing of the road, so it moves nothing. A move of the effort or the
 /// login is the agency's to find, which asks the session's handoff itself before it opens a fresh one
 /// (docs/unified-bmo.md, 「Replacing the session」).
 pub fn route_reason(held: &Route, provider: &str, model: &str) -> Option<SessionReason> {
@@ -138,12 +130,12 @@ pub fn route_reason(held: &Route, provider: &str, model: &str) -> Option<Session
   (held.provider != provider || held.model != model).then_some(SessionReason::Route)
 }
 
-/// Why the session this turn would resume may not be resumed as it stands: the owner's word, a road moved, a
-/// session opened before with no record of its head, a head moved, or the block's rules for reading a turn no
-/// longer the ones its last turn carried. A cache lifetime passed is no reason: the turn resumes the session and the
+/// Why the session this round would resume may not be resumed as it stands: the owner's word, a road moved, a
+/// session opened before with no record of its head, a head moved, or the block's rules for reading a round no
+/// longer the ones its last round carried. A cache lifetime passed is no reason: the round resumes the session and the
 /// provider reads its prefix again. `standing` is the agency's
-/// state of the session, read before the turn: whether it was ever opened, and why its prefix changed where the
-/// agency names it. Nothing of the turn's own composition is read (docs/unified-bmo.md, 「Replacing the session」).
+/// state of the session, read before the round: whether it was ever opened, and why its prefix changed where the
+/// agency names it. Nothing of the round's own composition is read (docs/unified-bmo.md, 「Replacing the session」).
 pub async fn reset_reason(
   db: &DatabaseConnection,
   agent: &str,
@@ -181,22 +173,15 @@ pub async fn reset_reason(
     return Ok(Some(SessionReason::Prefix));
   }
 
-  if !state.process.is_empty() && state.process != super::room::process_mark() {
-    return Ok(Some(SessionReason::Process));
-  }
-
   Ok(None)
 }
 
 /// Whether a replacement for this reason waits for the agent to be quiet rather than standing between a question
 /// and its answer (docs/unified-bmo.md, 「Replacing the session」). A session whose road moved, whose window is
-/// full or whose model was replaced on its own cannot take the turn, so it is replaced ahead of it; every other
-/// reason leaves the turn to go on in the session as it stands.
+/// full or whose model was replaced on its own cannot take the round, so it is replaced ahead of it; every other
+/// reason leaves the round to go on in the session as it stands.
 pub fn waits_for_quiet(reason: SessionReason) -> bool {
-  matches!(
-    reason,
-    SessionReason::Prefix | SessionReason::NoPrefix | SessionReason::Process | SessionReason::Asked
-  )
+  matches!(reason, SessionReason::Prefix | SessionReason::NoPrefix | SessionReason::Asked)
 }
 
 /// The replacement written down as owed for a reason: true where it was not owed before, false where it already
@@ -233,32 +218,33 @@ pub async fn settle_replacement(db: &DatabaseConnection, agent: &str) -> Result<
   forget_setting(db, &owed_key(agent)).await
 }
 
-/// Whether the agent's one session has outlived its cache (docs/bmo-window.md, 「The touch」): its last turn older
-/// than the lifetime its provider declares. A session with no record, or a provider declaring none, has not.
-pub async fn expired(db: &DatabaseConnection, agent: &str) -> bool {
-  let Some(route) = active_route(db, agent).await.ok().flatten() else {
-    return false;
+/// Whether the agent's one session has outlived its cache (docs/bmo-window.md, 「The touch」): its last round older
+/// than the lifetime its provider declares. A session with no record, or a provider declaring none, has not; a
+/// record that cannot be read is a fault, not a session that has not.
+pub async fn expired(db: &DatabaseConnection, agent: &str) -> Result<bool, Fault> {
+  let Some(route) = active_route(db, agent).await? else {
+    return Ok(false);
   };
   let Some(session) = route.session.as_deref() else {
-    return false;
+    return Ok(false);
   };
-  let Some(state) = settings::get(db, &state_key(agent, session))
-    .await
-    .ok()
-    .flatten()
-    .and_then(|held| serde_json::from_str::<CacheState>(&held).ok())
-  else {
-    return false;
+  let Some(held) = settings::get(db, &state_key(agent, session)).await? else {
+    return Ok(false);
   };
+  let state = serde_json::from_str::<CacheState>(&held).map_err(|why| {
+    Fault::new(format!("{agent}: the cache state of session {session} does not read: {why}"))
+  })?;
 
-  PROVIDERS
-    .provider(&route.provider)
-    .and_then(|found| found.lifetime_minutes())
-    .is_some_and(|lifetime| now_ms() - state.at >= lifetime as i64 * 60_000)
+  Ok(
+    PROVIDERS
+      .provider(&route.provider)
+      .and_then(|found| found.lifetime_minutes())
+      .is_some_and(|lifetime| now_ms() - state.at >= lifetime as i64 * 60_000),
+  )
 }
 
-/// Whether the head a session's last turn stood on has moved: the agency naming a reason for a changed prefix
-/// other than the one that turn kept, or, where it names none, the receiver's own head no longer the one kept. A
+/// Whether the head a session's last round stood on has moved: the agency naming a reason for a changed prefix
+/// other than the one that round kept, or, where it names none, the receiver's own head no longer the one kept. A
 /// record that kept no head has nothing to compare.
 pub fn head_moved(state: &CacheState, moved: Option<&str>) -> bool {
   match moved {
@@ -277,7 +263,7 @@ pub async fn spend_force(db: &DatabaseConnection, agent: &str) -> Result<(), Fau
   forget_setting(db, &force_key(agent)).await
 }
 
-/// What the receiver knew of a session's cache let go, as the session is replaced: the next turn starts its record.
+/// What the receiver knew of a session's cache let go, as the session is replaced: the next round starts its record.
 pub async fn forget_state(db: &DatabaseConnection, agent: &str, session: &str) -> Result<(), Fault> {
   forget_setting(db, &state_key(agent, session)).await
 }
@@ -320,7 +306,7 @@ fn transcript_of(agent: &str, chat_id: i64, previous: Option<String>, text: &str
   let kept = previous.unwrap_or_default();
   let text = text.trim();
 
-  if text.is_empty() || is_skip(text) || is_wait(text) {
+  if text.is_empty() {
     return (!kept.is_empty()).then_some(kept);
   }
 
@@ -336,16 +322,14 @@ fn transcript_of(agent: &str, chat_id: i64, previous: Option<String>, text: &str
   ))
 }
 
-/// What a turn leaves of its session: the room it answered, the road it went out on, the agency's reason for a
-/// changed prefix the session's state named after it, the fingerprint of the block's rules for reading a turn it
-/// carried, whether the turn judged a replacement before it went in, the session it resumed where it resumed one,
-/// what the run reported of the cache, and the words it answered with.
+/// What a round leaves of its session: the room it answered, the road it went out on, the agency's reason for a
+/// changed prefix the session's state named after it, whether the round judged a replacement before it went in, the
+/// session it resumed where it resumed one, what the run reported of the cache, and the words it answered with.
 #[derive(Debug, Clone)]
 pub struct Leaving {
   pub chat_id: i64,
   pub route: Route,
   pub moved: Option<String>,
-  pub process: String,
   pub judged: bool,
   pub resumed: Option<String>,
   pub cache_reads: Option<i64>,
@@ -353,9 +337,9 @@ pub struct Leaving {
   pub text: String,
 }
 
-/// What a turn leaves for the next: the head its session now stands on, whether it read the cache it should
-/// have, and the road the room is on. A turn that judged no replacement leaves the fingerprints as the last judged
-/// turn left them, so the next judged turn still finds what a deployment changed (docs/unified-bmo.md, 「Replacing
+/// What a round leaves for the next: the head its session now stands on, whether it read the cache it should
+/// have, and the road the room is on. A round that judged no replacement leaves the fingerprints as the last judged
+/// round left them, so the next judged round still finds what a deployment changed (docs/unified-bmo.md, 「Replacing
 /// the session」).
 pub async fn remember(db: &DatabaseConnection, agent: &str, leaving: &Leaving) -> Result<(), Fault> {
   if let Some(session) = &leaving.route.session {
@@ -367,7 +351,6 @@ pub async fn remember(db: &DatabaseConnection, agent: &str, leaving: &Leaving) -
     let kept = held.filter(|_| !leaving.judged);
     let state = CacheState {
       head: kept.as_ref().map_or_else(|| composed_head().to_owned(), |state| state.head.clone()),
-      process: kept.as_ref().map_or_else(|| leaving.process.clone(), |state| state.process.clone()),
       moved: kept.as_ref().map_or_else(|| leaving.moved.clone(), |state| state.moved.clone()),
       at: now_ms(),
       missed: missed

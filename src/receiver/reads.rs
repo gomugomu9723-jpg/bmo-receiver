@@ -48,6 +48,9 @@ pub struct Message {
   pub sent_at: i64,
   pub text: String,
   pub reply_to_message_id: Option<i64>,
+  /// The part of the answered message the reply quotes, where its sender chose it; none for a reply to the whole
+  /// message.
+  pub quoted_passage: Option<String>,
   pub agent_name: Option<String>,
   pub voice: Option<String>,
 }
@@ -62,6 +65,7 @@ impl Message {
       sent_at: row.try_get("", "sent_at")?,
       text: row.try_get("", "text")?,
       reply_to_message_id: row.try_get("", "reply_to_message_id")?,
+      quoted_passage: row.try_get("", "quoted_passage")?,
       agent_name: row.try_get("", "agent_name")?,
       voice: row.try_get("", "voice")?,
     })
@@ -82,7 +86,12 @@ pub struct Page {
   pub transcript: Option<String>,
   pub voice_seconds: Option<f64>,
   pub voice_state: Option<String>,
+  /// `gathering` while the message's file is on its way, `failed` where it cannot arrive, none otherwise.
+  pub file_state: Option<String>,
   pub reply_to_message_id: Option<i64>,
+  /// The part of the answered message the reply quotes, where its sender chose it; none for a reply to the whole
+  /// message.
+  pub quoted_passage: Option<String>,
   pub answer_seconds: Option<i64>,
   pub round: Option<String>,
   pub album: Option<i64>,
@@ -97,6 +106,8 @@ pub struct Page {
   pub kind: Option<String>,
   /// The fixed line a message of kind `fixed-line` was said from, its `code` and `fields`; none on any other.
   pub line: Option<Value>,
+  /// The place the message shares; none where it shares none.
+  pub place: Option<Value>,
   pub edited_at: Option<i64>,
   pub deleted_at: Option<i64>,
   pub pinned_at: Option<i64>,
@@ -140,7 +151,9 @@ impl Page {
       transcript: row.try_get("", "transcript")?,
       voice_seconds: row.try_get("", "voice_seconds")?,
       voice_state: row.try_get("", "voice_state")?,
+      file_state: row.try_get("", "file_state")?,
       reply_to_message_id: row.try_get("", "reply_to_message_id")?,
+      quoted_passage: row.try_get("", "quoted_passage")?,
       answer_seconds: row.try_get("", "answer_seconds")?,
       round: row.try_get("", "round")?,
       album: row.try_get("", "album")?,
@@ -153,6 +166,10 @@ impl Page {
         .try_get::<Option<String>>("", "line")
         .unwrap_or(None)
         .and_then(|line| serde_json::from_str(&line).ok()),
+      place: row
+        .try_get::<Option<String>>("", "place")
+        .unwrap_or(None)
+        .and_then(|place| serde_json::from_str(&place).ok()),
       edited_at: row.try_get("", "edited_at").unwrap_or(None),
       deleted_at: row.try_get("", "deleted_at").unwrap_or(None),
       pinned_at: row.try_get("", "pinned_at").unwrap_or(None),
@@ -184,6 +201,7 @@ impl Page {
       sent_at: self.sent_at,
       text: self.text.clone(),
       reply_to_message_id: self.reply_to_message_id,
+      quoted_passage: self.quoted_passage.clone(),
       agent_name: self.agent_name.clone(),
       voice: self.voice.clone(),
     }
@@ -326,15 +344,21 @@ pub async fn undelivered(
   .collect()
 }
 
-/// How many people other than its sender have read a message, every chat service of its room that told a count
-/// counted together; none where no service told one (docs/messages.md, 「Read counts」).
-pub async fn readers(db: &DatabaseConnection, chat_id: i64, message_id: i64) -> Result<Option<i64>, Fault> {
+/// How many people other than its sender have read a message, every chat service of its room that tells reads
+/// counted together; none where no service of the room tells one (docs/messages.md, 「Read counts」). `telling` is
+/// those services' keys, so a count a service told before it stopped telling reads counts for nothing.
+pub async fn readers(
+  db: &DatabaseConnection,
+  chat_id: i64,
+  message_id: i64,
+  telling: &[String],
+) -> Result<Option<i64>, Fault> {
   Ok(
     one(
       db,
       r#"SELECT CAST(SUM("readers") AS bigint) AS "readers" FROM "message_read_counts"
-         WHERE "chat_id" = $1 AND "message_id" = $2"#,
-      vec![chat_id.into(), message_id.into()],
+         WHERE "chat_id" = $1 AND "message_id" = $2 AND "provider" = ANY($3::text[])"#,
+      vec![chat_id.into(), message_id.into(), telling.to_vec().into()],
     )
     .await?
     .map(|row| row.try_get::<Option<i64>>("", "readers"))

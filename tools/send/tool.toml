@@ -1,8 +1,10 @@
 # The sends the agents make into rooms, each asking the running receiver for the send through its routes, as the
-# `bmo` commands doing the same sends ask it (docs/chat-mcp.md, 「How a call runs」): words handed to another room,
-# a picture or an album, a file or an album of files, a voice note, the round's own answer said aloud, a reaction,
-# a pin, a sticker and a fair draw. No entry puts words in a room: speak marks the round's answer, which the round
-# writes and its stages check, to go out as a voice note. Every entry is unbounded: a call ends with the receiver's answer, its connection
+# `bmo` commands doing the same sends ask it (docs/chat-mcp.md, 「How a call runs」): a line said into a room,
+# a picture or an album, a file or an album of files, a voice note, words said aloud, a reaction,
+# a pin, a sticker and a fair draw. Words go into a room only as a `say` of the agent's own round: the receiver
+# sends them straight into the room that round works in, and hands them for any other room — even one the
+# same agent answers — to that room's own session, which acts on them in its own round.
+# Every entry is unbounded: a call ends with the receiver's answer, its connection
 # failing or the bound its act gives the receiver passing, so the tool's `timeout`, which the manifest format asks
 # of every tool, bounds no call. The crate's own test holds every entry here to the Rust tool answering it.
 
@@ -18,7 +20,7 @@ timeout = 180
 [[entry]]
 namespace = "bmo"
 name = "say"
-description = "Hand words to another room, whose own round writes and reviews them as its message."
+description = "Say words into a room: straight only into the room this round answers. Any other room, even one you answer yourself, gets them through its own session, which acts on them in its own round; that is how work is handed to another room's session."
 manual = "say.md"
 input = "say.json"
 hints = { open_world = true }
@@ -54,7 +56,7 @@ shown = ["files", "caption"]
 [[entry]]
 namespace = "bmo"
 name = "voice"
-description = "Hand an OGG/Opus voice note from this machine to another room, whose own round sends it."
+description = "Send an OGG/Opus voice note from this machine: straight only into the room this round answers. Any other room, even one you answer yourself, gets it through its own session, which acts on it in its own round; that is how work is handed to another room's session."
 manual = "voice.md"
 input = "voice.json"
 hints = { open_world = true }
@@ -67,9 +69,19 @@ shown = ["path", "caption", "transcript"]
 [[entry]]
 namespace = "bmo"
 name = "speak"
-description = "Have this round's answer go out as a voice note in your own voice."
+description = "Say your own words aloud as a voice note in your own voice."
 manual = "speak.md"
 input = "speak.json"
+hints = { open_world = true }
+capabilities = ["room.tools"]
+unbounded = true
+
+[[entry]]
+namespace = "bmo"
+name = "brief"
+description = "Make a voice briefing for your own line: after saying a notice line in a notice round, call with `summary`; for a line to be read aloud with your own script, call in your own round with `full`. `text` is written as sentences spoken aloud, `emotion` is one of the voice's words, and a summary carries a one-line `title`."
+manual = "brief.md"
+input = "brief.json"
 hints = { open_world = true }
 capabilities = ["room.tools"]
 unbounded = true

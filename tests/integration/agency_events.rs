@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmo_receiver::chat::instructions::{Queued, queue};
-use bmo_receiver::chat::logins::{LOGIN_NOTICE, Logins};
 use bmo_receiver::chat::overtime::{self, Overtime};
 use bmo_receiver::chat::reset::{RESET, Reset, Resets, take};
 use bmo_receiver::data_root::DataRoot;
@@ -94,7 +93,6 @@ impl Heard {
       Arc::new(Resets::new(receiver.clone())),
       Arc::new(Reloads::new(receiver.clone(), places)),
       Arc::new(Rests::new(receiver.clone())),
-      Arc::new(Logins::new(receiver.clone())),
       Arc::new(Workers::new(receiver.clone())),
       Arc::new(Overtime::new(receiver.clone())),
       Arc::new(RoadChanges::new(receiver.clone())),
@@ -436,16 +434,17 @@ async fn a_closed_road_is_told_to_the_owner_once_its_command_set_apart_exactly_a
   assert_eq!(
     (rows[0].agent.as_str(), rows[0].chat_id, rows[0].rides),
     (AGENT, OWNER, 0),
-    "it opens the owner's turn"
+    "it opens the owner's round"
   );
-  assert!(
-    rows[0].text.lines().any(|line| line == command),
-    "the command stands whole on a line: {}",
-    rows[0].text
+  assert_eq!(
+    rows[0].text,
+    format!(
+      "No road of the role builder can answer now. Why each road could not: claude-code: the login is gone; \
+       deepseek: the balance is spent. The owner reopens it with `{command}`. The first road reopens by itself \
+       at 2030-03-17T17:46:40Z."
+    ),
+    "one line, the command whole in backticks"
   );
-  assert!(rows[0].text.contains("claude-code: the login is gone; deepseek: the balance is spent"));
-  assert!(rows[0].text.contains("2030-03-17T17:46:40Z"), "{}", rows[0].text);
-  assert!(rows[0].text.contains("character for character"));
 
   // A newer fact of the same role takes the place of one not yet told, so none is said twice.
   heard.session.told(
@@ -567,7 +566,7 @@ fn a_supervisors_road_is_named_as_the_supervisor_and_keyed_by_it() {
 }
 
 #[tokio::test]
-async fn the_deployment_resting_is_told_in_its_fixed_line_and_a_logins_end_in_the_agencys_words() {
+async fn the_deployment_resting_is_told_in_its_fixed_lines() {
   let heard = Heard::on().await;
 
   heard.session.told(
@@ -578,18 +577,16 @@ async fn the_deployment_resting_is_told_in_its_fixed_line_and_a_logins_end_in_th
     RESTING,
     json!({ "account": null, "kind": "outage", "until": 1_900_000_000, "notice": "down" }),
   );
-  heard.session.told(LOGIN_NOTICE, json!({ "account": "account-a", "login": "here", "stands": "ending", "leftMs": 60_000, "notice": "The login ends soon: run the login command." }));
-  until("three lines in the owner's chat", || async { heard.said().len() == 3 }).await;
+  until("two lines in the owner's chat", || async { heard.said().len() == 2 }).await;
 
   let said = heard.said();
 
   assert!(said[0].contains("rest-begins in en"), "{}", said[0]);
   assert!(said[1].contains("provider-down in en"), "{}", said[1]);
-  assert!(said[2].contains("The login ends soon: run the login command."), "{}", said[2]);
   assert!(heard.rows().await.is_empty(), "neither wakes a session");
 }
 
-// The owner's private chat's rest switch off keeps the rest's line from him; a login's end is told all the same.
+// The owner's private chat's rest switch off keeps the rest's line from him.
 #[tokio::test]
 async fn the_rest_switch_off_keeps_the_rests_line_from_the_owner() {
   let heard = Heard::on().await;
@@ -601,13 +598,17 @@ async fn the_rest_switch_off_keeps_the_rests_line_from_the_owner() {
     RESTING,
     json!({ "account": "account-a", "kind": "limit", "until": 1_900_000_000, "notice": "resting" }),
   );
-  heard.session.told(LOGIN_NOTICE, json!({ "account": "account-a", "login": "here", "stands": "ending", "leftMs": 60_000, "notice": "The login ends soon: run the login command." }));
-  until("the login's line in the owner's chat", || async { !heard.said().is_empty() }).await;
+  // A later fact of a role stands as the mark that the rest was handled.
+  heard.session.told(
+    ROAD_CHANGED,
+    json!({
+      "fact": "road-closed", "supervisor": null, "role": "builder",
+      "reasons": [{ "provider": "claude-code", "reason": "the login is gone" }],
+    }),
+  );
+  heard.kept("road-changed:role:builder", 1).await;
 
-  let said = heard.said();
-
-  assert_eq!(said.len(), 1, "{said:?}");
-  assert!(said[0].contains("The login ends soon"), "{}", said[0]);
+  assert!(heard.said().is_empty(), "{:?}", heard.said());
 }
 
 #[tokio::test]
@@ -615,7 +616,7 @@ async fn a_run_past_its_clock_is_an_order_withdrawn_where_its_ask_closes_before_
   let heard = Heard::on().await;
   let asked = |ask: i64, run: &str| {
     json!({
-      "ask": ask, "agent": "worker-a", "run": run, "what": "a job's turn", "startedAt": now_ms() - 600_000,
+      "ask": ask, "agent": "worker-a", "run": run, "what": "a job's send", "startedAt": now_ms() - 600_000,
       "boundMs": 300_000, "lastActivityAt": null, "lastActivity": null,
       "verb": "bmo-agency overtime",
     })
@@ -633,19 +634,28 @@ async fn a_run_past_its_clock_is_an_order_withdrawn_where_its_ask_closes_before_
   heard.kept("overtime:run-2", 1).await;
 
   assert_eq!((order[0].agent.as_str(), order[0].chat_id), (AGENT, OWNER));
-  assert!(order[0].text.contains("Ask: #5"));
-  assert!(order[0].text.contains("Clock: 5 minutes"));
-  assert!(order[0].text.contains("Last activity: nothing recorded"));
-  assert!(order[0].text.contains("nothing cuts it without your verdict"), "{}", order[0].text);
+  let text = &order[0].text;
+
+  assert!(!text.contains('\n'), "the order is one line: {text}");
   assert!(
-    order[0].text.contains("`bmo-agency overtime --keep 5 [--for <length>]"),
-    "{}",
-    order[0].text
+    text.starts_with(
+      "ask #5: the run run-1 of worker-a (a job's send) reached its clock; running for 10 minutes"
+    ),
+    "{text}"
   );
   assert!(
-    order[0].text.contains("`bmo-agency overtime --list`") && !order[0].text.contains("procedure"),
-    "the order carries its own judgement and names no procedure to read: {}",
-    order[0].text
+    text.ends_with(
+      "; clock 5 minutes; last activity nothing recorded; keep it with `bmo-agency overtime --keep 5` or cut it \
+       with `bmo-agency overtime --cut 5`; nothing is cut before a verdict"
+    ),
+    "{text}"
+  );
+  assert_eq!(
+    heard
+      .count(r#"SELECT 1 FROM "instructions" WHERE "kind" = 'overtime:run-1' AND "publisher" = 'job'"#)
+      .await,
+    1,
+    "the order is told as a job's"
   );
 
   // The second order has been handed to a round, which a closing no longer withdraws.
@@ -679,11 +689,7 @@ async fn a_brain_reload_tells_the_named_agents_sessions_in_the_named_rooms_by_a_
 
   assert_eq!(rows[0].chat_id, ALONE, "only a room holding the agent's session is told");
   assert_eq!((rows[0].rides, rows[0].ride_until), (2, None), "it rides any room's round, for good");
-  assert!(
-    rows[0].text.contains(&format!("[{}] (a reference document", whole.display())),
-    "{}",
-    rows[0].text
-  );
+  assert_eq!(rows[0].text, format!("documents updated: {}", whole.display()));
 }
 
 #[tokio::test]
@@ -702,9 +708,5 @@ async fn a_reload_naming_no_rooms_carries_a_shipped_documents_text_read_from_the
   let rows = heard.kept(&format!("reload:{AGENT}"), 1).await;
 
   assert_eq!(rows[0].chat_id, ALONE);
-  assert!(
-    rows[0].text.contains(&format!("[{document}]\nThe note as it stands now.")),
-    "{}",
-    rows[0].text
-  );
+  assert_eq!(rows[0].text, format!("documents updated: {document}"));
 }

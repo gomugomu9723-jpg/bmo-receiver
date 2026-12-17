@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use bmo_chat_client::{
-  AlbumItem, ChatCapability, ChatSend, ChatSendRequest, ChatVoice, ClientFailure, FileBody, FileItem,
+  AlbumItem, ChatCapability, ChatMention, ChatSend, ChatSendRequest, ChatVoice, ClientFailure, FileBody,
+  FileItem,
 };
 use receiver_client::UnsentFile;
 use receiver_codes::OwnerSendRefusal;
@@ -137,7 +138,7 @@ pub async fn listed(db: &DatabaseConnection, roads: &Roads, chat_id: i64) -> Res
 
   let mut providers: Vec<String> = held.into_iter().filter(|key| stands(roads, key)).collect();
 
-  if let Some(own) = roads.room_road(chat_id).await
+  if let Some(own) = roads.room_road(chat_id).await?
     && !providers.contains(&own)
   {
     providers.push(own);
@@ -217,7 +218,7 @@ pub async fn read_only(db: &DatabaseConnection, roads: &Roads, chat_id: i64) -> 
       continue;
     }
 
-    if !roads.reads_only(key, chat_id).await {
+    if !roads.reads_only(key, chat_id).await? {
       return Ok(false);
     }
 
@@ -291,10 +292,16 @@ impl Carried {
   /// Words, as a person or an agent said them, unfolded: a fold is asked by the send that carries one
   /// (docs/wake.md, 「Folds」).
   pub fn words(text: &str) -> Self {
+    Self::words_naming(text, Vec::new())
+  }
+
+  /// Words that name people: each mention is a span of the text, which a provider with real mentions makes one.
+  pub fn words_naming(text: &str, mentions: Vec<ChatMention>) -> Self {
     Self::Send(ChatSend::Text {
       text: text.to_owned(),
       silent: false,
       fold: false,
+      mentions,
     })
   }
 }
@@ -326,6 +333,9 @@ pub struct Delivery {
   /// The speaking agent's name tag with its line break, which its words carry where they go out in the owner's
   /// own account; none for a person's words.
   pub prefix: Option<String>,
+  /// The part of the message answered that the words quote: a service that declares `quote` takes it as the quote of
+  /// the answer, any other has it put before the words as a block quote (docs/api.md, 「Console rooms and accounts」).
+  pub quoted_passage: Option<String>,
 }
 
 /// One way a kept message goes to a chat service: the voice, the speaker and the account its sends name, and what has
@@ -601,6 +611,7 @@ pub fn file_sends(files: &[Weighed], caption: &str, limit: Option<u64>, takes: T
           text: caption.to_owned(),
           silent: false,
           fold: false,
+          mentions: Vec::new(),
         },
         files: vec![],
       },
@@ -969,9 +980,24 @@ pub async fn carry_act(
         continue;
       }
     };
-    let own = added::voice_in(roads, &key, chat_id).await;
+    let own = match added::voice_in(roads, &key, chat_id).await {
+      Ok(own) => own,
+      Err(why) => {
+        name(&key, Carriage::NoVoice(why));
 
-    if voice.is_none() || own == voice || roads.reads_only(&key, chat_id).await {
+        continue;
+      }
+    };
+    let reads_only = match roads.reads_only(&key, chat_id).await {
+      Ok(reads_only) => reads_only,
+      Err(why) => {
+        name(&key, Carriage::NoVoice(why));
+
+        continue;
+      }
+    };
+
+    if voice.is_none() || own == voice || reads_only {
       name(&key, Carriage::refused(&refused));
 
       continue;
@@ -1023,11 +1049,16 @@ pub async fn deliver(db: &DatabaseConnection, roads: &Roads, delivery: &Delivery
     }
   };
 
-  if !listed.chosen
-    && listed.providers.iter().all(|key| key == Road::Record.key())
-    && !roads.record_alone(chat_id).await
-  {
-    name("", Carriage::NoRoad);
+  if !listed.chosen && listed.providers.iter().all(|key| key == Road::Record.key()) {
+    match roads.record_alone(chat_id).await {
+      Ok(true) => {}
+      Ok(false) => name("", Carriage::NoRoad),
+      Err(why) => {
+        eprintln!("chat {chat_id}: {why}; nothing is carried to its providers");
+
+        return vec![];
+      }
+    }
   }
 
   for key in listed.providers {
@@ -1142,7 +1173,7 @@ async fn persons_way(roads: &Roads, key: &str, said_by: &SaidBy) -> Result<Optio
 async fn ways(roads: &Roads, key: &str, chat_id: i64, said_by: &SaidBy) -> Result<Vec<Way>, String> {
   let mut ways: Vec<Way> = persons_way(roads, key, said_by).await?.into_iter().collect();
 
-  if roads.reads_only(key, chat_id).await {
+  if roads.reads_only(key, chat_id).await? {
     return some_way(ways, "it reads the room in the owner's account alone");
   }
 
@@ -1157,7 +1188,7 @@ async fn ways(roads: &Roads, key: &str, chat_id: i64, said_by: &SaidBy) -> Resul
         SaidBy::Agent { account } => *account,
         _ => None,
       };
-      let voice = added::voice_in(roads, key, chat_id).await;
+      let voice = added::voice_in(roads, key, chat_id).await?;
 
       ways.push(Way {
         account: account.filter(|_| voice == Some(ChatVoice::HumanAvatar)),
@@ -1165,7 +1196,7 @@ async fn ways(roads: &Roads, key: &str, chat_id: i64, said_by: &SaidBy) -> Resul
       });
     }
     SaidBy::Room => {
-      ways.push(Way::voiced(added::voice_in(roads, key, chat_id).await));
+      ways.push(Way::voiced(added::voice_in(roads, key, chat_id).await?));
     }
   }
 
@@ -1205,6 +1236,47 @@ pub async fn typing(db: &DatabaseConnection, roads: &Roads, chat_id: i64, said_b
 
     let _ = roads.send(&key, service.as_ref(), &request).await;
   }
+}
+
+/// A text send that quotes a passage of the message it answers: handed to a service that declares `quote` as the
+/// request's own quoted passage, and put before the words as a block quote, one `> ` line to each line of the passage,
+/// for any other, with the words' mentions moved past what was put before them. A send of any other kind is as it was.
+pub fn quoting(send: ChatSend, passage: &str, natively: bool) -> (ChatSend, Option<String>) {
+  if natively {
+    return (send, Some(passage.to_owned()));
+  }
+
+  let ChatSend::Text {
+    text,
+    silent,
+    fold,
+    mentions,
+  } = send
+  else {
+    return (send, None);
+  };
+  let block: String = passage
+    .lines()
+    .map(|line| if line.is_empty() { ">\n".to_owned() } else { format!("> {line}\n") })
+    .collect();
+  let before = format!("{block}\n");
+  let shift = u32::try_from(before.encode_utf16().count()).unwrap_or(u32::MAX);
+
+  (
+    ChatSend::Text {
+      text: before + &text,
+      silent,
+      fold,
+      mentions: mentions
+        .into_iter()
+        .map(|mention| ChatMention {
+          offset: mention.offset.saturating_add(shift),
+          ..mention
+        })
+        .collect(),
+    },
+    None,
+  )
 }
 
 // What one way came to: how the service took the message, or that it refused the first send with a refusal the way
@@ -1287,6 +1359,14 @@ async fn carry(
         break;
       }
     };
+    let (send, quoted) = match &delivery.quoted_passage {
+      Some(passage) if at == 0 => {
+        let quotes = reply.is_some() && roads.facts(&Road::of(key)).await.can("quote");
+
+        quoting(send, passage, quotes)
+      }
+      _ => (send, None),
+    };
     let mut request = ChatSendRequest::new(chat_id, send);
 
     request.mode = way.voice;
@@ -1295,6 +1375,7 @@ async fn carry(
     request.prefix = delivery.prefix.clone();
     request.tag = Some(tag.to_string());
     request.reply_to_message_id = if at == 0 { reply } else { None };
+    request.quoted_passage = quoted;
 
     match roads.send(key, service, &request).await {
       Ok(sent) => {

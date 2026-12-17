@@ -258,8 +258,8 @@
               "null"
             ]
           },
-          "personalTurn": {
-            "description": "Whether the turn the named supervisor carries now answers this account's own words and nobody else's, which a\ntool of the person's own data acts on. Absent for a call naming no supervisor, which stands in no turn; a\ncaller finding it absent reads it as false.",
+          "personalRound": {
+            "description": "Whether the round the named supervisor carries now answers this account's own words and nobody else's, which a\ntool of the person's own data acts on. Absent for a call naming no supervisor, which stands in no round; a\ncaller finding it absent reads it as false.",
             "type": [
               "boolean",
               "null"
@@ -626,7 +626,7 @@
             ]
           },
           "began": {
-            "description": "The moment the asking turn took its words, in epoch milliseconds: a turn begun at or before its\nagent's reset point is refused.",
+            "description": "The moment the asking round took its words, in epoch milliseconds: a round begun at or before its\nagent's reset point is refused.",
             "format": "int64",
             "type": [
               "integer",
@@ -710,6 +710,18 @@
           "id",
           "takenAt",
           "set"
+        ],
+        "type": "object"
+      },
+      "AvatarMode": {
+        "description": "A room's avatar switch: whether an agent's words may go out in a person's own messenger account there.",
+        "properties": {
+          "avatarMode": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "avatarMode"
         ],
         "type": "object"
       },
@@ -1301,7 +1313,7 @@
         "type": "object"
       },
       "HandoverPending": {
-        "description": "A handover written for an agent's one session, which its next turn carries out: the agent, and the reason the\nreplacement goes by.",
+        "description": "A handover written for an agent's one session, which its next round carries out: the agent, and the reason the\nreplacement goes by.",
         "properties": {
           "agentName": {
             "type": "string"
@@ -1388,7 +1400,7 @@
         "oneOf": [
           {
             "const": "reply",
-            "description": "It answers something a room or the owner asked or set going, and opens the agent's turn by itself, on a\nsession past its cache lifetime too.",
+            "description": "It answers something a room or the owner asked or set going, and opens the agent's round by itself, on a\nsession past its cache lifetime too.",
             "type": "string"
           },
           {
@@ -1397,47 +1409,6 @@
             "type": "string"
           }
         ]
-      },
-      "InstructionChain": {
-        "description": "A row of a round's pipeline (docs/instruction.md, 「The round log」).",
-        "properties": {
-          "agentName": {
-            "description": "The supervisor's name, or `*` for the policy's default chain every supervisor follows until it sets one.",
-            "type": "string"
-          },
-          "source": {
-            "description": "`set` or `default`.",
-            "type": "string"
-          },
-          "stages": {
-            "description": "The chain's stage names, in the order they are asked once the message stands; empty runs no stage.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "agentName",
-          "stages",
-          "source"
-        ],
-        "type": "object"
-      },
-      "InstructionChainSet": {
-        "description": "A supervisor's chain set by the console.",
-        "properties": {
-          "stages": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "stages"
-        ],
-        "type": "object"
       },
       "InstructionRequest": {
         "description": "An instruction queued for an agent's session.",
@@ -1485,7 +1456,7 @@
           },
           "publisher": {
             "default": null,
-            "description": "The unit or source that published the row, kept with it and named in every turn it rides; a row naming none\nis read by the first word of its kind.",
+            "description": "The unit or source that published the row, kept with it and named in every round it rides; a row naming none\nis read by the first word of its kind.",
             "type": [
               "string",
               "null"
@@ -1493,7 +1464,7 @@
           },
           "ridesForGood": {
             "default": false,
-            "description": "Whether it rides its room's rounds for good, opening no turn of its own.",
+            "description": "Whether it rides its room's rounds for good, opening no round of its own.",
             "type": "boolean"
           },
           "ridesUntil": {
@@ -1567,47 +1538,6 @@
           "delivered"
         ],
         "type": "string"
-      },
-      "InstructionText": {
-        "description": "A stage of the catalogue: its name, its text and whether the console set the text; the policy's text of it where\nthe console set one for a supervisor and the policy holds it too, null for a stage the console added.",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "policyText": {
-            "default": null,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "source": {
-            "description": "`set` or `default`.",
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "text",
-          "source",
-          "policyText"
-        ],
-        "type": "object"
-      },
-      "InstructionTextSet": {
-        "description": "A question's text set by the console.",
-        "properties": {
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "type": "object"
       },
       "KeepMarks": {
         "description": "The body that marks a room's messages read into an agent's book.",
@@ -1710,6 +1640,42 @@
         },
         "required": [
           "line"
+        ],
+        "type": "object"
+      },
+      "KeptPlace": {
+        "description": "A place a message shares.",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latitude": {
+            "format": "double",
+            "type": "number"
+          },
+          "live": {
+            "description": "The sender shares where they are as they move.",
+            "type": "boolean"
+          },
+          "longitude": {
+            "format": "double",
+            "type": "number"
+          },
+          "title": {
+            "description": "The place's name, where the chat service names it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "latitude",
+          "longitude",
+          "live"
         ],
         "type": "object"
       },
@@ -1891,10 +1857,10 @@
         "type": "object"
       },
       "LineReading": {
-        "description": "A line's full reading: `making` while its script is written and the voice engine speaks it, `ready` once it\ncan be heard, and the engine's briefing, whose sound the engine serves.",
+        "description": "A line's full reading: `making` while the voice engine speaks it, `ready` once it can be heard, and the\nengine's briefing, whose sound the engine serves.",
         "properties": {
           "briefingId": {
-            "description": "Null while the line's agent is still writing its script.",
+            "description": "The engine's briefing of the line's full reading.",
             "format": "int64",
             "type": [
               "integer",
@@ -1974,7 +1940,7 @@
         "type": "object"
       },
       "Live": {
-        "description": "The live board: the process's turns, folds and each room's queued message.",
+        "description": "The live board: the process's rounds, folds and each room's queued message.",
         "properties": {
           "at": {
             "description": "Epoch milliseconds.",
@@ -1993,14 +1959,14 @@
             },
             "type": "array"
           },
-          "turns": {
+          "rounds": {
             "items": true,
             "type": "array"
           }
         },
         "required": [
           "at",
-          "turns",
+          "rounds",
           "compacting",
           "queued"
         ],
@@ -2168,6 +2134,14 @@
               "null"
             ]
           },
+          "fileState": {
+            "default": null,
+            "description": "Whether the message's file is on its way (`gathering`) or cannot arrive (`failed`); null on any other message.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/KeptFile"
@@ -2240,6 +2214,26 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeptPlace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The place the message shares; null where it shares none."
+          },
+          "quotedPassage": {
+            "default": null,
+            "description": "The part of the answered message the reply quotes, where its sender chose it; null for a reply to the whole\nmessage.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -2374,6 +2368,7 @@
           "pictures",
           "albumPictures",
           "replyToMessageId",
+          "quotedPassage",
           "answerSeconds",
           "round",
           "album",
@@ -2383,6 +2378,7 @@
           "voice",
           "kind",
           "line",
+          "place",
           "editedAt",
           "deletedAt",
           "pinnedAt",
@@ -2392,6 +2388,7 @@
           "transcript",
           "voiceSeconds",
           "voiceState",
+          "fileState",
           "files",
           "undelivered",
           "readCount"
@@ -2595,6 +2592,28 @@
         ],
         "type": "object"
       },
+      "Owner": {
+        "description": "`GET /owner`: the owner as a sender, the number every road knows him by, and every sender of his.",
+        "properties": {
+          "sender": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "senders": {
+            "description": "His number first, then the other senders linked to his account.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sender",
+          "senders"
+        ],
+        "type": "object"
+      },
       "OwnerSpoke": {
         "description": "Whether the person is the owner, and whether the owner spoke in the span.",
         "properties": {
@@ -2615,7 +2634,7 @@
         "description": "Why an agent with no account of its own in a room cannot answer it in the owner's account there.",
         "properties": {
           "code": {
-            "description": "`owner-voice-inactive`: the chat service's `human-avatar` mode does not stand active; `room-read-only`: its\nanswer for the room states modes without it.",
+            "description": "`owner-voice-inactive`: the chat service's `human-avatar` mode does not stand active; `room-read-only`: its\nanswer for the room states modes without it; `avatar-off`: the service allows it and the room's avatar switch\nis off.",
             "type": "string"
           },
           "label": {
@@ -2705,44 +2724,6 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/InstructionChain"
-            },
-            "type": "array"
-          },
-          "more": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "items",
-          "more"
-        ],
-        "type": "object"
-      },
-      "Page13": {
-        "description": "A page of a collection: its members, and whether anything stands past the last of them.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/InstructionText"
-            },
-            "type": "array"
-          },
-          "more": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "items",
-          "more"
-        ],
-        "type": "object"
-      },
-      "Page14": {
-        "description": "A page of a collection: its members, and whether anything stands past the last of them.",
-        "properties": {
-          "items": {
-            "items": {
               "$ref": "#/components/schemas/SupervisorRoom"
             },
             "type": "array"
@@ -2757,7 +2738,7 @@
         ],
         "type": "object"
       },
-      "Page15": {
+      "Page13": {
         "description": "A page of a collection: its members, and whether anything stands past the last of them.",
         "properties": {
           "items": {
@@ -3156,7 +3137,7 @@
         "type": "object"
       },
       "PipelineRound": {
-        "description": "One turn of a round, or its end.",
+        "description": "One send of a round, or its end.",
         "properties": {
           "agentName": {
             "type": "string"
@@ -3190,7 +3171,7 @@
             "type": "integer"
           },
           "kind": {
-            "description": "`supervisor` (the agent's own judgement before a round), `turn` (the round's own turn), `arrived` (the closing\ncheck), `audit` (the audit of the people the message answers) or `stage` (an instruction stage), or `end`.",
+            "description": "`round` (the round's own send) or `end`.",
             "type": "string"
           },
           "loaded": {
@@ -3207,16 +3188,16 @@
             "type": "integer"
           },
           "number": {
-            "description": "From 1, the round's own turn first and then the check of the words that arrived meanwhile, the audit and each\nstage in the order asked; 0 for the agent's own judgement before a round its open window alone let in.",
+            "description": "From 1: the round's own send, then the round's end.",
             "format": "int64",
             "type": "integer"
           },
           "outcome": {
-            "description": "`answered`, `send`, `no-verdict`, `skip` or `failed` for a turn or check, and `pass` for a check whose\nempty answer kept the message; `pass`, `revised` or `failed` for the audit and a stage; `message` or `skip`\nfor the end.",
+            "description": "`answered` or `failed` for the send, `message` for the end.",
             "type": "string"
           },
           "question": {
-            "description": "The row's name: the stage it ran, `arrived` for the closing check, `message` for the round's own turn.",
+            "description": "The row's name: `message` for the round's own send, empty for its end.",
             "type": "string"
           },
           "reads": {
@@ -3229,7 +3210,7 @@
           },
           "session": {
             "default": null,
-            "description": "On the end, the agency session the round's turn ran on, null where it ran on none; null on every other row.",
+            "description": "On the end, the agency session the round's send ran on, null where it ran on none; null on every other row.",
             "type": [
               "string",
               "null"
@@ -3237,7 +3218,7 @@
           },
           "versions": {
             "default": [],
-            "description": "On a turn's row whose turn spanned more than one turn of the agent's program, each of those turns' answers in\norder, the row's answer built from them; empty on every other row.",
+            "description": "On a send's row whose send spanned more than one round of the agent's program, each of those rounds' answers\nin order, the row's answer built from them; empty on every other row.",
             "items": {
               "$ref": "#/components/schemas/RoundVersion"
             },
@@ -3399,7 +3380,7 @@
         "type": "object"
       },
       "QueuedMessage": {
-        "description": "The message a room queued for a turn.",
+        "description": "The message a room queued for a round.",
         "properties": {
           "messageId": {
             "format": "int64",
@@ -3643,6 +3624,11 @@
             "description": "Whether the room was added from a chat service.",
             "type": "boolean"
           },
+          "avatarMode": {
+            "default": false,
+            "description": "Whether an agent's words may go out in a person's own messenger account in the room, its avatar switch.",
+            "type": "boolean"
+          },
           "brief": {
             "default": null,
             "description": "The room's brief, null where it has none.",
@@ -3678,8 +3664,22 @@
           },
           "ownProgram": {
             "default": false,
-            "description": "Whether the room keeps a program of its own, its supervisors' turns there going on a lane and a session of\nthe room's own.",
+            "description": "Whether the room keeps a program of its own, its supervisors' rounds there going on a lane and a session of\nthe room's own.",
             "type": "boolean"
+          },
+          "pair": {
+            "default": null,
+            "description": "The two people the room's last kept member list holds, where it holds exactly two, each with a sender\nnumber; null for a room of any other count or whose members were never kept. It is read off the store alone,\nso it names who a one-to-one is between and never asks the chat service.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "pinned": {
             "type": "boolean"
@@ -3745,7 +3745,9 @@
           "sealed",
           "ownProgram",
           "listed",
-          "brief"
+          "avatarMode",
+          "brief",
+          "pair"
         ],
         "type": "object"
       },
@@ -4405,7 +4407,7 @@
         "type": "object"
       },
       "RoundPipeline": {
-        "description": "What a round's turns wrote in the round log, row by row (docs/instruction.md, 「The round log」).",
+        "description": "What a round's sends wrote in the round log, row by row (docs/instruction.md, 「The round log」).",
         "properties": {
           "round": {
             "type": "string"
@@ -4434,7 +4436,7 @@
             ]
           },
           "how": {
-            "description": "`attached` (a piece of the turn's core that went in full), `held` (one that went as a mark, the session\nholding that version, or a piece the agent read again through the index at a version the session already\nheld) or `read` (a piece the agent read itself through the index during the round at a version new to it).",
+            "description": "`attached` (a piece of the send's core that went in full), `held` (one that went as a mark, the session\nholding that version, or a piece the agent read again through the index at a version the session already\nheld) or `read` (a piece the agent read itself through the index during the round at a version new to it).",
             "type": "string"
           },
           "memoryId": {
@@ -4457,14 +4459,14 @@
         "type": "object"
       },
       "RoundVersion": {
-        "description": "One answer of the program's turns a turn of the process spanned (docs/instruction.md, 「The round log」).",
+        "description": "One answer of the program's rounds a send of the process spanned (docs/instruction.md, 「The round log」).",
         "properties": {
           "opened": {
-            "description": "What opened that turn: `handed`, words handed over (the turn's own prompt or words pushed into it), or\n`program`, the program on its own (a background task's notice).",
+            "description": "What opened that round: `handed`, words handed over (the send's own prompt or words pushed into it), or\n`program`, the program on its own (a background task's notice).",
             "type": "string"
           },
           "text": {
-            "description": "That turn's answer as it wrote it.",
+            "description": "That round's answer as it wrote it.",
             "type": "string"
           }
         },
@@ -4540,7 +4542,7 @@
           },
           "input": true,
           "tool": {
-            "description": "The tool's name: `say`, `photo`, `file`, `voice`, `react`, `pin`, `sticker` or `random_draw`, or `speak`, a\nspoken talk asked by its words.",
+            "description": "The tool's name: `say`, `photo`, `file`, `voice`, `react`, `pin`, `sticker` or `random_draw`, `speak`, words\nsaid aloud, or a spoken talk asked by its words.",
             "type": "string"
           }
         },
@@ -4876,29 +4878,29 @@
       "Talk": {
         "description": "A talk's topic and what the owner says.",
         "properties": {
+          "messages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TalkMessage"
+            },
+            "type": "array"
+          },
           "said": {
             "type": "string"
           },
           "topic": {
             "description": "What the talk is about: `kind` names it, `heading` is its head paragraph and `fields` are the values its\nhead carries; a caller's own kind needs no code in the receiver."
-          },
-          "turns": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/TalkTurn"
-            },
-            "type": "array"
           }
         },
         "required": [
           "topic",
-          "turns",
+          "messages",
           "said"
         ],
         "type": "object"
       },
       "TalkAnswer": {
-        "description": "What a talk's turn answered.",
+        "description": "What a talk's message answered.",
         "properties": {
           "answer": {
             "type": [
@@ -4912,8 +4914,8 @@
         ],
         "type": "object"
       },
-      "TalkTurn": {
-        "description": "A turn of a talk.",
+      "TalkMessage": {
+        "description": "A message of a talk.",
         "properties": {
           "owner": {
             "type": "boolean"
@@ -5023,7 +5025,7 @@
     }
   },
   "info": {
-    "description": "The chat receiver: the rooms and their messages, the rules, rights and windows of each room, the envelope a turn goes out in, and the waking of the agents a room's words, a quiet instruction or a job's end calls for. Every route answers in the common wire format: camelCase keys, times as integers of epoch milliseconds, rooms, messages and people as signed 64-bit integers, lists as pages of items and more, and every failure as a non-2xx answer carrying code and error. The routes a chat provider hands messages over on stand under /chat, as bmo-chat's protocol states them.",
+    "description": "The chat receiver: the rooms and their messages, the rules, rights and windows of each room, the envelope a round goes out in, and the waking of the agents a room's words, a quiet instruction or a job's end calls for. Every route answers in the common wire format: camelCase keys, times as integers of epoch milliseconds, rooms, messages and people as signed 64-bit integers, lists as pages of items and more, and every failure as a non-2xx answer carrying code and error. The routes a chat provider hands messages over on stand under /chat, as bmo-chat's protocol states them.",
     "title": "bmo-receiver",
     "version": "0.0.0"
   },
@@ -5065,7 +5067,7 @@
             "description": "A refusal or failure: unauthorized, forbidden, bad-request, seeded-room, infrastructure, upstream-failed, failed"
           }
         },
-        "summary": "An account removed for good: each of its private rooms removed whole, its memberships of every other room and its record identity taken; what it took, by kind. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+        "summary": "An account removed for good: each of its private rooms removed whole, its memberships of every other room and its record identity taken; what it took, by kind. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
         "tags": [
           "Rooms"
         ],
@@ -5319,7 +5321,7 @@
             "description": "A refusal or failure: unauthorized, forbidden, bad-request, upstream-failed, failed"
           }
         },
-        "summary": "What an account's removal would take now, by kind, every kind named; nothing written. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+        "summary": "What an account's removal would take now, by kind, every kind named; nothing written. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
         "tags": [
           "Rooms"
         ],
@@ -5946,7 +5948,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, upstream-failed, stopping"
           }
         },
-        "summary": "A standing session, named as the agency names it, asked for its handoff file ahead of a fresh session, kept for that session's first turn.",
+        "summary": "A standing session, named as the agency names it, asked for its handoff file ahead of a fresh session, kept for that session's first round.",
         "tags": [
           "Handoffs"
         ],
@@ -6003,7 +6005,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, not-found, conflict, upstream-failed"
           }
         },
-        "summary": "An agent's one session asked to hand over at its next turn: it writes its handoff note and a fresh session opens on it.",
+        "summary": "An agent's one session asked to hand over at its next round: it writes its handoff note and a fresh session opens on it.",
         "tags": [
           "Handovers"
         ],
@@ -6098,299 +6100,6 @@
         "summary": "A hook the agency calls at a point of its work.",
         "tags": [
           "Hooks"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "bad-request",
-          "failed"
-        ]
-      }
-    },
-    "/instruction-stages": {
-      "get": {
-        "operationId": "instructionChains",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "agentName",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page12"
-                }
-              }
-            },
-            "description": "Answered."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, failed"
-          }
-        },
-        "summary": "Every row of the instruction stage table, the policy's and each supervisor's own; for a supervisor named, the one row it reads.",
-        "tags": [
-          "Instruction"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "failed"
-        ]
-      }
-    },
-    "/instruction-stages/{agentName}": {
-      "delete": {
-        "operationId": "removeInstructionChain",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "agentName",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Done; no content."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, not-found, failed"
-          }
-        },
-        "summary": "A supervisor's chain taken away, the supervisor reading the policy's again.",
-        "tags": [
-          "Instruction"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "not-found",
-          "failed"
-        ]
-      },
-      "put": {
-        "operationId": "setInstructionChain",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "agentName",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InstructionChainSet"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InstructionChain"
-                }
-              }
-            },
-            "description": "Answered."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, bad-request, failed"
-          }
-        },
-        "summary": "A supervisor's chain of instruction stages set by the console.",
-        "tags": [
-          "Instruction"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "bad-request",
-          "failed"
-        ]
-      }
-    },
-    "/instruction-texts": {
-      "get": {
-        "operationId": "instructionTexts",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "agentName",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page13"
-                }
-              }
-            },
-            "description": "Answered."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, failed"
-          }
-        },
-        "summary": "A supervisor's catalogue of questions, or the policy's alone where none is named.",
-        "tags": [
-          "Instruction"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "failed"
-        ]
-      }
-    },
-    "/instruction-texts/{agentName}/{name}": {
-      "delete": {
-        "operationId": "removeInstructionText",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "agentName",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Done; no content."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, not-found, conflict, failed"
-          }
-        },
-        "summary": "The console's text of a supervisor's question taken away.",
-        "tags": [
-          "Instruction"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "not-found",
-          "conflict",
-          "failed"
-        ]
-      },
-      "put": {
-        "operationId": "setInstructionText",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "agentName",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InstructionTextSet"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InstructionText"
-                }
-              }
-            },
-            "description": "Answered."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, bad-request, failed"
-          }
-        },
-        "summary": "A question's text set by the console for a supervisor.",
-        "tags": [
-          "Instruction"
         ],
         "x-codes": [
           "unauthorized",
@@ -6760,7 +6469,7 @@
             "description": "A refusal or failure: unauthorized, forbidden, bad-request, upstream-failed"
           }
         },
-        "summary": "An organisation unit's removal: nothing taken, since the receiver keys nothing by one. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+        "summary": "An organisation unit's removal: nothing taken, since the receiver keys nothing by one. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
         "tags": [
           "Rooms"
         ],
@@ -6816,7 +6525,7 @@
             "description": "A refusal or failure: unauthorized, forbidden, bad-request, upstream-failed"
           }
         },
-        "summary": "What an organisation unit's removal would take: nothing, since the receiver keys nothing by one. A platform administrator's alone, under the console's token with an Owner-Key the relation store names a platform administrator.",
+        "summary": "What an organisation unit's removal would take: nothing, since the receiver keys nothing by one. A platform administrator's alone, under the console's token, or a key holding removals, with an Owner-Key the relation store names a platform administrator.",
         "tags": [
           "Rooms"
         ],
@@ -6825,6 +6534,41 @@
           "forbidden",
           "bad-request",
           "upstream-failed"
+        ]
+      }
+    },
+    "/owner": {
+      "get": {
+        "operationId": "owner",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Owner"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, failed"
+          }
+        },
+        "summary": "The owner as a sender: the number every road knows him by.",
+        "tags": [
+          "Rooms"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "failed"
         ]
       }
     },
@@ -7607,7 +7351,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page15"
+                  "$ref": "#/components/schemas/Page13"
                 }
               }
             },
@@ -8933,6 +8677,81 @@
         ]
       }
     },
+    "/rooms/{roomId}/avatar-mode": {
+      "put": {
+        "operationId": "setAvatarMode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "by",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AvatarMode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarMode"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, not-room-leader, not-found, failed"
+          }
+        },
+        "summary": "Sets a room's avatar switch, whether an agent's words may go out in a person's own messenger account there, by an account that governs it.",
+        "tags": [
+          "Rooms"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "not-room-leader",
+          "not-found",
+          "failed"
+        ]
+      }
+    },
     "/rooms/{roomId}/brief": {
       "put": {
         "operationId": "setRoomBrief",
@@ -8987,7 +8806,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, private-room, failed"
           }
         },
-        "summary": "Sets a room's brief, which rides that room's turns alone, or takes it away with null.",
+        "summary": "Sets a room's brief, which rides that room's rounds alone, or takes it away with null.",
         "tags": [
           "Rooms"
         ],
@@ -10625,7 +10444,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, not-found, voiceless, unreachable, private-room, upstream-failed"
           }
         },
-        "summary": "A line's full reading, launched in the voice engine where none stands, answered as it stands there otherwise.",
+        "summary": "A line's full reading, made from the line's own words in the voice engine where none stands, answered as it stands there otherwise.",
         "tags": [
           "Voice briefing"
         ],
@@ -11031,7 +10850,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, private-room, failed"
           }
         },
-        "summary": "Sets whether a room keeps a program of its own: every supervisor's turns there go on a lane and a session of the room's own from its next turn.",
+        "summary": "Sets whether a room keeps a program of its own: every supervisor's rounds there go on a lane and a session of the room's own from its next round.",
         "tags": [
           "Rooms"
         ],
@@ -12761,7 +12580,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, failed"
           }
         },
-        "summary": "For a room and the rounds named, or its newest rounds where none is named, every row each round's instruction pipeline wrote.",
+        "summary": "For a room and the rounds named, or its newest rounds where none is named, every row each round's log wrote.",
         "tags": [
           "Rounds"
         ],
@@ -13007,7 +12826,7 @@
             "description": "A refusal or failure: unauthorized, forbidden, bad-request, not-found, conflict, upstream-failed, failed"
           }
         },
-        "summary": "A supervisor taken out, the rooms naming it handed to the agency as shared; a seeded supervisor, the default answerer and one a turn holds are refused.",
+        "summary": "A supervisor taken out, the rooms naming it handed to the agency as shared; a seeded supervisor, the default answerer and one a round holds are refused.",
         "tags": [
           "Supervisors"
         ],
@@ -13095,7 +12914,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page14"
+                  "$ref": "#/components/schemas/Page12"
                 }
               }
             },

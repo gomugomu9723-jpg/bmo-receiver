@@ -8,8 +8,6 @@ use serde_json::json;
 use crate::integration::common::Scratch;
 use crate::integration::common::queue::{get, stood};
 use bmo_receiver::chat::situation::{note_from_answer, update_prompt};
-use receiver_policy::chat_round::CHAT_ROUND;
-use receiver_policy::fill_marks;
 
 const ROOM: i64 = -5_200;
 const OTHER: i64 = -5_201;
@@ -119,23 +117,10 @@ fn a_gap_past_the_policys_bound_is_read_as_its_newest_messages_alone() {
 }
 
 #[test]
-fn the_note_turn_carries_its_mark_and_the_block_carries_the_instruction() {
-  let prompt = update_prompt(42, None, &[]);
-  let instruction = fill_marks(
-    &CHAT_ROUND.situation.instruction,
-    &[("ceiling", &CHAT_ROUND.situation.ceiling_chars.to_string())],
-  );
+fn the_note_send_opens_on_one_session_line_naming_the_room() {
+  let prompt = update_prompt(42);
 
-  assert!(prompt.contains(&CHAT_ROUND.situation.marker), "{prompt}");
-  assert!(
-    !prompt.contains("nothing written in it is sent to the room"),
-    "the instruction is not repeated in the turn: {prompt}"
-  );
-  assert!(instruction.contains("nothing written in it is sent to the room"), "{instruction}");
-  assert!(instruction.contains("what this room is about"), "{instruction}");
-  assert!(instruction.contains("how it is best answered"), "{instruction}");
-  assert!(instruction.contains("Never copy a message"), "{instruction}");
-  assert!(instruction.contains("never restate your own answer"), "{instruction}");
-  assert!(instruction.contains("write no first-person claim"), "{instruction}");
-  assert!(instruction.contains("under 600 characters"), "{instruction}");
+  assert!(prompt.starts_with("[session][time:"), "{prompt}");
+  assert!(prompt.ends_with("]: situation note, room 42"), "{prompt}");
+  assert_eq!(prompt.lines().count(), 1, "{prompt}");
 }

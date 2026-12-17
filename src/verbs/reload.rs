@@ -7,7 +7,7 @@
 //! A document in the brain is runtime data: it keeps its absolute path and is told from wherever this runs. A
 //! document that ships with the code is named relative to its tree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use futures_util::future::BoxFuture;
@@ -24,10 +24,6 @@ use crate::{Fault, all, now_ms, one, run};
 
 /// What `bmo reload` takes, as its refusal of a call naming no document says.
 pub const RELOAD_USAGE: &str = "usage: bmo reload --path <file> [--path <file>...] [--now]";
-
-// The tree's document directories a session relies on, relative to its root.
-const DOCUMENT_DIRS: [&str; 5] =
-  ["docs/lore", "prompts/persona", "prompts/rules", "prompts/platform", "prompts/agents"];
 
 // The rulebooks and the default answerer's own documents a chat session is given as its system prompt, the
 // platform's rulebooks the agency puts before the role of a supervisor of the platform administrator's among them.
@@ -47,13 +43,13 @@ const ROOMS_ROOT: &str = "rooms";
 const KNOWLEDGE_ROOT: &str = "knowledge";
 const PEOPLE_ROOT: &str = "people";
 
-const INLINE_FILE_CAP: usize = 6_000;
-const INLINE_TOTAL_CAP: usize = 20_000;
-
 /// How often a chat is told about changed documents at most, in seconds; what changes meanwhile gathers.
 pub const RELOAD_COOLDOWN_SECONDS: i64 = 3_600;
 
-const RELOAD_HEAD: &str = "Documents you rely on were updated";
+const RELOAD_HEAD: &str = "documents updated: ";
+
+// What joins the files a reload notice names.
+const RELOAD_JOINT: &str = ", ";
 
 // A reload notice's kind, beside the agent it is for: the one row a room holds of it for each agent at a time.
 const RELOAD_KIND: &str = "reload";
@@ -156,18 +152,6 @@ fn pathdiff(path: &Path, base: &Path) -> String {
   out.to_string_lossy().into_owned()
 }
 
-/// Of the repository-relative paths named, the documents a session relies on that ship with the code: these go
-/// live with the deployment and nowhere earlier.
-pub fn tree_documents(paths: &[String]) -> Vec<String> {
-  paths
-    .iter()
-    .filter(|path| {
-      path.ends_with(".md") && DOCUMENT_DIRS.iter().any(|dir| path.starts_with(&format!("{dir}/")))
-    })
-    .cloned()
-    .collect()
-}
-
 // What a tree document is classified by: the container every prompt document stands in dropped first.
 fn document_parts(path: &str) -> Vec<&str> {
   let parts: Vec<&str> = path.split('/').collect();
@@ -179,24 +163,17 @@ fn stem(file: &str) -> &str {
   file.strip_suffix(".md").unwrap_or(file)
 }
 
-/// Whether a document is a rulebook, one of the platform's, or one of the agents' own documents.
-pub fn is_agent_document(path: &str) -> bool {
-  matches!(document_parts(path).first(), Some(&"rules" | &"platform" | &"agents"))
-}
-
-/// Whether a document is part of a chat session's turn rather than its system prompt or something read with a
-/// tool: the session carries its new text on its next turn without being told.
-pub fn is_chat_turn_document(path: &str) -> bool {
+/// Whether a document is part of a chat session's round rather than its system prompt or something read with a
+/// tool: the session carries its new text on its next round without being told.
+pub fn is_chat_round_document(path: &str) -> bool {
   let joined = document_parts(path).join("/");
 
   joined.starts_with("persona/")
-    || joined == "agents/chat/owner.md"
-    || joined == "agents/chat/capabilities.md"
 }
 
 /// Whether a document is part of a chat session's own system prompt.
 pub fn is_chat_prompt_document(path: &str) -> bool {
-  if is_chat_turn_document(path) {
+  if is_chat_round_document(path) {
     return false;
   }
 
@@ -206,114 +183,18 @@ pub fn is_chat_prompt_document(path: &str) -> bool {
   CHAT_SYSTEM_DOCUMENTS.contains(&joined.as_str()) || CHAT_DOCUMENTS.contains(&joined.as_str())
 }
 
-/// Whether a document is a reference document, attached in full with the next turn that needs it once per
-/// session (docs/bmo-window.md, 「Loaded once per session」).
-pub fn loads_once(places: &Places, path: &str) -> bool {
-  if let Some(inside) = places.brain_relative(path) {
-    let parts: Vec<&str> = inside.split('/').collect();
-    let markdown = inside.ends_with(".md");
-
-    return markdown
-      && match parts.as_slice() {
-        [KNOWLEDGE_ROOT, _] => true,
-        [ROOMS_ROOT, chat, kind, _, ..] => {
-          let digits = chat.strip_prefix('-').unwrap_or(chat);
-
-          !digits.is_empty()
-            && digits.bytes().all(|byte| byte.is_ascii_digit())
-            && matches!(*kind, "rules" | "people")
-        }
-        [PEOPLE_ROOT, person, _, ..] => {
-          !person.is_empty() && person.bytes().all(|byte| byte.is_ascii_digit())
-        }
-        _ => false,
-      };
-  }
-
-  let path = path.replace('\\', "/");
-  let parts: Vec<&str> = path.split('/').collect();
-
-  path == "docs/lore/index.md"
-    || path == "docs/reference-index.md"
-    || matches!(parts.as_slice(), ["docs", "lore", "chunks", file] if file.ends_with(".md"))
-}
-
-/// The instruction a session gets: the changed files, each with its current text, so the session takes them as
-/// given without opening them. It rides a round opened for something else, so it asks for no answer of its own.
-pub fn reload_instruction(places: &Places, paths: &[String]) -> String {
-  let mut lines = vec![format!("{RELOAD_HEAD} ({}):", paths.len())];
-
-  lines.extend(paths.iter().map(|path| format!("- {path}")));
-  lines.extend(
-    [
-      "",
-      "Whatever you remember of these documents is stale. The text below is their current version: it outranks your memory of them, and where the two disagree the text below wins. Take it as given from here on, and where a file is only named, open it with the Read tool when you next need it.",
-      "Nothing about this needs saying in the room: answer whatever else this turn carries as you would without it, and where it carries nothing else, output exactly <<SKIP>>.",
-      "",
-      "DOCUMENTS:",
-    ]
-      .map(str::to_owned),
-  );
-
-  let mut budget = INLINE_TOTAL_CAP;
-
-  for path in paths {
-    if loads_once(places, path) {
-      lines.push(
-        format!(
-          "[{path}] (a reference document: its current version is attached in full with the next turn that needs it)"
-        ),
-      );
-      continue;
-    }
-
-    let Some(file) = places.file(path) else {
-      lines.push(format!(
-        "[{path}] (its current text is in a tree this service does not read; open it when you next need it)"
-      ));
-      continue;
-    };
-    let text = std::fs::read_to_string(&file).map(|whole| whole.trim().to_owned()).unwrap_or_default();
-
-    if text.is_empty() {
-      lines.push(format!("[{path}] (removed or empty)"));
-      continue;
-    }
-
-    let length = text.chars().count();
-
-    if length > INLINE_FILE_CAP || length > budget {
-      let at = if Path::new(path).is_absolute() {
-        String::new()
-      } else {
-        format!(" at {}", lexical(&file).display())
-      };
-
-      lines.push(format!("[{path}] (too long to include here; read the file{at})"));
-      continue;
-    }
-
-    budget -= length;
-    lines.push(format!("[{path}]"));
-    lines.push(text.to_owned());
-  }
-
-  lines.push("END OF DOCUMENTS".to_owned());
-  lines.join("\n")
+/// The instruction a session gets: the changed files, named on one line. It rides a round opened for something
+/// else, so it asks for no answer of its own, and it carries no document: where one is needed the session opens it.
+pub fn reload_instruction(paths: &[String]) -> String {
+  format!("{RELOAD_HEAD}{}", paths.join(RELOAD_JOINT))
 }
 
 /// The files a reload notice names, read back out of its text.
 pub fn reload_paths_of(instruction: &str) -> Vec<String> {
-  let mut lines = instruction.split('\n');
-
-  if !lines.next().is_some_and(|head| head.starts_with(RELOAD_HEAD)) {
-    return vec![];
-  }
-
-  lines
-    .take_while(|line| !line.is_empty())
-    .filter_map(|line| line.strip_prefix("- ").map(str::to_owned))
-    .collect()
+  instruction
+    .strip_prefix(RELOAD_HEAD)
+    .map(|paths| paths.split(RELOAD_JOINT).filter(|path| !path.is_empty()).map(str::to_owned).collect())
+    .unwrap_or_default()
 }
 
 /// The rooms holding a session, which alone have a memory of a document to go stale.
@@ -397,7 +278,6 @@ pub async fn chats_concerned(receiver: &Receiver, places: &Places, path: &str) -
 /// rather than waking one. Where the room's gathering is kept, the moment it was told is written.
 async fn tell_chat(
   receiver: &Receiver,
-  places: &Places,
   agent: &str,
   chat_id: i64,
   paths: &[String],
@@ -421,7 +301,7 @@ async fn tell_chat(
 
   every = distinct_paths(&every);
 
-  let text = reload_instruction(places, &every);
+  let text = reload_instruction(&every);
   let queued = Queued {
     kind: Some(&kind),
     sort: Some(RELOAD_SORT),
@@ -480,52 +360,6 @@ async fn last_told(db: &DatabaseConnection, chat_id: i64) -> Option<i64> {
     .map(|row| row.try_get::<i64>("", "at").unwrap_or_default())
 }
 
-/// Every room whose gathered changes have waited out the cooldown told them, each session once for a path two
-/// of its rooms both had waiting; the rooms told are answered. `now` is in epoch milliseconds.
-pub async fn flush_due(receiver: &Receiver, places: &Places, now: i64) -> Vec<i64> {
-  let db = receiver.db();
-  let waiting: Vec<i64> =
-    all(db, r#"SELECT DISTINCT "chat_id" FROM "reload_pending" ORDER BY "chat_id""#, vec![])
-      .await
-      .unwrap_or_default()
-      .iter()
-      .map(|row| row.try_get::<i64>("", "chat_id").unwrap_or_default())
-      .collect();
-  let mut told_session: HashMap<String, HashSet<String>> = HashMap::new();
-  let mut told: Vec<i64> = vec![];
-
-  for chat_id in waiting {
-    let last = last_told(db, chat_id).await;
-
-    if last.is_some_and(|last| now - last < RELOAD_COOLDOWN_SECONDS * 1_000) {
-      continue;
-    }
-
-    let already = told_session.entry(session_key(receiver, chat_id).await).or_default();
-    let paths: Vec<String> = take_pending(db, chat_id)
-      .await
-      .into_iter()
-      .filter(|path| already.insert(path.clone()))
-      .collect();
-
-    if !paths.is_empty() {
-      let _ = tell_chat(receiver, places, &receiver.default_answerer(), chat_id, &paths, now, true).await;
-      told.push(chat_id);
-    }
-  }
-
-  told
-}
-
-// The session a room's turns go to: the agent's own where one session is shared across rooms, the room's else.
-async fn session_key(receiver: &Receiver, chat_id: i64) -> String {
-  if unified_session(receiver, &receiver.default_answerer()).await {
-    receiver.default_answerer()
-  } else {
-    format!("chat:{chat_id}")
-  }
-}
-
 /// A reload as the receiver runs it: the documents named told to every session of the default answerer's they concern,
 /// and what the reload came to said. `given` are as the call gave them; `now` is in epoch milliseconds.
 pub async fn reload(
@@ -545,13 +379,13 @@ pub async fn reload(
   let mut by_room: Vec<(i64, Vec<String>)> = vec![];
 
   for path in &paths {
-    if is_chat_turn_document(path) {
+    if is_chat_round_document(path) {
       continue;
     }
 
     if is_chat_prompt_document(path) {
       said.push(format!(
-        "reload: {path} is part of a session's own system prompt; each reads it on its own next turn"
+        "reload: {path} is part of a session's own system prompt; each reads it on its own next round"
       ));
       continue;
     }
@@ -561,7 +395,7 @@ pub async fn reload(
     }
   }
 
-  said.extend(tell_rooms(receiver, places, &receiver.default_answerer(), by_room, now, immediate).await);
+  said.extend(tell_rooms(receiver, &receiver.default_answerer(), by_room, now, immediate).await);
   said
 }
 
@@ -587,7 +421,6 @@ fn gather(by_room: &mut Vec<(i64, Vec<String>)>, chat_id: i64, paths: &[String])
 /// within the hour and the reload is not due at once; what came of it, said.
 async fn tell_rooms(
   receiver: &Receiver,
-  places: &Places,
   agent: &str,
   by_room: Vec<(i64, Vec<String>)>,
   now: i64,
@@ -628,7 +461,7 @@ async fn tell_rooms(
 
     every = distinct_paths(&every);
 
-    let _ = tell_chat(receiver, places, agent, chat_id, &every, now, gathered).await;
+    let _ = tell_chat(receiver, agent, chat_id, &every, now, gathered).await;
     told.push(chat_id);
     said.push(format!(
       "reload: room {chat_id} told to re-read {}, with its next round",
@@ -719,7 +552,7 @@ pub async fn documents_moved(receiver: &Receiver, places: &Places, moved: &Moved
     gather(&mut by_room, *chat_id, &paths);
   }
 
-  tell_rooms(receiver, places, &agent, by_room, now, moved.now).await
+  tell_rooms(receiver, &agent, by_room, now, moved.now).await
 }
 
 /// The reloads as the service hears them on the agency's stream.

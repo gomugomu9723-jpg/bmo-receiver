@@ -1,7 +1,7 @@
-//! What a turn leaves of the session its room's turns go on, and what the round is written down as (docs/unified-
+//! What a round leaves of the session its room's rounds go on, and what the round is written down as (docs/unified-
 //! bmo.md, 「The one session」): the read position the conversation holds, the rooms the one shared session has
 //! answered, the launch the one shared session last stood on — which the touch of a quiet room reads — and the
-//! round's verdict, kept beside the room by the gate. The road a turn walked and what it spent are published by
+//! round's verdict, kept beside the room by the gate. The road a round walked and what it spent are published by
 //! the agency as `road-walked` and `usage-spent`, and the receiver writes neither.
 
 use receiver_policy::providers::Handover;
@@ -10,8 +10,6 @@ use serde_json::json;
 
 use super::conversation::{BoxFuture, Held, Noting, Reply, unified_session};
 use super::fold::{compact, hand_off, handover_of};
-use super::sentinels::{is_skip, is_wait};
-use crate::form::without_control_markers;
 use crate::receiver::Receiver;
 use crate::rounds;
 use crate::run as execute;
@@ -33,17 +31,12 @@ pub fn verdict_line(text: &str, limit: usize) -> String {
   String::from_utf16_lossy(&units)
 }
 
-/// The verdict a round's answer is written down under: an answer's words as the room would read them, with no
-/// control marker standing in them, and one that says nothing once they are out a skip.
+/// The verdict a round's answer is written down under: its first line, or `SKIP` where it says nothing.
 pub fn verdict_of(text: &str) -> String {
-  let said = without_control_markers(text);
-
-  if is_wait(text) {
-    "WAIT".to_owned()
-  } else if is_skip(text) || said.trim().is_empty() {
+  if text.trim().is_empty() {
     "SKIP".to_owned()
   } else {
-    format!("REPLY: {}", verdict_line(&said, VERDICT_CHARS))
+    format!("REPLY: {}", verdict_line(text, VERDICT_CHARS))
   }
 }
 
@@ -76,13 +69,12 @@ pub async fn judge(
   }
 }
 
-/// What a turn leaves of the session its room's turns go on: the launch the one shared session last stood on, and
+/// What a round leaves of the session its room's rounds go on: the launch the one shared session last stood on, and
 /// the room among the ones it has answered.
 pub async fn note_session(
   receiver: &Receiver,
   agent: &str,
   chat_id: i64,
-  privileged: bool,
   session: Option<&str>,
   tools_allowed: bool,
 ) -> Result<(), Fault> {
@@ -93,7 +85,6 @@ pub async fn note_session(
   let db = receiver.db();
   let launch = json!({
     "chatId": chat_id,
-    "privileged": privileged,
     "toolsAllowed": tools_allowed,
   });
 
@@ -133,9 +124,7 @@ impl Noting for Noter {
       let receiver = &self.receiver;
       let chat_id = held.chat_id;
 
-      if let Err(why) =
-        note_session(receiver, agent, chat_id, held.all_from_owner, reply.session.as_deref(), true).await
-      {
+      if let Err(why) = note_session(receiver, agent, chat_id, reply.session.as_deref(), true).await {
         eprintln!("chat {chat_id}: the session's launch: {}", why.detail);
       }
 
@@ -160,11 +149,24 @@ impl Noting for Noter {
     held: &'a Held,
   ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-      // A full session its provider hands over by its own note is replaced at its next turn, not folded.
-      if unified_session(receiver, agent).await && handover_of(receiver, agent).await == Handover::Handoff {
-        hand_off(receiver, agent).await;
+      // A full session its provider hands over by its own note is replaced at its next round, not folded.
+      if unified_session(receiver, agent).await {
+        match handover_of(receiver, agent).await {
+          Ok(Handover::Handoff) => {
+            hand_off(receiver, agent).await;
 
-        return;
+            return;
+          }
+          Ok(_) => {}
+          Err(why) => {
+            eprintln!(
+              "{agent}: the full session is neither handed over nor folded, its road did not read: {}",
+              why.detail
+            );
+
+            return;
+          }
+        }
       }
 
       compact(receiver, agent, chat_id, held.session.as_deref()).await;

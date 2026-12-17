@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::message_files::{inside, type_of};
 use super::writable::Writer;
-use super::{Answered, Refusal, Served, answered, query, read, refused, store};
+use super::{Answered, Refusal, Served, answered, query, read, refused, room_unread, store};
 use crate::accounts::{self, Privacy};
 use crate::data_root::room_path;
 use crate::receiver::listening::Standing;
@@ -151,7 +151,7 @@ pub async fn rooms(State(served): State<Served>) -> Answered {
   for room in listed {
     // The room's facts are read before its title, since an answer asked afresh carries the title its service
     // gives it now (docs/receiver.md, 「A room's title」).
-    receiver.roads().room_facts(room.chat_id).await;
+    receiver.roads().room_facts(room.chat_id).await.map_err(room_unread)?;
     let privacy = private.get(&room.chat_id).copied().unwrap_or(Privacy::Shared);
     let title = reads::title(db, room.chat_id).await.map_err(store)?;
     let supervisors = crate::receiver::figures::answerers(db, room.chat_id).await.map_err(store)?;
@@ -160,7 +160,11 @@ pub async fn rooms(State(served): State<Served>) -> Answered {
     let work = rows::KeptWorkRoom::of(room.chat_id, None, registered);
     let own_program = crate::roads::own_program::own_program(db, room.chat_id).await.map_err(store)?;
     let on_list = crate::roads::listed::listed(db, room.chat_id).await.map_err(store)?;
+    let avatar_mode = receiver.roads().avatar_on(room.chat_id).await;
     let brief = crate::roads::brief::brief(db, room.chat_id).await.map_err(store)?;
+    let pair = crate::receiver::wake::agents::kept_pair(&receiver, room.chat_id)
+      .await
+      .map_err(room_unread)?;
     let standing = Standing {
       allowed: listen_list.contains(&room.chat_id),
       denied: denied.contains(&room.chat_id),
@@ -184,7 +188,9 @@ pub async fn rooms(State(served): State<Served>) -> Answered {
       "sealed": privacy.sealed(),
       "ownProgram": own_program,
       "listed": on_list,
+      "avatarMode": avatar_mode,
       "brief": brief,
+      "pair": pair,
     }));
   }
 
@@ -269,7 +275,7 @@ pub async fn messages(State(served): State<Served>, Path(room): Path<i64>, raw: 
       }
 
       if asked.by.as_deref() != Some("any") {
-        let one_to_one = receiver.roads().room_facts(room).await.one_to_one();
+        let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
         kept.retain(|page| not_an_opening(one_to_one, page));
       }
 
@@ -298,6 +304,7 @@ fn listed(messages: Vec<reads::Message>) -> Vec<Value> {
         "pictures": [],
         "albumPictures": Value::Null,
         "replyToMessageId": message.reply_to_message_id,
+        "quotedPassage": message.quoted_passage,
         "answerSeconds": Value::Null,
         "round": Value::Null,
         "album": Value::Null,
@@ -307,6 +314,7 @@ fn listed(messages: Vec<reads::Message>) -> Vec<Value> {
         "voice": message.voice,
         "kind": Value::Null,
         "line": Value::Null,
+        "place": Value::Null,
         "editedAt": Value::Null,
         "deletedAt": Value::Null,
         "pinnedAt": Value::Null,
@@ -325,7 +333,7 @@ pub async fn day_start(State(served): State<Served>, Path(room): Path<i64>, raw:
   let asked = query::<DayStart>(raw)?;
   let receiver: Receiver = (*served.receiver).clone();
   let found = reads::from(receiver.db(), room, asked.from, DAY_LOOK).await.map_err(store)?;
-  let one_to_one = receiver.roads().room_facts(room).await.one_to_one();
+  let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
   let begins = found
     .iter()
     .filter(|page| not_an_opening(one_to_one, page))
@@ -370,7 +378,7 @@ pub async fn pictures(State(served): State<Served>, Path(room): Path<i64>, raw: 
     }
   }
 
-  let one_to_one = receiver.roads().room_facts(room).await.one_to_one();
+  let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
   let folder = room_path(&receiver.data_root().images(), room);
   let shown: Vec<reads::Page> = found.into_iter().filter(|page| not_an_opening(one_to_one, page)).collect();
   let (before, total) = reads::pictures_counted(db, room, shown.first().map(|page| page.message_id))
@@ -505,9 +513,12 @@ pub(super) async fn pages(
   kept: Vec<reads::Page>,
 ) -> Result<Vec<Value>, Fault> {
   let mut lines: Vec<Value> = vec![];
+  // Which services of the room tell reads is asked once for the page, not once for each message
+  // (`docs/messages.md`, 「Read counts」).
+  let telling = receiver.roads().telling_reads(room).await?;
 
   for page in kept {
-    lines.push(message_shape(receiver, room, &page).await?);
+    lines.push(message_shape_told(receiver, room, &page, &telling).await?);
   }
 
   Ok(lines)
@@ -520,6 +531,18 @@ pub(super) async fn message_shape(
   receiver: &Receiver,
   room: i64,
   page: &reads::Page,
+) -> Result<Value, Fault> {
+  let telling = receiver.roads().telling_reads(room).await?;
+
+  message_shape_told(receiver, room, page, &telling).await
+}
+
+// The one message shape, its read count counted over the services `telling` names.
+async fn message_shape_told(
+  receiver: &Receiver,
+  room: i64,
+  page: &reads::Page,
+  telling: &[String],
 ) -> Result<Value, Fault> {
   let files: Vec<Value> = reads::files(receiver.db(), room, page.message_id)
     .await?
@@ -559,7 +582,9 @@ pub(super) async fn message_shape(
     "transcript": page.transcript,
     "voiceSeconds": page.voice_seconds,
     "voiceState": page.voice_state,
+    "fileState": page.file_state,
     "replyToMessageId": page.reply_to_message_id,
+    "quotedPassage": page.quoted_passage,
     "answerSeconds": page.answer_seconds,
     "round": page.round,
     "album": page.album,
@@ -569,6 +594,7 @@ pub(super) async fn message_shape(
     "voice": page.voice,
     "kind": page.kind,
     "line": page.line,
+    "place": page.place,
     "editedAt": page.edited_at,
     "deletedAt": page.deleted_at,
     "pinnedAt": page.pinned_at,
@@ -576,7 +602,7 @@ pub(super) async fn message_shape(
     "forwardedFrom": forwarded_from(&page.forwarded),
     "situation": situation_json(page.situation.as_ref()),
     "undelivered": reads::undelivered(receiver.db(), room, page.message_id).await?,
-    "readCount": reads::readers(receiver.db(), room, page.message_id).await?,
+    "readCount": reads::readers(receiver.db(), room, page.message_id, telling).await?,
     "files": files,
   }))
 }

@@ -17,6 +17,15 @@ pub struct Health {
   pub version: String,
 }
 
+/// `GET /owner`: the owner as a sender, the number every road knows him by, and every sender of his.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Owner {
+  pub sender: i64,
+  /// His number first, then the other senders linked to his account.
+  pub senders: Vec<i64>,
+}
+
 /// `GET /accounts/{account}/private-room` and `GET /senders/{sender}/private-room`: a person's account and the
 /// private room that account keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -56,16 +65,24 @@ pub struct Room {
   pub private_of: Option<i64>,
   /// Whether the room is a private room whose account is not known yet, so no account writes in it.
   pub sealed: bool,
-  /// Whether the room keeps a program of its own, its supervisors' turns there going on a lane and a session of
+  /// Whether the room keeps a program of its own, its supervisors' rounds there going on a lane and a session of
   /// the room's own.
   #[serde(default)]
   pub own_program: bool,
   /// Whether the room stands on the console's room list; a room left off it belongs to another unit's screen.
   #[serde(default = "on_the_list")]
   pub listed: bool,
+  /// Whether an agent's words may go out in a person's own messenger account in the room, its avatar switch.
+  #[serde(default)]
+  pub avatar_mode: bool,
   /// The room's brief, null where it has none.
   #[serde(default)]
   pub brief: Option<String>,
+  /// The two people the room's last kept member list holds, where it holds exactly two, each with a sender
+  /// number; null for a room of any other count or whose members were never kept. It is read off the store alone,
+  /// so it names who a one-to-one is between and never asks the chat service.
+  #[serde(default)]
+  pub pair: Option<[i64; 2]>,
 }
 
 // A room in an answer that predates the field is listed.
@@ -178,6 +195,13 @@ pub struct Listed {
   pub listed: bool,
 }
 
+/// A room's avatar switch: whether an agent's words may go out in a person's own messenger account there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarMode {
+  pub avatar_mode: bool,
+}
+
 /// A room's brief: null where it has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -231,7 +255,8 @@ pub struct Answerer {
 #[serde(rename_all = "camelCase")]
 pub struct OwnerVoice {
   /// `owner-voice-inactive`: the chat service's `human-avatar` mode does not stand active; `room-read-only`: its
-  /// answer for the room states modes without it.
+  /// answer for the room states modes without it; `avatar-off`: the service allows it and the room's avatar switch
+  /// is off.
   pub code: String,
   /// The chat service's key.
   pub provider: String,
@@ -359,6 +384,10 @@ pub struct Message {
   #[serde(default)]
   pub album_pictures: Option<i64>,
   pub reply_to_message_id: Option<i64>,
+  /// The part of the answered message the reply quotes, where its sender chose it; null for a reply to the whole
+  /// message.
+  #[serde(default)]
+  pub quoted_passage: Option<String>,
   pub answer_seconds: Option<i64>,
   pub round: Option<String>,
   pub album: Option<i64>,
@@ -383,6 +412,9 @@ pub struct Message {
   /// On a message of kind `fixed-line`, the line it was said from; null on any other.
   #[serde(default)]
   pub line: Option<KeptFixedLine>,
+  /// The place the message shares; null where it shares none.
+  #[serde(default)]
+  pub place: Option<KeptPlace>,
   /// When the record kept an edit of the message, in epoch milliseconds.
   #[serde(default)]
   pub edited_at: Option<i64>,
@@ -411,6 +443,9 @@ pub struct Message {
   /// Whether a voice note was heard (`heard`) or could not be (`failed`); null on any other message.
   #[serde(default)]
   pub voice_state: Option<String>,
+  /// Whether the message's file is on its way (`gathering`) or cannot arrive (`failed`); null on any other message.
+  #[serde(default)]
+  pub file_state: Option<String>,
   pub files: Vec<KeptFile>,
   /// The chat services a message said on this side did not go to, each with why; empty on any other message.
   #[serde(default)]
@@ -431,6 +466,20 @@ pub struct Message {
 pub struct KeptFixedLine {
   pub code: String,
   pub fields: serde_json::Map<String, Value>,
+}
+
+/// A place a message shares.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KeptPlace {
+  pub latitude: f64,
+  pub longitude: f64,
+  /// The sender shares where they are as they move.
+  pub live: bool,
+  /// The place's name, where the chat service names it.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub title: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub address: Option<String>,
 }
 
 /// One chat service that did not carry a message or an act on one: its key, empty where no road of the room carries
@@ -1303,14 +1352,14 @@ pub struct InstructionRequest {
   pub agent_only: bool,
   #[serde(default)]
   pub rides_until: Option<i64>,
-  /// Whether it rides its room's rounds for good, opening no turn of its own.
+  /// Whether it rides its room's rounds for good, opening no round of its own.
   #[serde(default)]
   pub rides_for_good: bool,
   #[serde(default)]
   pub via: Option<String>,
   #[serde(default)]
   pub run: Option<i64>,
-  /// The unit or source that published the row, kept with it and named in every turn it rides; a row naming none
+  /// The unit or source that published the row, kept with it and named in every round it rides; a row naming none
   /// is read by the first word of its kind.
   #[serde(default)]
   pub publisher: Option<String>,
@@ -1324,7 +1373,7 @@ pub struct InstructionRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstructionCause {
-  /// It answers something a room or the owner asked or set going, and opens the agent's turn by itself, on a
+  /// It answers something a room or the owner asked or set going, and opens the agent's round by itself, on a
   /// session past its cache lifetime too.
   Reply,
   /// A record for the agent alone that nobody waits on, which waits for a round something else opens where the
@@ -1379,8 +1428,8 @@ pub struct Holding {
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
   pub asker: Asker,
-  /// The tool's name: `say`, `photo`, `file`, `voice`, `react`, `pin`, `sticker` or `random_draw`, or `speak`, a
-  /// spoken talk asked by its words.
+  /// The tool's name: `say`, `photo`, `file`, `voice`, `react`, `pin`, `sticker` or `random_draw`, `speak`, words
+  /// said aloud, or a spoken talk asked by its words.
   pub tool: String,
   pub input: Value,
 }
@@ -1395,7 +1444,7 @@ pub struct Asker {
   pub via: Option<String>,
   #[serde(default)]
   pub agent_name: Option<String>,
-  /// The moment the asking turn took its words, in epoch milliseconds: a turn begun at or before its
+  /// The moment the asking round took its words, in epoch milliseconds: a round begun at or before its
   /// agent's reset point is refused.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub began: Option<i64>,
@@ -1418,10 +1467,10 @@ pub struct SendAnswer {
   pub handed: Option<i64>,
 }
 
-/// A turn of a talk.
+/// A message of a talk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct TalkTurn {
+pub struct TalkMessage {
   pub owner: bool,
   pub text: String,
 }
@@ -1467,7 +1516,7 @@ pub struct HandoverAsked {
   pub by: Option<i64>,
 }
 
-/// A handover written for an agent's one session, which its next turn carries out: the agent, and the reason the
+/// A handover written for an agent's one session, which its next round carries out: the agent, and the reason the
 /// replacement goes by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1527,13 +1576,13 @@ pub struct VoiceBriefingSwitch {
   pub autoplay: Option<bool>,
 }
 
-/// A line's full reading: `making` while its script is written and the voice engine speaks it, `ready` once it
-/// can be heard, and the engine's briefing, whose sound the engine serves.
+/// A line's full reading: `making` while the voice engine speaks it, `ready` once it can be heard, and the
+/// engine's briefing, whose sound the engine serves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LineReading {
   pub state: String,
-  /// Null while the line's agent is still writing its script.
+  /// The engine's briefing of the line's full reading.
   pub briefing_id: Option<i64>,
 }
 
@@ -1545,11 +1594,11 @@ pub struct Talk {
   /// head carries; a caller's own kind needs no code in the receiver.
   pub topic: Value,
   #[serde(default)]
-  pub turns: Vec<TalkTurn>,
+  pub messages: Vec<TalkMessage>,
   pub said: String,
 }
 
-/// What a talk's turn answered.
+/// What a talk's message answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TalkAnswer {
@@ -1647,11 +1696,11 @@ pub struct ActingAccount {
   pub account: i64,
   /// Whether the relation store names the account a platform administrator.
   pub administrator: bool,
-  /// Whether the turn the named supervisor carries now answers this account's own words and nobody else's, which a
-  /// tool of the person's own data acts on. Absent for a call naming no supervisor, which stands in no turn; a
+  /// Whether the round the named supervisor carries now answers this account's own words and nobody else's, which a
+  /// tool of the person's own data acts on. Absent for a call naming no supervisor, which stands in no round; a
   /// caller finding it absent reads it as false.
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub personal_turn: Option<bool>,
+  pub personal_round: Option<bool>,
   /// The folders that are this account's own ground on this machine: its isolation home, the work folder of
   /// every agent it owns, and the kept files, the pictures and the outbox of every room it stands in.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1830,7 +1879,7 @@ pub struct OpeningText {
   pub text: String,
 }
 
-/// What a round's turns wrote in the round log, row by row (docs/instruction.md, 「The round log」).
+/// What a round's sends wrote in the round log, row by row (docs/instruction.md, 「The round log」).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundPipeline {
@@ -1838,25 +1887,21 @@ pub struct RoundPipeline {
   pub rows: Vec<PipelineRound>,
 }
 
-/// One turn of a round, or its end.
+/// One send of a round, or its end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineRound {
   pub id: i64,
   pub agent_name: String,
-  /// From 1, the round's own turn first and then the check of the words that arrived meanwhile, the audit and each
-  /// stage in the order asked; 0 for the agent's own judgement before a round its open window alone let in.
+  /// From 1: the round's own send, then the round's end.
   pub number: i64,
-  /// The row's name: the stage it ran, `arrived` for the closing check, `message` for the round's own turn.
+  /// The row's name: `message` for the round's own send, empty for its end.
   pub question: String,
-  /// `supervisor` (the agent's own judgement before a round), `turn` (the round's own turn), `arrived` (the closing
-  /// check), `audit` (the audit of the people the message answers) or `stage` (an instruction stage), or `end`.
+  /// `round` (the round's own send) or `end`.
   pub kind: String,
   pub answer_chars: i64,
   pub changed: bool,
-  /// `answered`, `send`, `no-verdict`, `skip` or `failed` for a turn or check, and `pass` for a check whose
-  /// empty answer kept the message; `pass`, `revised` or `failed` for the audit and a stage; `message` or `skip`
-  /// for the end.
+  /// `answered` or `failed` for the send, `message` for the end.
   pub outcome: String,
   pub detail: Option<String>,
   pub answer: Option<String>,
@@ -1866,26 +1911,26 @@ pub struct PipelineRound {
   /// On the end, what the round read from the brain; empty on every other row.
   #[serde(default)]
   pub reads: Vec<RoundRead>,
-  /// On the end, the agency session the round's turn ran on, null where it ran on none; null on every other row.
+  /// On the end, the agency session the round's send ran on, null where it ran on none; null on every other row.
   #[serde(default)]
   pub session: Option<String>,
   /// On the end, how many pieces the room's earlier rounds of the same session read in full (`attached` or
   /// `read`), 0 for a session's first round in the room or a round on no session; null on every other row.
   #[serde(default)]
   pub loaded: Option<i64>,
-  /// On a turn's row whose turn spanned more than one turn of the agent's program, each of those turns' answers in
-  /// order, the row's answer built from them; empty on every other row.
+  /// On a send's row whose send spanned more than one round of the agent's program, each of those rounds' answers
+  /// in order, the row's answer built from them; empty on every other row.
   #[serde(default)]
   pub versions: Vec<RoundVersion>,
 }
 
-/// One answer of the program's turns a turn of the process spanned (docs/instruction.md, 「The round log」).
+/// One answer of the program's rounds a send of the process spanned (docs/instruction.md, 「The round log」).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundVersion {
-  /// That turn's answer as it wrote it.
+  /// That round's answer as it wrote it.
   pub text: String,
-  /// What opened that turn: `handed`, words handed over (the turn's own prompt or words pushed into it), or
+  /// What opened that round: `handed`, words handed over (the send's own prompt or words pushed into it), or
   /// `program`, the program on its own (a background task's notice).
   pub opened: String,
 }
@@ -1900,58 +1945,19 @@ pub struct RoundRead {
   /// The brain memory it is, where it is one.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub memory_id: Option<i64>,
-  /// `attached` (a piece of the turn's core that went in full), `held` (one that went as a mark, the session
+  /// `attached` (a piece of the send's core that went in full), `held` (one that went as a mark, the session
   /// holding that version, or a piece the agent read again through the index at a version the session already
   /// held) or `read` (a piece the agent read itself through the index during the round at a version new to it).
   pub how: String,
 }
 
-/// A row of a round's pipeline (docs/instruction.md, 「The round log」).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InstructionChain {
-  /// The supervisor's name, or `*` for the policy's default chain every supervisor follows until it sets one.
-  pub agent_name: String,
-  /// The chain's stage names, in the order they are asked once the message stands; empty runs no stage.
-  pub stages: Vec<String>,
-  /// `set` or `default`.
-  pub source: String,
-}
-
-/// A supervisor's chain set by the console.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InstructionChainSet {
-  pub stages: Vec<String>,
-}
-
-/// A stage of the catalogue: its name, its text and whether the console set the text; the policy's text of it where
-/// the console set one for a supervisor and the policy holds it too, null for a stage the console added.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InstructionText {
-  pub name: String,
-  pub text: String,
-  /// `set` or `default`.
-  pub source: String,
-  #[serde(default)]
-  pub policy_text: Option<String>,
-}
-
-/// A question's text set by the console.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InstructionTextSet {
-  pub text: String,
-}
-
-/// The live board: the process's turns, folds and each room's queued message.
+/// The live board: the process's rounds, folds and each room's queued message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Live {
   /// Epoch milliseconds.
   pub at: i64,
-  pub turns: Vec<Value>,
+  pub rounds: Vec<Value>,
   pub compacting: Vec<Compacting>,
   pub queued: Vec<QueuedMessage>,
 }
@@ -1965,7 +1971,7 @@ pub struct Compacting {
   pub since: i64,
 }
 
-/// The message a room queued for a turn.
+/// The message a room queued for a round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedMessage {
@@ -1990,22 +1996,6 @@ pub struct PublishedEvent {
 #[serde(rename_all = "camelCase")]
 pub struct HookAnswer {
   pub answer: Value,
-}
-
-/// What a room's removal would do, answered by `DELETE /rooms/{roomId}?dryRun=true`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RemovalPreview {
-  pub room: i64,
-  pub refused: Option<String>,
-  pub warnings: Value,
-  pub warns: Value,
-  pub goes: Value,
-  pub stays: Value,
-  pub pictures: Value,
-  pub settings: Value,
-  pub folders: Value,
-  pub units: Value,
 }
 
 /// What a room's removal took.

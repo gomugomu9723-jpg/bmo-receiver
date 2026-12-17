@@ -55,36 +55,14 @@ pub enum SendRefusal {
   /// A job asked to send a room's file, which a check never takes.
   #[error("a job never sends a file a room keeps; make the material for the check yourself")]
   JobSendsRoomFile,
-  /// The agent's session asked a send into a room while the receiver carries its voice briefing turn there.
+  /// The agent's session asked a send into a room while its quiet round works there: a round no room's words
+  /// opened that holds only agent-only rows, of which nothing goes into the room.
   #[error(
-    "this is a voice briefing turn of {agent} in the room {room}: its answer is the script itself, and nothing is \
-     sent into the room from it; answer with the script alone, with no talk, send or voice note"
-  )]
-  BriefingTurn { agent: String, room: i64 },
-  /// The agent's session asked a send into a room while its quiet turn works there: a turn no room's words opened
-  /// that holds only agent-only rows, of which nothing goes into the room.
-  #[error(
-    "this is a quiet turn of {agent} in the room {room}: no one in the room called you, and the instructions it \
+    "this is a quiet round of {agent} in the room {room}: no one in the room called you, and the instructions it \
      carries are for you alone, so nothing is sent into the room from it; act on them with your other tools and \
-     answer <<SKIP>>"
+     put no words in the room"
   )]
-  QuietTurn { agent: String, room: i64 },
-  /// The agent's own round asked words into the room it answers: a line, a spoken talk, a voice note or a caption,
-  /// whose words go only into the round's answer, which the instruction stages check.
-  #[error(
-    "this round of {agent} answers the room {room}, so words for it go into the round's answer, which the round's \
-     message turn writes and the instruction stages check, and no send carries them; nothing was sent: write the words into \
-     the answer, send a picture or a file without a caption, and ask speak to have the answer itself go out as a voice \
-     note in your voice"
-  )]
-  WordsInAnswer { agent: String, room: i64 },
-  /// `speak` asked outside a round of the asker's own in the room the round answers: only that round's answer is
-  /// said aloud.
-  #[error(
-    "speak says aloud the answer of a round of {agent} in the room that round answers, and no such round of {agent} \
-     is working in the room {room}; nothing was marked: words for another room are handed there with say"
-  )]
-  SpeakOutsideRound { agent: String, room: i64 },
+  Quiet { agent: String, room: i64 },
   /// `speak` named an emotion outside the set an answer is said with.
   #[error("{emotion} is not an emotion an answer is said with; name one of {emotions}, or none")]
   SpeakEmotion { emotion: String, emotions: String },
@@ -94,6 +72,15 @@ pub enum SendRefusal {
   /// `speak` asked where no voice engine is named, so nothing is spoken.
   #[error("no voice engine is named, so the answer goes out written; nothing was marked")]
   SpeakNoEngine,
+  /// `brief` named an emotion outside the set a briefing is said with.
+  #[error("{emotion} is not an emotion a briefing is said with; name one of {emotions}, or none")]
+  BriefEmotion { emotion: String, emotions: String },
+  /// `brief` asked by an agent whose registration names no voice.
+  #[error("{agent} has no voice of its own, so no briefing was made for its line")]
+  BriefVoiceless { agent: String },
+  /// `brief` asked where no voice engine is named, so no briefing was made.
+  #[error("no voice engine is named, so no briefing was made")]
+  BriefNoEngine,
 }
 
 impl SendRefusal {
@@ -113,13 +100,12 @@ impl SendRefusal {
       | Self::SpeakerRefused { .. }
       | Self::Unnumbered { .. }
       | Self::ArchivedRoom { .. }
-      | Self::BriefingTurn { .. }
-      | Self::QuietTurn { .. }
-      | Self::WordsInAnswer { .. }
-      | Self::SpeakOutsideRound { .. }
+      | Self::Quiet { .. }
       | Self::SpeakVoiceless { .. }
-      | Self::SpeakNoEngine => StatusCode::CONFLICT,
-      Self::SpeakEmotion { .. } => StatusCode::BAD_REQUEST,
+      | Self::SpeakNoEngine
+      | Self::BriefVoiceless { .. }
+      | Self::BriefNoEngine => StatusCode::CONFLICT,
+      Self::SpeakEmotion { .. } | Self::BriefEmotion { .. } => StatusCode::BAD_REQUEST,
     }
   }
 }

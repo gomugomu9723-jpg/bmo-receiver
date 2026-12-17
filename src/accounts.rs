@@ -278,33 +278,6 @@ pub async fn rooms_of(db: &DatabaseConnection, account: i64) -> Result<Vec<i64>,
   .collect()
 }
 
-/// The name a room stands under on the record, a supervisor's own room's being the supervisor's name: none for an
-/// agent room, which stands under its own number, and for every room not on the record.
-pub async fn own_room_name(db: &DatabaseConnection, chat_id: i64) -> Result<Option<String>, Fault> {
-  let named = one(
-    db,
-    r#"SELECT "room_id" FROM "provider_rooms" WHERE "provider" = $1 AND "chat_id" = $2"#,
-    vec![Road::Record.key().into(), chat_id.into()],
-  )
-  .await?
-  .map(|row| row.try_get::<String>("", "room_id"))
-  .transpose()?;
-
-  Ok(named.filter(|named| *named != chat_id.to_string()))
-}
-
-/// The supervisor whose own room on the record a room is, the one written under its name as it was added: none for
-/// any other room.
-pub async fn supervisor_of_room(
-  db: &DatabaseConnection,
-  chat_id: i64,
-  agents: &[Designated],
-) -> Result<Option<Designated>, Fault> {
-  let named = own_room_name(db, chat_id).await?;
-
-  Ok(named.and_then(|named| agents.iter().find(|agent| agent.name == named).cloned()))
-}
-
 /// The supervisor's own room on the record, where it was given one.
 pub async fn room_of_supervisor(db: &DatabaseConnection, name: &str) -> Result<Option<i64>, Fault> {
   one(
@@ -321,6 +294,28 @@ pub async fn room_of_supervisor(db: &DatabaseConnection, name: &str) -> Result<O
 /// The account the web unit links to the owner's sender, where it links one.
 pub async fn owner_account(receiver: &Receiver) -> Result<Option<i64>, NotReceived> {
   account_of_sender(receiver, receiver.owner_id()).await
+}
+
+/// Every sender of the owner's: his number first, then the others the web unit links to his account; his number
+/// alone where the web unit cannot say.
+pub async fn owner_senders(receiver: &Receiver) -> Vec<i64> {
+  let owner = receiver.owner_id();
+  let linked = match owner_account(receiver).await {
+    Ok(Some(account)) => receiver.units().web.senders_of_user(&account.to_string()).await,
+    Ok(None) => Ok(Vec::new()),
+    Err(why) => {
+      eprintln!("bmo-receiver: the owner's account was not read, so his own number stands alone: {why}");
+      Ok(Vec::new())
+    }
+  };
+  let linked = linked.unwrap_or_else(|why| {
+    eprintln!("bmo-receiver: the owner's senders were not read, so his own number stands alone: {why}");
+    Vec::new()
+  });
+
+  std::iter::once(owner)
+    .chain(linked.into_iter().filter(|sender| *sender != owner))
+    .collect()
 }
 
 /// The account the web unit links to a sender, where it links one: the owner's sender as anyone's.
@@ -364,7 +359,7 @@ pub async fn private_room_of(receiver: &Receiver, account: i64) -> Result<Option
   }
 
   for room in &candidates {
-    if !crate::roads::added::speechless(receiver.roads(), *room).await {
+    if !crate::roads::added::speechless(receiver.roads(), *room).await? {
       return Ok(Some(*room));
     }
   }
@@ -669,7 +664,7 @@ pub async fn privacy(receiver: &Receiver, chat_id: i64) -> Result<Privacy, NotRe
     return Ok(Privacy::Of(account));
   }
 
-  let Some(person) = receiver.roads().said_private_to(chat_id).await else {
+  let Some(person) = receiver.roads().said_private_to(chat_id).await? else {
     return Ok(kept.unwrap_or(Privacy::Shared));
   };
 
@@ -911,7 +906,7 @@ fn wrote(rows: u64) -> i64 {
   i64::try_from(rows).unwrap_or(i64::MAX)
 }
 
-/// The room a lane's turn answers where nothing names one: its own room, else the private room of the person its
+/// The room a lane's round answers where nothing names one: its own room, else the private room of the person its
 /// agent concerns, none where that person has none.
 pub async fn home_of(receiver: &Receiver, lane: &crate::chat::lane::Lane) -> Option<i64> {
   if let Some(room) = lane.own_room() {

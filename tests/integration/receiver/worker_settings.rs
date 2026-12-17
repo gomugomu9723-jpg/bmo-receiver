@@ -40,7 +40,9 @@ async fn a_room_reads_as_the_deployment_sees_it() {
         "sealed": false,
         "ownProgram": false,
         "listed": true,
+        "avatarMode": false,
         "brief": null,
+        "pair": null,
       })
     ),
   );
@@ -64,7 +66,9 @@ async fn a_room_reads_as_the_deployment_sees_it() {
         "sealed": false,
         "ownProgram": false,
         "listed": true,
+        "avatarMode": false,
         "brief": null,
+        "pair": null,
       })
     ),
   );
@@ -164,7 +168,9 @@ async fn a_message_said_in_a_room_is_read_back_whole() {
         "transcript": null,
         "voiceSeconds": null,
         "voiceState": null,
+        "fileState": null,
         "replyToMessageId": null,
+        "quotedPassage": null,
         "answerSeconds": null,
         "round": null,
         "album": null,
@@ -175,6 +181,7 @@ async fn a_message_said_in_a_room_is_read_back_whole() {
         "voice": null,
         "kind": null,
         "line": null,
+        "place": null,
         "editedAt": null,
         "deletedAt": null,
         "pinnedAt": null,
@@ -438,6 +445,32 @@ async fn a_page_tells_an_agents_messages_from_a_persons_by_the_record_not_the_na
   let (_, both) = get(&front, &format!("/rooms/{ROOM}/messages?limit=10")).await;
 
   assert_eq!(ids(&both), [-1, -2, -3], "with no `by` the page holds both");
+}
+
+#[tokio::test]
+async fn the_owner_is_answered_as_the_sender_every_road_knows_him_by() {
+  let scratch = Scratch::new().await;
+  let front = stood_on(&scratch, OWNER, vec![Arc::new(StandInChat::new("road-a").owners(OWNER))]).await;
+
+  let web = front.standing.web.clone();
+  let alone = (StatusCode::OK, json!({ "sender": OWNER, "senders": [OWNER] }));
+
+  assert_eq!(get(&front, "/owner").await, alone);
+
+  web.linking(7, OWNERS_ACCOUNT.to_string());
+
+  assert_eq!(
+    get(&front, "/owner").await,
+    (StatusCode::OK, json!({ "sender": OWNER, "senders": [OWNER, 7] })),
+  );
+
+  web.linking_nothing();
+
+  assert_eq!(
+    get(&front, "/owner").await,
+    alone,
+    "a web unit that cannot say leaves his own number alone"
+  );
 }
 
 #[tokio::test]

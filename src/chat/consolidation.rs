@@ -1,13 +1,12 @@
 //! The brain's consolidation as the receiver answers to it (docs/unified-bmo.md, 「The brain's consolidation」):
-//! whether a turn's agent's brain says a consolidation is due, which the turn's index block then says; the one
-//! quiet turn a session about to be folded is asked to consolidate in; and a fold the receiver asked of a session
+//! whether a round's agent's brain says a consolidation is due, which the round's index block then says; the one
+//! quiet send a session about to be folded is asked to consolidate in; and a fold the receiver asked of a session
 //! reported to the agent's brain so its marks of that session clear. Each is asked once; a failure is said in the
-//! journal and leaves the turn or the fold as it stands.
+//! journal and leaves the round or the fold as it stands.
 
 use receiver_policy::handover::HANDOVER;
-use receiver_ports::agency::{Delivery, Turn, TurnRoom};
+use receiver_ports::agency::{Delivery, SendAsk, SendRoom};
 
-use super::room::room_context;
 use crate::receiver::Receiver;
 use crate::{now_ms, rounds};
 
@@ -29,15 +28,13 @@ pub async fn due(receiver: &Receiver, agent: &str) -> bool {
   }
 }
 
-/// The instruction a session about to be folded consolidates its brain by: its marker, with the rule in the
-/// room's block.
+/// The instruction a session about to be folded consolidates its brain by: one line of the system's own.
 pub fn instruction() -> String {
-  format!("{}\n", HANDOVER.chat.consolidate_marker)
+  super::instructions::plain(&HANDOVER.chat.tag, &HANDOVER.chat.consolidate, now_ms())
 }
 
-/// The session about to be folded asked one quiet turn to consolidate its brain, answering `chat_id` with that
-/// room's block, waited on until it ends; whether it was carried. The fold never waits on more than this: where the
-/// turn cannot be composed, is refused or fails, the journal says the consolidation was skipped.
+/// The session about to be folded asked one quiet send to consolidate its brain, answering `chat_id`, waited on until it ends; whether it was carried. The fold never waits on more than this: where the
+/// send cannot be composed, is refused or fails, the journal says the consolidation was skipped.
 pub async fn before_fold(receiver: &Receiver, agent: &str, session: &str, chat_id: i64) -> bool {
   let skipped = |why: String| {
     eprintln!(
@@ -46,33 +43,24 @@ pub async fn before_fold(receiver: &Receiver, agent: &str, session: &str, chat_i
 
     false
   };
-  let room = match room_context(receiver, agent, chat_id, None).await {
-    Ok(room) => room,
-    Err(why) => return skipped(format!("the room {chat_id} could not be composed: {}", why.detail)),
-  };
-  let turn = Turn {
+  let send = SendAsk {
     session: session.to_owned(),
     prompt: instruction(),
-    room: Some(TurnRoom {
-      chat_id,
-      text: room.text,
-      mark: room.mark,
-    }),
+    room: Some(SendRoom { chat_id }),
     via: None,
-    privileged: None,
     answers: vec![],
     began: Some(now_ms()),
-    round: Some(rounds::of_turn(chat_id)),
+    round: Some(rounds::of_round(chat_id)),
     files: vec![],
     key: None,
   };
 
-  // The fold's holder waits on the agency here: a handoff asked from inside this turn is not held behind it.
+  // The fold's holder waits on the agency here: a handoff asked from inside this send is not held behind it.
   let _at_agency = receiver.waits_on_agency(agent);
 
-  match receiver.units().agency.turn(&turn).await {
+  match receiver.units().agency.send(&send).await {
     Ok(Delivery::Delivered) => true,
-    Ok(Delivery::Blocked) => skipped("the session took no turn".to_owned()),
+    Ok(Delivery::Blocked) => skipped("the session took no send".to_owned()),
     Err(why) => skipped(why.to_string()),
   }
 }

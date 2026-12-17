@@ -22,18 +22,18 @@ use crate::{all, now_ms, run};
 const ORDER_KIND: &str = "failure-order";
 
 /// The kind and the sort a continuation of a cut round is kept under: one waits in a room at a time.
-pub const CUT_KIND: &str = "turn-cut";
+pub const CUT_KIND: &str = "round-cut";
 
 /// Whether a room has fallen silent for the agent answering it: the rest closes that agent's road and nothing
 /// else would answer it. The road asked of is the answering agent's own, so a room a supervisor on another road
 /// answers is not closed by the rest of the default answerer's. The owner's private chat falls silent the same
-/// way, its words waiting for the rest to lift rather than going into a turn that could only fail.
+/// way, its words waiting for the rest to lift rather than going into a round that could only fail.
 pub async fn silenced(receiver: &Receiver, agent: &str, _chat_id: i64) -> bool {
   road_rests(receiver, agent).await
 }
 
 /// Whether the rest closes the agent's own road: the rest stands and the agency does not answer that the agent's
-/// one road takes a turn through it, so any round on that road could only fail until the rest lifts.
+/// one road takes a send through it, so any round on that road could only fail until the rest lifts.
 pub async fn road_rests(receiver: &Receiver, agent: &str) -> bool {
   resting(receiver).await.unwrap_or(false) && !road_answers(receiver, agent).await.unwrap_or(false)
 }
@@ -67,9 +67,9 @@ pub async fn raise_order(
   };
   let what = if agent == answerer { &CHAT_HEALTH.order.what } else { &CHAT_HEALTH.order.another };
   let text = fill_marks(what, &[("where", &where_), ("agent", agent)]);
-  // A room no chat service speaks in with its own voice is no place for the order: a turn there could only fail
+  // A room no chat service speaks in with its own voice is no place for the order: a round there could only fail
   // again the way the one before did, so the order goes to the private room as another room's does.
-  let speechless = crate::roads::added::speechless(receiver.roads(), chat_id).await;
+  let speechless = crate::roads::added::speechless(receiver.roads(), chat_id).await?;
   let (room, kind) = if answered && !speechless {
     (chat_id, ORDER_KIND.to_owned())
   } else {
@@ -102,14 +102,14 @@ pub async fn raise_order(
     summary: reason,
     via: None,
     run_id: None,
-    publisher: Some("receiver"),
+    publisher: None,
   };
 
   queue_row(receiver.db(), answerer, room, &text, &row).await.map(drop)
 }
 
-/// The continuation of `agent`'s round in `chat_id` whose turn `by` cut at `at_ms` (docs/bmo-window.md, 「Quiet
-/// instruction」): a room reply in the room the round ran in, naming when and by what the turn was cut and asking the
+/// The continuation of `agent`'s round in `chat_id` whose send `by` cut at `at_ms` (docs/bmo-window.md, 「Quiet
+/// instruction」): a room reply in the room the round ran in, naming when and by what the send was cut and asking the
 /// agent to carry the work on, which the pass hands once the agency answers again or the rest lifts. A later cut in
 /// the room replaces one not yet handed.
 pub async fn continue_cut(
@@ -120,15 +120,12 @@ pub async fn continue_cut(
   at_ms: i64,
 ) -> Result<i64, Fault> {
   let cut = &CHAT_ROUND.cut;
-  let at = chrono::DateTime::from_timestamp_millis(at_ms)
-    .map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string())
-    .unwrap_or_else(|| at_ms.to_string());
+  let at = super::shape::clock(at_ms);
   let cause = match by {
     CutBy::Agency => &cut.agency,
     CutBy::Rest => &cut.rest,
   };
-  let line = fill_marks(&cut.line, &[("at", &at), ("cause", cause)]);
-  let text = format!("{}\n{line}", cut.marker);
+  let text = fill_marks(&cut.line, &[("at", &at), ("cause", cause)]);
   let row = Queued {
     kind: Some(CUT_KIND),
     events: vec![],
@@ -138,10 +135,10 @@ pub async fn continue_cut(
     agent_only: false,
     cause: super::instructions::Cause::Reply,
     sort: Some(CUT_KIND),
-    summary: Some(&line),
+    summary: Some(&text),
     via: None,
     run_id: None,
-    publisher: Some("receiver"),
+    publisher: Some(&cut.tag),
   };
 
   queue_row(receiver.db(), agent, chat_id, &text, &row).await
@@ -180,7 +177,7 @@ impl crate::chat::conversation::Health for RoomHealth {
         return;
       }
 
-      // A cut turn is no broken run: its round is continued, never ordered.
+      // A cut send is no broken run: its round is continued, never ordered.
       if let Failure::Cut { by, .. } = failure {
         if let Err(why) = continue_cut(receiver, agent, chat_id, *by, now_ms()).await {
           eprintln!("chat {chat_id}: the continuation of {agent}'s cut round: {}", why.detail);
