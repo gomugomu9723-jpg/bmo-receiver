@@ -22,7 +22,9 @@ const NONCE: usize = 24;
 
 byte_text!(
   /// The sha256 of an encrypted file, which names it between servers.
-  BlobId, 32, "blob id"
+  BlobId,
+  32,
+  "blob id"
 );
 
 /// The key of an epoch or of one file. It is written inside sealed and encrypted bytes alone, and never shown.

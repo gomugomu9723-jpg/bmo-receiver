@@ -18,7 +18,9 @@ pub const CODE_SERVERS: usize = 3;
 
 byte_text!(
   /// The id a token is used once under and revoked by.
-  TokenId, 16, "token id"
+  TokenId,
+  16,
+  "token id"
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

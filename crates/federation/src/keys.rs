@@ -13,17 +13,23 @@ pub const DOCUMENT_LIFE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 byte_text!(
   /// An ed25519 public key, which also names the key in a request's header.
-  PublicKey, 32, "public key"
+  PublicKey,
+  32,
+  "public key"
 );
 
 byte_text!(
   /// An x25519 public key, which a room's keys are sealed to.
-  SealingKey, 32, "sealing key"
+  SealingKey,
+  32,
+  "sealing key"
 );
 
 byte_text!(
   /// An ed25519 signature.
-  Signature, 64, "signature"
+  Signature,
+  64,
+  "signature"
 );
 
 /// What a signature is made for, so one made for one purpose never verifies as another.

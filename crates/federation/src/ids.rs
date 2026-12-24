@@ -153,10 +153,14 @@ impl From<UserId> for String {
 
 byte_text!(
   /// The sha256 of an event's canonical bytes without its signatures.
-  EventId, 32, "event id"
+  EventId,
+  32,
+  "event id"
 );
 
 byte_text!(
   /// The id of a room's create event.
-  RoomId, 32, "room id"
+  RoomId,
+  32,
+  "room id"
 );
