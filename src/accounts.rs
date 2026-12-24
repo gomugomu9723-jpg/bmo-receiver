@@ -11,7 +11,7 @@ use crate::receiver::{NotReceived, Receiver};
 use crate::roads::Road;
 use crate::roads::record::{keep_sender_mark, next_sender};
 use crate::store::Fault;
-use crate::{all, now_ms, one, run};
+use crate::{all, chat_ids, now_ms, one, run};
 
 /// How often an identity is tried for before the fault stands: two accounts made at once may reach for one number.
 const TRIES: usize = 3;
@@ -24,10 +24,14 @@ pub fn identity_key(account: i64) -> String {
 
 /// An account's record identity, where it stands.
 pub async fn identity_of<C: ConnectionTrait>(db: &C, account: i64) -> Result<Option<i64>, Fault> {
+  numbered_as(db, &identity_key(account)).await
+}
+
+async fn numbered_as<C: ConnectionTrait>(db: &C, key: &str) -> Result<Option<i64>, Fault> {
   one(
     db,
     r#"SELECT "sender_id" FROM "provider_users" WHERE "provider" = $1 AND "user_id" = $2"#,
-    vec![Road::Record.key().into(), identity_key(account).into()],
+    vec![Road::Record.key().into(), key.into()],
   )
   .await?
   .map(|row| row.try_get::<i64>("", "sender_id"))
@@ -37,11 +41,16 @@ pub async fn identity_of<C: ConnectionTrait>(db: &C, account: i64) -> Result<Opt
 
 /// An account's record identity, made where it does not stand, and the same number every time after.
 pub async fn identity(db: &DatabaseConnection, account: i64) -> Result<i64, Fault> {
+  numbered(db, &identity_key(account)).await
+}
+
+/// The record's sender number standing under `key` among its numbered people, made where none does.
+pub async fn numbered(db: &DatabaseConnection, key: &str) -> Result<i64, Fault> {
   let road = Road::Record.key();
   let mut fault = None;
 
   for _ in 0..TRIES {
-    if let Some(held) = identity_of(db, account).await? {
+    if let Some(held) = numbered_as(db, key).await? {
       return Ok(held);
     }
 
@@ -50,7 +59,7 @@ pub async fn identity(db: &DatabaseConnection, account: i64) -> Result<i64, Faul
       db,
       r#"INSERT INTO "provider_users" ("provider", "user_id", "sender_id") VALUES ($1, $2, $3)
          ON CONFLICT ("provider", "user_id") DO NOTHING"#,
-      vec![road.into(), identity_key(account).into(), sender.into()],
+      vec![road.into(), key.into(), sender.into()],
     )
     .await;
 
@@ -59,10 +68,38 @@ pub async fn identity(db: &DatabaseConnection, account: i64) -> Result<i64, Faul
     }
   }
 
-  match identity_of(db, account).await? {
+  match numbered_as(db, key).await? {
     Some(held) => Ok(held),
-    None => Err(fault.unwrap_or_else(|| Fault::new(format!("account {account} was given no identity")))),
+    None => Err(fault.unwrap_or_else(|| Fault::new(format!("{key} was given no number")))),
   }
+}
+
+/// A record identity of its own for a person with no account, first heard by their voice, named `name`.
+pub async fn guest(db: &DatabaseConnection, name: &str) -> Result<i64, Fault> {
+  let road = Road::Record.key();
+  let user = format!("voice:{:032x}", rand::random::<u128>());
+  let mut fault = None;
+
+  for _ in 0..TRIES {
+    let sender = next_sender(db, road).await?;
+    let made = run(
+      db,
+      r#"INSERT INTO "provider_users" ("provider", "user_id", "sender_id") VALUES ($1, $2, $3)"#,
+      vec![road.into(), user.clone().into(), sender.into()],
+    )
+    .await;
+
+    match made {
+      Ok(_) => {
+        name_identity(db, sender, name).await?;
+
+        return Ok(sender);
+      }
+      Err(why) => fault = Some(why),
+    }
+  }
+
+  Err(fault.unwrap_or_else(|| Fault::new("a person heard by voice was given no identity")))
 }
 
 /// The name a record identity goes by from now: given by `PUT /accounts/{account}/identity` and by every word, file
@@ -267,15 +304,12 @@ pub async fn revoke(
 
 /// The rooms an account is a member of now, by account, in room order.
 pub async fn rooms_of(db: &DatabaseConnection, account: i64) -> Result<Vec<i64>, Fault> {
-  all(
+  chat_ids(
     db,
     r#"SELECT "chat_id" FROM "room_accounts" WHERE "account" = $1 AND "left_at" IS NULL ORDER BY "chat_id""#,
     vec![account.into()],
   )
-  .await?
-  .iter()
-  .map(|row| row.try_get::<i64>("", "chat_id").map_err(Fault::from))
-  .collect()
+  .await
 }
 
 /// The supervisor's own room on the record, where it was given one.
@@ -451,8 +485,6 @@ pub async fn mark_removed(db: &DatabaseConnection, room: i64) -> Result<(), Faul
 pub enum Concerned {
   /// An account, by its number.
   Account(i64),
-  /// A sender, by the account the web unit links it to.
-  Sender(i64),
   /// Every platform administrator, by the accounts the relation store names so: what concerns the deployment as
   /// a whole.
   Administrator,
@@ -462,7 +494,6 @@ impl std::fmt::Display for Concerned {
   fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Account(account) => write!(out, "account {account}"),
-      Self::Sender(sender) => write!(out, "sender {sender}"),
       Self::Administrator => out.write_str("the administrators"),
     }
   }
@@ -494,16 +525,10 @@ pub async fn concerned_rooms(receiver: &Receiver, who: Concerned, what: &str) ->
 
       return rooms;
     }
-    Concerned::Account(account) => Ok(Some(account)),
-    Concerned::Sender(sender) => account_of_sender(receiver, sender).await,
-  };
-  let room = match account {
-    Ok(Some(account)) => private_room_found(receiver, account).await,
-    Ok(None) => Ok(None),
-    Err(why) => Err(why.to_string()),
+    Concerned::Account(account) => account,
   };
 
-  match room {
+  match private_room_found(receiver, account).await {
     Ok(room) => found(room, who, what).into_iter().collect(),
     Err(why) => {
       println!(
@@ -516,14 +541,24 @@ pub async fn concerned_rooms(receiver: &Receiver, who: Concerned, what: &str) ->
 }
 
 /// The private room of the account an agent belongs to, the account the agency registers as its owner: none where it
-/// names no account or the account has none (docs/receiver.md, 「Who may do what」).
+/// names no account or the account has none (docs/receiver.md, 「Who may do what」). A supervisor of one room has
+/// none, so nothing of its own is ever told outside that room.
 pub async fn agents_private_room(receiver: &Receiver, agent: &str) -> Option<i64> {
+  match crate::receiver::wake::agents::bound_room(receiver, agent).await {
+    Ok(None) => {}
+    Ok(Some(_)) => return None,
+    Err(why) => {
+      println!("bmo-receiver: whether {agent} is a supervisor of one room was not read: {why}");
+      return None;
+    }
+  }
+
   match concerned_with(receiver, agent).await {
     Concerned::Account(account) => private_room_found(receiver, account).await.unwrap_or_else(|why| {
       println!("bmo-receiver: the private room of {agent}'s owner was not read: {why}");
       None
     }),
-    Concerned::Sender(_) | Concerned::Administrator => None,
+    Concerned::Administrator => None,
   }
 }
 
@@ -532,9 +567,7 @@ pub async fn agents_private_room(receiver: &Receiver, agent: &str) -> Option<i64
 pub async fn agents_or_deployments_private_room(receiver: &Receiver, agent: &str) -> Option<i64> {
   match concerned_with(receiver, agent).await {
     Concerned::Account(_) => agents_private_room(receiver, agent).await,
-    Concerned::Sender(_) | Concerned::Administrator => {
-      agents_private_room(receiver, &receiver.default_answerer()).await
-    }
+    Concerned::Administrator => agents_private_room(receiver, &receiver.default_answerer()).await,
   }
 }
 
@@ -691,6 +724,92 @@ pub async fn privacy(receiver: &Receiver, chat_id: i64) -> Result<Privacy, NotRe
   }
 }
 
+/// Whether a room holds one person and one supervisor. A private room, of an account or sealed, does; any other room
+/// does where the receiver holds it alone, one account is its member and it names at most one supervisor, the
+/// default answerer standing where it names none. A chat service's member list is never read for it.
+pub async fn person_and_supervisor(
+  receiver: &Receiver,
+  chat_id: i64,
+  privacy: Privacy,
+) -> Result<bool, Fault> {
+  if privacy != Privacy::Shared {
+    return Ok(true);
+  }
+
+  Ok(
+    receiver.roads().record_alone(chat_id).await?
+      && members(receiver.db(), chat_id).await?.len() == 1
+      && crate::receiver::figures::answerers(receiver.db(), chat_id).await?.len() <= 1,
+  )
+}
+
+/// Whether a room holds the person the agent serves and the agent alone, so that person may see work of any room
+/// there (docs/receiver.md, 「The event stream」): anything that cannot be read says it does not.
+pub async fn holds_the_served_alone(receiver: &Receiver, agent: &str, chat_id: i64) -> bool {
+  served_alone(receiver, agent, chat_id).await.unwrap_or_else(|why| {
+    println!("chat {chat_id}: whether only {agent} and its person are in it was not read, so not: {why}");
+    false
+  })
+}
+
+async fn served_alone(receiver: &Receiver, agent: &str, chat_id: i64) -> Result<bool, String> {
+  let Concerned::Account(account) = concerned_with(receiver, agent).await else {
+    return Ok(false);
+  };
+
+  if private_account(receiver, chat_id).await.map_err(|why| why.to_string())? == Some(account) {
+    return Ok(true);
+  }
+
+  // A room shared with other servers holds people no account here names.
+  if privacy(receiver, chat_id).await.map_err(|why| why.to_string())? != Privacy::Shared
+    || receiver.roads().federated(chat_id).await?
+  {
+    return Ok(false);
+  }
+
+  let members = members(receiver.db(), chat_id).await.map_err(|why| why.detail)?;
+
+  if !matches!(members.as_slice(), [only] if only.account == account)
+    || !person_and_supervisor(receiver, chat_id, Privacy::Shared)
+      .await
+      .map_err(|why| why.detail)?
+  {
+    return Ok(false);
+  }
+
+  // The console shows a room to whoever has spoken in it, so another person's words put them in it.
+  let mut numbers = receiver
+    .units()
+    .web
+    .senders_of_user(&account.to_string())
+    .await
+    .map_err(|why| why.to_string())?;
+
+  numbers.push(speaker(receiver, account).await.map_err(|why| why.to_string())?);
+
+  let spoke = all(
+    receiver.db(),
+    r#"SELECT DISTINCT "sender_id" FROM "messages"
+       WHERE "chat_id" = $1 AND "agent_name" IS NULL AND "sender_id" IS NOT NULL
+         AND "sender_id" NOT IN (SELECT "sender_id" FROM "messages"
+                                 WHERE "chat_id" = $1 AND "agent_name" IS NOT NULL AND "sender_id" IS NOT NULL)"#,
+    vec![chat_id.into()],
+  )
+  .await
+  .map_err(|why| why.detail)?;
+
+  for row in &spoke {
+    let sender: i64 = row.try_get("", "sender_id").map_err(|why| why.to_string())?;
+
+    if !numbers.contains(&sender) {
+      return Ok(false);
+    }
+  }
+
+  Ok(true)
+}
+
 /// Whether a room is a private room of an account the relation store names a platform administrator: read off
 /// the account the room is kept private to, never off a mark on the room.
 pub async fn private_to_administrator(receiver: &Receiver, chat_id: i64) -> bool {
@@ -751,15 +870,12 @@ pub async fn speaker(receiver: &Receiver, account: i64) -> Result<i64, NotReceiv
 
 /// The rooms the record keeps as the account's private rooms, in room order: never a sealed one, which names none.
 pub async fn kept_private_rooms_of(db: &DatabaseConnection, account: i64) -> Result<Vec<i64>, Fault> {
-  all(
+  chat_ids(
     db,
     r#"SELECT "chat_id" FROM "private_rooms" WHERE "account" = $1 ORDER BY "chat_id""#,
     vec![account.into()],
   )
-  .await?
-  .iter()
-  .map(|row| row.try_get::<i64>("", "chat_id").map_err(Fault::from))
-  .collect()
+  .await
 }
 
 /// What an account's removal takes beside its private rooms, each a number of rows (docs/receiver.md, 「An
@@ -906,10 +1022,10 @@ fn wrote(rows: u64) -> i64 {
   i64::try_from(rows).unwrap_or(i64::MAX)
 }
 
-/// The room a lane's round answers where nothing names one: its own room, else the private room of the person its
+/// The room a lane's round answers where nothing names one: the lane's one room, else the private room of the person its
 /// agent concerns, none where that person has none.
 pub async fn home_of(receiver: &Receiver, lane: &crate::chat::lane::Lane) -> Option<i64> {
-  if let Some(room) = lane.own_room() {
+  if let Some(room) = lane.room() {
     return Some(room);
   }
 

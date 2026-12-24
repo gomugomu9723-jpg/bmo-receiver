@@ -35,7 +35,7 @@ impl Rooms for Recorded {
   fn instruct(
     &self,
     _agent: &str,
-    _chat_id: i64,
+    _to: bmo_receiver::chat::instructions::Destination,
     _text: String,
     id: i64,
     _via: Option<String>,
@@ -45,16 +45,17 @@ impl Rooms for Recorded {
     Box::pin(async {})
   }
 
-  fn is_active(&self, _agent: &str, chat_id: i64) -> bool {
+  fn is_active(
+    &self,
+    _agent: &str,
+    _lane: bmo_receiver::chat::instructions::Addressed,
+    chat_id: i64,
+  ) -> bool {
     self.active.lock().unwrap().contains(&chat_id)
   }
 
   fn road_rests(&self, _agent: &str) -> BoxFuture<'_, bool> {
     Box::pin(async { false })
-  }
-
-  fn busy(&self, _agent: &str) -> bool {
-    false
   }
 }
 

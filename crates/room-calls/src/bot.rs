@@ -1,8 +1,8 @@
-//! The running receiver as a placed tool and a shell's command reach it (docs/chat-mcp.md, 「Where each unit is
-//! found」): what the receiver's env file under the data root says of its address, its token and the deployment
-//! it answers for, since a placed tool's process holds none of them, a variable this process does holding its
-//! place. One call to that address for what only the running receiver does, given a bound of its own: a call the
-//! receiver has not answered within it ends with why, never waits on.
+//! The running receiver as a placed tool and a shell's command reach it (docs/chat-mcp.md, 「How a call
+//! runs」): what the receiver's env file under the data root says of its address, its token and the
+//! deployment it answers for, since a placed tool's process holds none of them, a variable this process
+//! does holding its place. One call to that address for what only the running receiver does, given a bound
+//! of its own: a call the receiver has not answered within it ends with why, never waits on.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ use receiver_client::sent_under;
 use serde_json::Value;
 
 use dotenvy::from_path_iter;
-use reqwest::Client;
 use reqwest::header::CONTENT_TYPE;
+use reqwest::{Client, Method};
 
 /// The env file under the data root the receiver's `tool-env` verb writes as it is deployed.
 pub const ENV_FILE: &str = "env/receiver.env";
@@ -91,26 +91,31 @@ impl Service {
     }
   }
 
-  /// One `POST` to the receiver under the agency's key or its token, answered within `within`, answering the JSON the route answered
-  /// with, or why the receiver did not do it: no key or token, nothing answering, no answer in time, or the route's own
-  /// refusal.
-  pub async fn post(&self, path: &str, body: &Value, within: Duration) -> Result<Value, String> {
-    let (status, said) = self.post_answered(path, body, within).await?;
-
-    if (200..300).contains(&status) {
-      return Ok(said);
-    }
-
-    let why = said.get("error").and_then(Value::as_str).unwrap_or("no reason given");
-
-    Err(format!("the receiver refused {path} ({status}): {why}"))
-  }
-
   /// One `POST` to the receiver under the agency's key or its token ([`sent_under`]), waited on until the receiver answers, the connection fails or
   /// `within` has passed: the status and the JSON the route answered with, whatever the status, or why nothing
   /// answered.
   pub async fn post_answered(
     &self,
+    path: &str,
+    body: &Value,
+    within: Duration,
+  ) -> Result<(u16, Value), String> {
+    self.answered(Method::POST, path, body, within).await
+  }
+
+  /// One `PUT` to the receiver, under the same key and bound as a `POST`.
+  pub async fn put_answered(
+    &self,
+    path: &str,
+    body: &Value,
+    within: Duration,
+  ) -> Result<(u16, Value), String> {
+    self.answered(Method::PUT, path, body, within).await
+  }
+
+  async fn answered(
+    &self,
+    method: Method,
     path: &str,
     body: &Value,
     within: Duration,
@@ -140,7 +145,7 @@ impl Service {
       .map_err(|why| format!("no client for the receiver: {why}"))?;
     let written = serde_json::to_string(body).unwrap_or_default();
     let request = client
-      .post(format!("{}{}", self.address.trim(), path))
+      .request(method, format!("{}{}", self.address.trim(), path))
       .header(CONTENT_TYPE, "application/json")
       .body(written);
     let token = self.token.as_deref().unwrap_or_default();

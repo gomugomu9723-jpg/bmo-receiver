@@ -4,9 +4,12 @@
 //! that carried no words to the named run reads its output at the agency (`Followed::probe`), so an end the stream
 //! loses cannot pass unheard. The round then opens the stream again and reads the events the agency kept since the
 //! last one heard, where the send's end stands once it came; where none does it reads the run's output: one still
-//! running is followed on, one ended with no end anywhere fails the round, uncounted. While the agency answers
-//! nothing the round keeps asking, and fails, uncounted, only past the policy's while.
+//! running is followed on, one read ended or as another run has the kept events read once more, and fails the round, uncounted, only where
+//! none carries its end. While the agency answers
+//! nothing the round keeps asking, and fails, uncounted, only past the policy's while. No call made on the way is
+//! waited on past the policy's answer bound.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -30,6 +33,47 @@ pub fn unreachable(why: &PortFailure) -> bool {
     PortFailure::NotAnAddress { .. } | PortFailure::Undecodable { .. } => false,
     // A call never made heard nothing, and making it again makes it no more.
     PortFailure::NoToken { .. } => false,
+  }
+}
+
+/// The agency's `call` waited on for `bound` and no longer: one still unanswered then is read as no answer at all,
+/// `what` naming it.
+pub async fn answered_within<T>(
+  bound: Duration,
+  what: &str,
+  call: impl Future<Output = Result<T, PortFailure>>,
+) -> Result<T, PortFailure> {
+  tokio::time::timeout(bound, call).await.unwrap_or_else(|_| {
+    Err(PortFailure::Transport {
+      url: what.to_owned(),
+      why: format!("no answer within {bound:?}"),
+    })
+  })
+}
+
+/// What one read of a session's output says of a run: still going, over, over with another run going in the
+/// session, or nothing, the agency having answered none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+  Going,
+  Over,
+  Elsewhere,
+  Unanswered,
+}
+
+/// The session's output read for `run`, waited on for `bound`; a read the agency answered with no record of it
+/// says the run is over.
+pub async fn reading(agency: &dyn Agency, session: &str, run: &str, bound: Duration) -> Reading {
+  match answered_within(bound, "the run's output", agency.output(session)).await {
+    Ok(read) if !read.running => Reading::Over,
+    Ok(read) if read.run.is_empty() || read.run == run => Reading::Going,
+    Ok(_) => Reading::Elsewhere,
+    Err(why) if unreachable(&why) => Reading::Unanswered,
+    Err(why) => {
+      eprintln!("session {session}: the output read answered nothing of it: {why}");
+
+      Reading::Over
+    }
   }
 }
 
@@ -79,20 +123,22 @@ pub struct Followed {
   cuts: Arc<Notify>,
   named: Arc<Mutex<Named>>,
   following: JoinHandle<()>,
+  answer: Duration,
 }
 
 impl Followed {
   /// The send of `session` followed from the event numbered `mark`, the last heard before it went out, on a stream
   /// opened now; a stream that does not open is opened again as the first step asks for it, `pace` apart while the
-  /// agency answers nothing.
+  /// agency answers nothing. No call of the following is waited on past `answer`.
   pub async fn open(
     agency: Arc<dyn Agency>,
     session: &str,
     kinds: &'static [&'static str],
     mark: Option<i64>,
     pace: Duration,
+    answer: Duration,
   ) -> Self {
-    let stream = match agency.events(kinds).await {
+    let stream = match answered_within(answer, "the agency's events", agency.events(kinds)).await {
       Ok(stream) => Some(stream),
       Err(why) => {
         eprintln!("session {session}: the agency's events were not opened for its send: {why}");
@@ -111,9 +157,11 @@ impl Followed {
       cut_since: None,
       pace,
       bound: Duration::from_millis(CHAT_ROUND.attach.reattach_ms),
+      answer,
       named: named.clone(),
+      cuts: cuts.clone(),
     };
-    let following = tokio::spawn(attached.follow(told, cuts.clone()));
+    let following = tokio::spawn(attached.follow(told));
 
     Followed {
       agency,
@@ -122,6 +170,7 @@ impl Followed {
       cuts,
       named,
       following,
+      answer,
     }
   }
 
@@ -132,15 +181,9 @@ impl Followed {
   pub async fn probe(&self) -> Probed {
     let Some(run) = self.run() else { return Probed::Going };
 
-    match self.agency.output(&self.session).await {
-      Ok(read) if read.running && (read.run.is_empty() || read.run == run) => Probed::Going,
-      Ok(_) => Probed::Gone,
-      Err(why) if unreachable(&why) => Probed::Going,
-      Err(why) => {
-        eprintln!("session {}: the output read answered nothing of it: {why}", self.session);
-
-        Probed::Gone
-      }
+    match reading(self.agency.as_ref(), &self.session, &run, self.answer).await {
+      Reading::Going | Reading::Unanswered => Probed::Going,
+      Reading::Over | Reading::Elsewhere => Probed::Gone,
     }
   }
 
@@ -156,13 +199,15 @@ impl Followed {
   }
 
   /// The run read gone where the stream told no end of it: the stream is let go and the next step re-attaches,
-  /// reading the end off the events kept or the run's output.
+  /// reading the end off the events kept or the run's output. Told during a re-attachment, it is heard once that
+  /// one is done.
   pub fn cut(&self) {
     self.cuts.notify_one();
   }
 
   /// The send's connection was cut: the stream is let go and the next step re-attaches, so a send the agency never
-  /// named is found unnamed and sent again, whichever of the stream and the send the cut reached first.
+  /// named is found unnamed and sent again, whichever of the stream and the send the cut reached first. A
+  /// re-attachment under way is finished first, and one more follows it.
   pub fn severed(&self) {
     self.named.lock().unwrap_or_else(PoisonError::into_inner).severed = true;
     self.cuts.notify_one();
@@ -202,21 +247,17 @@ struct Attached {
   cut_since: Option<Instant>,
   pace: Duration,
   bound: Duration,
+  answer: Duration,
   named: Arc<Mutex<Named>>,
+  cuts: Arc<Notify>,
 }
 
 impl Attached {
   // Every step told to the round as it comes, a cut send re-attaching, until the send ended or failed or the round
   // no longer listens.
-  async fn follow(mut self, told: mpsc::UnboundedSender<Result<Step, Failure>>, cuts: Arc<Notify>) {
+  async fn follow(mut self, told: mpsc::UnboundedSender<Result<Step, Failure>>) {
     loop {
-      let step = tokio::select! {
-        step = self.next() => step,
-        () = cuts.notified() => {
-          self.cut();
-          continue;
-        }
-      };
+      let step = self.next().await;
       let last = !matches!(step, Ok(Step::Event(_) | Step::Unnamed));
 
       if told.send(step).is_err() || last {
@@ -273,12 +314,18 @@ impl Attached {
     self.cut_since.get_or_insert_with(Instant::now);
   }
 
-  // The next step of the send, re-attaching across every cut.
+  // The next step of the send, re-attaching across every cut. A cut told is heard only while the stream is
+  // listened to, so a re-attachment is never dropped halfway.
   async fn next(&mut self) -> Result<Step, Failure> {
     loop {
       if let Some(stream) = self.stream.as_mut() {
-        match stream.next().await {
-          Some(Ok(event)) => {
+        let heard = tokio::select! {
+          heard = stream.next() => Some(heard),
+          () = self.cuts.notified() => None,
+        };
+
+        match heard {
+          Some(Some(Ok(event))) => {
             self.cut_since = None;
 
             if let Some(step) = self.heard(&event) {
@@ -287,14 +334,20 @@ impl Attached {
 
             continue;
           }
-          Some(Err(why)) => eprintln!("session {}: the agency's event stream failed: {why}", self.session),
-          None => eprintln!("session {}: the agency's event stream ended", self.session),
+          Some(failed) => {
+            match failed {
+              Some(Err(why)) => {
+                eprintln!("session {}: the agency's event stream failed: {why}", self.session);
+              }
+              _ => eprintln!("session {}: the agency's event stream ended", self.session),
+            }
+
+            // The agency let the stream go under the send, as its restart does.
+            self.named.lock().unwrap_or_else(PoisonError::into_inner).severed = true;
+          }
+          None => {}
         }
 
-        // The agency let the stream go under the send, as its restart does.
-        self.named.lock().unwrap_or_else(PoisonError::into_inner).severed = true;
-
-        self.stream = None;
         self.cut();
       }
 
@@ -320,24 +373,13 @@ impl Attached {
     Ok(())
   }
 
-  // One re-attachment: the stream opened again, the events kept since the mark read, and the run's output read.
-  // Its end where it ended; nothing where it runs on; word that no run of the session was named where none was.
-  async fn reattach(&mut self) -> Result<Option<Step>, Failure> {
-    self.cut();
-
-    let stream = loop {
-      match self.agency.events(self.kinds).await {
-        Ok(stream) => break stream,
-        Err(why) => self.waited("its events", &why).await?,
-      }
-    };
-
-    self.stream = Some(stream);
-
-    // The events the agency kept since the last one heard, read page after page; a page that cannot be read is
-    // asked again while the agency is not there, and passed over where the agency answered it otherwise.
+  // The events the agency kept since the last one heard, read page after page; a page that cannot be read is
+  // asked again while the agency is not there, and passed over where the agency answered it otherwise. The send's
+  // end where one of them is it.
+  async fn kept_end(&mut self) -> Result<Option<Step>, Failure> {
     loop {
-      let page = match self.agency.kept_events(self.mark).await {
+      let call = self.agency.kept_events(self.mark);
+      let page = match answered_within(self.answer, "the agency's kept events", call).await {
         Ok(page) => page,
         Err(why) if unreachable(&why) => {
           self.waited("its kept events", &why).await?;
@@ -345,7 +387,7 @@ impl Attached {
         }
         Err(why) => {
           eprintln!("session {}: the events the agency kept were not read: {why}", self.session);
-          break;
+          return Ok(None);
         }
       };
       let more = page.more && !page.items.is_empty();
@@ -359,8 +401,27 @@ impl Attached {
       }
 
       if !more {
-        break;
+        return Ok(None);
       }
+    }
+  }
+
+  // One re-attachment: the stream opened again, the events kept since the mark read, and the run's output read.
+  // Its end where it ended; nothing where it runs on; word that no run of the session was named where none was.
+  async fn reattach(&mut self) -> Result<Option<Step>, Failure> {
+    self.cut();
+
+    let stream = loop {
+      match answered_within(self.answer, "the agency's events", self.agency.events(self.kinds)).await {
+        Ok(stream) => break stream,
+        Err(why) => self.waited("its events", &why).await?,
+      }
+    };
+
+    self.stream = Some(stream);
+
+    if let Some(step) = self.kept_end().await? {
+      return Ok(Some(step));
     }
 
     let Some(run) = self.run() else {
@@ -370,10 +431,16 @@ impl Attached {
     };
 
     loop {
-      match self.agency.output(&self.session).await {
+      match answered_within(self.answer, "the run's output", self.agency.output(&self.session)).await {
         // The read says the run ended and carries no end of it; its end is the event's, which the agency no
         // longer keeps. A send whose answer was never read fails, uncounted, rather than be taken as answered.
         Ok(read) if read.ended() || (!read.run.is_empty() && read.run != run) => {
+          // The agency tells a run ended only once its end is published, so the end the first reading missed
+          // stands in the events kept by now.
+          if let Some(step) = self.kept_end().await? {
+            return Ok(Some(step));
+          }
+
           return Err(Failure::Transport(format!(
             "session {}'s run {run} ended with no end the agency still keeps",
             self.session

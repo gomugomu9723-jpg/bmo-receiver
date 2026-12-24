@@ -1,14 +1,15 @@
-//! The roads a room may be answered on (docs/receiver.md, 「The one hard rule」 and 「Identity, and reaching the
-//! administrator」): each chat service the configuration lists, reached through bmo-chat-client, and the room's own
-//! record. Which service a room is on, who the agent is there and whose one-to-one it is are each that service's
-//! answer; what differs between services is read from what each declares. Nothing
-//! here compares a road's key to a literal.
+//! The roads a room may be answered on (docs/receiver.md, 「The one hard rule」 and 「Identity, and whose
+//! account acts」): each chat service the configuration lists, reached through bmo-chat-client, and the
+//! room's own record. Which service a room is on, who the agent is there and whose one-to-one it is are
+//! each that service's answer; what differs between services is read from what each declares. Nothing here
+//! compares a road's key to a literal.
 
 pub mod added;
 pub mod archived;
 pub mod avatar;
 pub mod brief;
 pub mod declared;
+pub mod held;
 pub mod keeping;
 pub mod listed;
 pub mod own_program;
@@ -35,6 +36,7 @@ use crate::receiver::{Receiver, Room};
 use crate::room_record::forget::{Forgetting, RoomForget};
 use crate::room_record::{Facing, RoomHolding, Says};
 use crate::{all, one};
+use providers::{Carriage, Delivery, SaidBy};
 use receiver_codes::RoomRemovalWarning;
 
 // A room a chat service still holds, where a later message would register it anew, named by the road's key.
@@ -62,26 +64,44 @@ crate::room_forget!(RoomForget {
   forget: forget_facts,
 });
 
-/// A road a line goes out on: the room's own record, or a chat service by its key.
+/// A road a line goes out on: the room's own record, a federated room's, or a chat service by its key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Road {
   Record,
+  /// The record of a room shared with other servers: a line on it is kept as the record keeps one, and carried to
+  /// them as a room's lines are to its providers.
+  Federation,
   Service(String),
 }
 
 impl Road {
   /// A provider's key as the road it is.
   pub fn of(key: &str) -> Self {
-    if key == ROADS.record.key { Self::Record } else { Self::Service(key.to_owned()) }
+    match key {
+      key if key == ROADS.record.key => Self::Record,
+      key if key == ROADS.federation.key => Self::Federation,
+      key => Self::Service(key.to_owned()),
+    }
   }
 
   /// The road's key, as a message and a round name it.
   pub fn key(&self) -> &str {
     match self {
       Self::Record => &ROADS.record.key,
+      Self::Federation => &ROADS.federation.key,
       Self::Service(key) => key,
     }
   }
+}
+
+/// What carries a federated room's lines to its other servers (docs/federation.md), given to the roads by a
+/// receiver that federates.
+pub trait Federated: Send + Sync {
+  /// A kept message written to the room.
+  fn deliver<'a>(&'a self, delivery: &'a Delivery) -> BoxFuture<'a, Carriage>;
+
+  /// A message of the room deleted here by `by`.
+  fn delete<'a>(&'a self, chat_id: i64, message_id: i64, by: &'a SaidBy) -> BoxFuture<'a, Carriage>;
 }
 
 /// The account a send into a room goes out in (docs/receiver.md, 「A room's chat providers」), read from the
@@ -159,6 +179,8 @@ pub struct Roads {
   // The owner's sender, his number on every road, by which his one-to-one is told as anyone's is; given once the
   // receiver stands.
   owner: Arc<OnceLock<i64>>,
+  // What carries a federated room's lines; none where this server federates with none.
+  federation: Arc<OnceLock<Arc<dyn Federated>>>,
   // Where the account a send goes out in is read; given once the receiver stands, and the last given stands.
   accounts: Arc<Mutex<Option<Arc<dyn SendingAccount>>>>,
   // Where a person's messenger account is read; given once the receiver stands, and the last given stands.
@@ -198,6 +220,7 @@ impl Roads {
       silent: Kept::new(Duration::from_secs(KEPT.road_silent_seconds)),
       answer_within: Duration::from_secs(KEPT.road_answer_seconds),
       store: Arc::default(),
+      federation: Arc::default(),
       owner: Arc::default(),
       accounts: Arc::default(),
       messengers: Arc::default(),
@@ -249,6 +272,16 @@ impl Roads {
     Ok(None)
   }
 
+  /// The roads carrying federated rooms' lines through `federation`; the first given stands.
+  pub fn with_federation(&self, federation: Arc<dyn Federated>) {
+    let _ = self.federation.set(federation);
+  }
+
+  /// What carries federated rooms' lines, where this server federates.
+  pub fn federation(&self) -> Option<&dyn Federated> {
+    self.federation.get().map(|federation| &**federation)
+  }
+
   /// The roads reading the account each send goes out in from `accounts`; the last given stands.
   pub fn with_accounts(&self, accounts: Arc<dyn SendingAccount>) {
     *self.accounts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(accounts);
@@ -280,9 +313,11 @@ impl Roads {
     }
 
     if let Some(person) = person_acted_for(&request) {
+      // Nothing has been sent yet, so this failure is one where nothing was reached.
       request.messenger_account =
-        self.messenger_of(person, road).await.map_err(|why| ClientFailure::Transport {
+        self.messenger_of(person, road).await.map_err(|why| ClientFailure::Unreachable {
           url: format!("the messenger account of account {person} on {road}"),
+          waited: Duration::ZERO,
           why,
         })?;
     }
@@ -436,6 +471,13 @@ impl Roads {
     })?;
 
     Ok(numbered.is_some())
+  }
+
+  /// Whether the room is shared with other servers.
+  pub async fn federated(&self, chat_id: i64) -> Result<bool, String> {
+    let chosen = self.chosen(chat_id).await?;
+
+    Ok(chosen.iter().flatten().any(|key| key == Road::Federation.key()))
   }
 
   /// The providers a room's list names, in order, where its list was chosen; none where it was never set
@@ -601,6 +643,7 @@ impl Roads {
   pub async fn facts(&self, road: &Road) -> Facts {
     match road {
       Road::Record => Facts::record(),
+      Road::Federation => Facts::federation(),
       Road::Service(key) => match self.declaration(key).await {
         Some(declared) => Facts::of(&declared),
         None => Facts {
@@ -674,10 +717,15 @@ impl Roads {
   }
 
   // The room's kept title replaced by what a chat service answered for it afresh, where that service is the
-  // room's own (docs/receiver.md, 「A room's title」): the first chat service its chosen list names, or, where none
-  // was chosen, any service that holds it. A title that could not be written is said and the facts stand.
+  // room's own (docs/receiver.md, 「A room's title」) and whose registration stands: the first chat service its chosen
+  // list names, or, where none was chosen, any service that holds it. A title that could not be written is said and the facts stand.
   async fn retitle(&self, key: &str, chat_id: i64, title: &str) -> Result<(), String> {
     let Some(db) = self.store.get() else { return Ok(()) };
+
+    if !crate::receiver::rows::is_registered(db, chat_id).await.map_err(|why| why.detail)? {
+      return Ok(());
+    }
+
     let titles = match self.chosen(chat_id).await? {
       Some(chosen) => {
         chosen.iter().find(|named| self.service(named).is_some()).is_some_and(|own| own == key)

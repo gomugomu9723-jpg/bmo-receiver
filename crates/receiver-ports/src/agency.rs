@@ -116,6 +116,8 @@ pub enum Scope {
   Room { room: i64 },
   /// The session of one room that keeps a program of its own, beside the agent's other sessions.
   OwnRoom { room: i64 },
+  /// The session that answers a room's live talk apart from the agent's own.
+  LiveTalk { room: i64 },
   /// The session of one run of a role.
   Role,
   /// A conversation the caller keeps for itself.
@@ -129,15 +131,16 @@ impl Scope {
       Self::Agent => "agent",
       Self::Room { .. } => "room",
       Self::OwnRoom { .. } => "own-room",
+      Self::LiveTalk { .. } => "live-talk",
       Self::Role => "role",
       Self::Conversation => "conversation",
     }
   }
 
-  /// The room a room's scope or an own room's names, and none for any other.
+  /// The room a scope of one room names, and none for any other.
   pub fn room(&self) -> Option<i64> {
     match self {
-      Self::Room { room } | Self::OwnRoom { room } => Some(*room),
+      Self::Room { room } | Self::OwnRoom { room } | Self::LiveTalk { room } => Some(*room),
       _ => None,
     }
   }
@@ -152,6 +155,9 @@ fn scope_of(word: &str, room: Option<i64>) -> Scope {
     "own-room" => Scope::OwnRoom {
       room: room.unwrap_or_default(),
     },
+    "live-talk" => Scope::LiveTalk {
+      room: room.unwrap_or_default(),
+    },
     "role" => Scope::Role,
     "conversation" => Scope::Conversation,
     _ => Scope::Agent,
@@ -164,6 +170,9 @@ pub struct Session {
   pub id: String,
   pub agent: String,
   pub scope: Scope,
+  /// Whether a live talk's start went on in the session it kept; false for a new one and for every other scope.
+  #[serde(default)]
+  pub resumed: bool,
 }
 
 /// A session's member as the agency answers it, by its id: the agent and scope it names, and what its route
@@ -176,6 +185,8 @@ struct SessionMember {
   scope: String,
   #[serde(default)]
   room_id: Option<i64>,
+  #[serde(default)]
+  resumed: bool,
   #[serde(default)]
   provider: Option<String>,
   #[serde(default)]
@@ -198,6 +209,10 @@ struct SessionMember {
   prefix_change_reason: Option<String>,
   #[serde(default)]
   handoff_lost: bool,
+  #[serde(default)]
+  handoff_skipped: bool,
+  #[serde(default)]
+  replacement_owed: Option<String>,
 }
 
 impl SessionMember {
@@ -206,6 +221,7 @@ impl SessionMember {
       id: self.id,
       agent: self.agent_name,
       scope: scope_of(&self.scope, self.room_id),
+      resumed: self.resumed,
     }
   }
 
@@ -223,6 +239,8 @@ impl SessionMember {
       role: self.role.filter(|role| !role.is_empty()),
       prefix_change_reason: self.prefix_change_reason.filter(|why| !why.trim().is_empty()),
       handoff_lost: self.handoff_lost,
+      handoff_skipped: self.handoff_skipped,
+      replacement_owed: self.replacement_owed.filter(|why| !why.trim().is_empty()),
     }
   }
 }
@@ -265,6 +283,10 @@ pub struct SendAsk {
   /// second.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub key: Option<String>,
+  /// The send belongs to a handover of the session it goes into: a situation note written ahead of the handoff, or
+  /// the closing send itself.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub handoff: bool,
 }
 
 /// Whether the program took a send's words or refused them while it waits on a person.
@@ -323,6 +345,12 @@ pub struct SessionState {
   /// then opens on the receiver's transcript.
   #[serde(default, rename = "handoffLost")]
   pub handoff_lost: bool,
+  /// Whether the agency left that handoff unasked on purpose, so nothing is told as lost.
+  #[serde(default, rename = "handoffSkipped")]
+  pub handoff_skipped: bool,
+  /// Why the agency owes a replacement of the session that it makes itself, where it owes one.
+  #[serde(default, rename = "replacementOwed")]
+  pub replacement_owed: Option<String>,
 }
 
 /// A supervisor the console registers: the name it is registered by, what it is called in the room, the
@@ -537,13 +565,6 @@ pub struct Load {
   pub version: String,
 }
 
-/// A run as the agency keeps its row, of which the receiver reads the moment it began, in epoch milliseconds.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Run {
-  pub started_at: i64,
-}
-
 /// A run still open, as the list of runs answers it: its id, its unit's name and when it started.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -575,6 +596,9 @@ struct OpenRuns {
 #[serde(rename_all = "camelCase")]
 pub struct RunningJob {
   pub id: i64,
+  /// The agent the job is held for.
+  #[serde(default)]
+  pub holder_name: Option<String>,
   #[serde(default)]
   pub role_name: Option<String>,
   /// None for a checkout no repository holds any longer.
@@ -631,13 +655,6 @@ pub trait Agency: Send + Sync {
   /// no supervisor has the name.
   fn road_answers<'a>(&'a self, supervisor: &'a str) -> BoxFuture<'a, Answer<bool>>;
 
-  /// A supervisor's brain and reference switches, as its settings say (docs/instruction.md, 「A supervisor
-  /// whose brain or reference is off」): each on where they do not say it, where no supervisor has the name,
-  /// and on an agency that keeps no such setting.
-  fn switches<'a>(&'a self, _supervisor: &'a str) -> BoxFuture<'a, Answer<Switches>> {
-    Box::pin(async { Ok(Switches::default()) })
-  }
-
   /// The line a person typed into the supervisor's program that it is on now; none where it is on none, where no
   /// supervisor has the name, and on an agency that reads no such line.
   fn typed_line<'a>(&'a self, _supervisor: &'a str) -> BoxFuture<'a, Answer<Option<TypedLine>>> {
@@ -675,9 +692,6 @@ pub trait Agency: Send + Sync {
 
   fn state<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<SessionState>>;
 
-  /// The run a session is working cut short.
-  fn interrupt<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>>;
-
   fn fold<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>>;
 
   fn end<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>>;
@@ -701,9 +715,6 @@ pub trait Agency: Send + Sync {
     Box::pin(async { Ok(None) })
   }
 
-  /// A run's row by its id; none where the agency holds none.
-  fn run(&self, id: i64) -> BoxFuture<'_, Answer<Option<Run>>>;
-
   /// The ids of the runs a round's sends opened, in the order the agency answers them, newest first.
   fn round_runs<'a>(&'a self, round: &'a str) -> BoxFuture<'a, Answer<Vec<i64>>>;
 
@@ -719,19 +730,24 @@ pub trait Agency: Send + Sync {
   /// The documents a session was handed in full, each at the version it read.
   fn loads<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<Vec<Load>>>;
 
-  /// A session's loads kept, every one it now holds in place of those it held.
-  fn keep_loads<'a>(&'a self, session: &'a str, loads: &'a [Load]) -> BoxFuture<'a, Answer<()>>;
-
   fn forget_loads<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>>;
 
-  /// Words put into the run the session is working, with the room's stored files they name, answered with what
-  /// became of them.
+  /// Words put into the run the session is working, with the room's stored files they name and the numbers of the
+  /// room messages they carry, `now` where its program is to read them at once, answered with what became of them.
   fn push<'a>(
     &'a self,
     session: &'a str,
     words: &'a str,
     files: &'a [String],
+    answers: &'a [i64],
+    now: bool,
   ) -> BoxFuture<'a, Answer<Said>>;
+
+  /// The numbers of the room messages pushed into the run the session is working that its program holds queued and
+  /// has not read. An agency that cannot tell names none.
+  fn unread<'a>(&'a self, _session: &'a str) -> BoxFuture<'a, Answer<Vec<i64>>> {
+    Box::pin(async { Ok(Vec::new()) })
+  }
 
   /// A supervisor registered, answered with the agency's `supervisor` and `brain`, or the field the agency
   /// refused. A name the agency holds already is its 409 `name-taken`.
@@ -803,11 +819,20 @@ struct Words<'a> {
   words: &'a str,
   #[serde(skip_serializing_if = "<[String]>::is_empty")]
   files: &'a [String],
+  #[serde(skip_serializing_if = "<[i64]>::is_empty")]
+  answers: &'a [i64],
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  now: bool,
 }
 
 #[derive(Deserialize)]
 struct Pushed {
   said: Said,
+}
+
+#[derive(Deserialize)]
+struct UnreadWords {
+  unread: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -891,49 +916,9 @@ struct SupervisorRoad {
   answers: bool,
 }
 
-/// A supervisor as its settings page answers it, of which the receiver reads its two switches.
-#[derive(Deserialize)]
-struct SupervisorSettingsPage {
-  #[serde(default)]
-  settings: Option<Switches>,
-}
-
-/// A supervisor's switches over what of its brain reaches its rounds, each on where its settings do not
-/// say it (docs/instruction.md, 「A supervisor whose brain or reference is off」).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Switches {
-  /// Whether its brain is on.
-  #[serde(default = "on")]
-  pub brain_on: bool,
-  /// Whether its rounds are given their reference.
-  #[serde(default = "on")]
-  pub reference_on: bool,
-}
-
-impl Default for Switches {
-  fn default() -> Self {
-    Switches {
-      brain_on: true,
-      reference_on: true,
-    }
-  }
-}
-
-impl Switches {
-  /// Whether the brain reaches the supervisor's rounds: both switches on, since either off closes it.
-  pub fn brain_reaches(self) -> bool {
-    self.brain_on && self.reference_on
-  }
-}
-
-fn on() -> bool {
-  true
-}
-
 impl Agency for HttpAgency {
   fn supervisors(&self) -> BoxFuture<'_, Answer<Agents>> {
-    Box::pin(self.caller.get(&["supervisors"], &[]))
+    Box::pin(async move { self.caller.get(&["supervisors"], &[("bound", "all".to_owned())]).await })
   }
 
   fn supervisor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Answer<Option<Agent>>> {
@@ -965,15 +950,6 @@ impl Agency for HttpAgency {
       let road: SupervisorRoad = self.caller.get(&["supervisors", supervisor, "road"], &[]).await?;
 
       Ok(road.answers)
-    })
-  }
-
-  fn switches<'a>(&'a self, supervisor: &'a str) -> BoxFuture<'a, Answer<Switches>> {
-    Box::pin(async move {
-      let page: Option<SupervisorSettingsPage> =
-        self.caller.found(&["supervisors", supervisor, "settings"], &[]).await?;
-
-      Ok(page.and_then(|page| page.settings).unwrap_or_default())
     })
   }
 
@@ -1056,12 +1032,6 @@ impl Agency for HttpAgency {
     })
   }
 
-  fn interrupt<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>> {
-    Box::pin(async move {
-      self.caller.done(Method::POST, &["sessions", session, "interrupt"], &Nothing {}).await
-    })
-  }
-
   fn fold<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>> {
     Box::pin(
       async move { self.caller.done(Method::POST, &["sessions", session, "folds"], &Nothing {}).await },
@@ -1116,10 +1086,6 @@ impl Agency for HttpAgency {
 
       Ok(lines.items.into_iter().map(run_line).collect())
     })
-  }
-
-  fn run(&self, id: i64) -> BoxFuture<'_, Answer<Option<Run>>> {
-    Box::pin(async move { self.caller.found(&["runs", &id.to_string()], &[]).await })
   }
 
   fn open_block<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<Option<OpenBlock>>> {
@@ -1181,15 +1147,6 @@ impl Agency for HttpAgency {
     })
   }
 
-  fn keep_loads<'a>(&'a self, session: &'a str, loads: &'a [Load]) -> BoxFuture<'a, Answer<()>> {
-    Box::pin(async move {
-      self
-        .caller
-        .done(Method::PUT, &["session-loads", session], &Documents { documents: loads })
-        .await
-    })
-  }
-
   fn forget_loads<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<()>> {
     Box::pin(async move { self.caller.without(Method::DELETE, &["session-loads", session]).await })
   }
@@ -1199,12 +1156,32 @@ impl Agency for HttpAgency {
     session: &'a str,
     words: &'a str,
     files: &'a [String],
+    answers: &'a [i64],
+    now: bool,
   ) -> BoxFuture<'a, Answer<Said>> {
     Box::pin(async move {
-      let pushed: Pushed =
-        self.caller.post(&["sessions", session, "words"], &Words { words, files }).await?;
+      let pushed: Pushed = self
+        .caller
+        .post(
+          &["sessions", session, "words"],
+          &Words {
+            words,
+            files,
+            answers,
+            now,
+          },
+        )
+        .await?;
 
       Ok(pushed.said)
+    })
+  }
+
+  fn unread<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Answer<Vec<i64>>> {
+    Box::pin(async move {
+      let words: UnreadWords = self.caller.get(&["sessions", session, "words"], &[]).await?;
+
+      Ok(words.unread)
     })
   }
 

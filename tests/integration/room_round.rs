@@ -24,12 +24,15 @@ use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::events::Events;
 use bmo_receiver::receiver::{Context, Inbound, Room};
+use bmo_receiver::roads::Road;
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::fill_marks;
 use receiver_ports::agency::{Agent, Said};
 use serde_json::{Value, json};
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{owner_said as said, owners_room, timings, until};
+use crate::integration::common::queue::as_console;
 use crate::integration::common::session::StandInSession;
 use crate::integration::common::units::{
   ADDRESS, AGENT, BRAIN, OWNER, OWNERS_ACCOUNT, ROUND_RUN, StandInChat, Standing, deployment, owned_by,
@@ -37,80 +40,25 @@ use crate::integration::common::units::{
 };
 
 /// What the session's every send ends with.
-const ANSWER: &str = "Here is what was asked.";
+pub(crate) const ANSWER: &str = "Here is what was asked.";
 
 /// The session the default answerer's rounds go on.
-const SESSION: &str = "agent-a@room";
+pub(crate) const SESSION: &str = "agent-a@room";
 
 const TOKEN: &str = "the-token";
 
-const FIRST: &str = "the first words";
+pub(crate) const FIRST: &str = "the first words";
 const LATER: &str = "words said while the send works";
-
-// The owner's private chat, the room every round of these tests runs in.
-fn owners_room() -> Room {
-  Room {
-    identity: Some(7),
-    private_to: Some(OWNER),
-    sealed: false,
-  }
-}
-
-fn said(message_id: i64, text: &str) -> Inbound {
-  Inbound {
-    chat_id: OWNER,
-    message_id,
-    sender_id: Some(OWNER),
-    sender_name: "tester".into(),
-    sent_at: 1_760_000_000 + message_id,
-    text: text.into(),
-    image_path: None,
-    image_state: None,
-    transcript: None,
-    voice_seconds: None,
-    voice_state: None,
-    reply_to_message_id: None,
-    quoted_passage: None,
-    via: "road-a".into(),
-    mode: Some("bot-account".into()),
-    via_reader: None,
-    agents_own: None,
-    reader_account: None,
-    album: None,
-  }
-}
-
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working send
-// looked at often, and no window or wait running out while a test stands.
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
-
-// Waits, bounded, until `holds` does.
-async fn until(what: &str, holds: impl Fn() -> bool) {
-  let waited = tokio::time::timeout(Duration::from_secs(20), async {
-    while !holds() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "{what} never came");
-}
 
 /// A round of the owner's chat, standing on the receiver's own conversations and the stand-in units, whose
 /// session holds its first send working until words said meanwhile are waiting in the room.
-struct Round {
+pub(crate) struct Round {
   _scratch: Scratch,
   _data: tempfile::TempDir,
-  standing: Standing,
-  chat: Arc<StandInChat>,
-  session: Arc<StandInSession>,
-  runner: Runner,
+  pub(crate) standing: Standing,
+  pub(crate) chat: Arc<StandInChat>,
+  pub(crate) session: Arc<StandInSession>,
+  pub(crate) runner: Runner,
 }
 
 impl Round {
@@ -141,7 +89,7 @@ impl Round {
 
   // The round's standing before a word is heard, its session holding the first send working: its news the
   // receiver's own stream where `news` stands, else the recording hearer.
-  async fn stood(timings: Timings, session: StandInSession, news: Option<Arc<Events>>) -> Self {
+  pub(crate) async fn stood(timings: Timings, session: StandInSession, news: Option<Arc<Events>>) -> Self {
     let agent = registration(AGENT, "Agent A", vec![ADDRESS], None);
 
     Round::stood_on(timings, session, news, StandInChat::new("road-a").owners(OWNER), agent).await
@@ -206,7 +154,7 @@ impl Round {
     }
   }
 
-  async fn hear(&self, message_id: i64, text: &str) {
+  pub(crate) async fn hear(&self, message_id: i64, text: &str) {
     self
       .standing
       .receiver
@@ -242,7 +190,7 @@ impl Round {
 
   // A send the agent's own round asks into the room its send works in, as its tools ask it, and what the
   // receiver answered.
-  async fn sends(&self, act: Act) -> Value {
+  pub(crate) async fn sends(&self, act: Act) -> Value {
     let asker = Asker {
       room: Some(OWNER),
       via: Some("road-a".to_owned()),
@@ -269,6 +217,7 @@ impl Round {
         text: text.to_owned(),
         reply: false,
         reply_to: None,
+        as_is: vec![],
       }))
       .await
   }
@@ -328,6 +277,82 @@ async fn an_answer_the_chain_keeps_from_its_chat_service_is_not_sent_and_the_rou
   until("the round's end", || round.runner.idle() && !round.session.working()).await;
 
   assert!(round.sent().is_empty(), "{:?}", round.sent());
+}
+
+#[tokio::test]
+async fn words_a_waiting_send_did_not_take_are_offered_again_and_go_into_it() {
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), None).await;
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Waiting);
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  round.hear(2, LATER).await;
+  until("the words offered again while the send waits", || round.pushes().len() >= 2).await;
+
+  // The wait on the person is over.
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  until("the words taken", || round.runner.of(AGENT).buffered(OWNER).is_empty()).await;
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+
+  let prompts = round.session.prompts();
+
+  assert!(round.pushes().last().unwrap().1.contains(LATER), "{:?}", round.pushes());
+  assert_eq!(prompts.len(), 1, "the words open no next round: {prompts:#?}");
+}
+
+#[tokio::test]
+async fn words_are_pushed_as_they_arrive_without_waiting_for_the_look() {
+  let hourly = Timings {
+    look: Duration::from_secs(3600),
+    ..timings()
+  };
+  let round = Round::stood(hourly, StandInSession::new(SESSION, ANSWER), None).await;
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  round
+    .runner
+    .of(AGENT)
+    .instruct(OWNER, "a line of the system's".to_owned(), None, None, vec![])
+    .await;
+  until("the first send", || round.session.working()).await;
+  round.hear(2, LATER).await;
+  until("the words pushed", || round.pushes().iter().any(|(_, words)| words.contains(LATER))).await;
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+
+  assert_eq!(round.session.prompts().len(), 1);
+}
+
+#[tokio::test]
+async fn a_push_awaiting_its_answer_stops_no_look_and_settles_before_its_round_does() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+  let held = Arc::new(tokio::sync::Notify::new());
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  *round.standing.agency.held_pushes.lock().unwrap() = Some(held.clone());
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  until("the run named and its log read", || !told(&events, "run-progress").is_empty()).await;
+  round.hear(2, LATER).await;
+  until("the push under way", || round.pushes().len() == 1).await;
+
+  thought(&round, 1, "the program is at work");
+  until("the log read while the push is unanswered", || {
+    !told(&events, "message-changed").is_empty()
+  })
+  .await;
+
+  round.session.let_go();
+  until("the send's end", || !round.session.working()).await;
+  // The end is read while the push is still unanswered.
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  held.notify_one();
+  until("the round's end", || round.runner.idle()).await;
+
+  assert_eq!(round.session.prompts().len(), 1, "the words the send took open no second round");
+  assert_eq!(round.pushes().len(), 1);
 }
 
 async fn pushed_into(answer: &str) -> (Round, Arc<Events>, Value) {
@@ -452,6 +477,292 @@ async fn delivered_words_of_another_room_advance_its_read_mark_and_open_no_round
   let prompts = round.session.prompts();
 
   assert_eq!(prompts.len(), 1, "the other room opened no round of its own: {prompts:#?}");
+}
+
+// The room's messages the record's own read mark stands on (docs/messages.md, 「Read counts」).
+async fn marked_read(round: &Round, chat_id: i64) -> Vec<String> {
+  round
+    ._scratch
+    .texts(&format!(
+      r#"SELECT "message_id"::text FROM "message_read_counts" WHERE "chat_id" = {chat_id} AND "provider" = '{}' ORDER BY "message_id""#,
+      Road::Record.key()
+    ))
+    .await
+}
+
+// The events of one type the stream was told, in order.
+fn told(events: &Events, kind: &str) -> Vec<Value> {
+  events.held().into_iter().filter(|event| event["type"] == kind).collect()
+}
+
+// The room and message each `message-changed` event names, in the order the stream told them.
+fn changed_marks(events: &Events) -> Vec<(i64, i64)> {
+  told(events, "message-changed")
+    .iter()
+    .map(|event| (event["chatId"].as_i64().unwrap(), event["messageId"].as_i64().unwrap()))
+    .collect()
+}
+
+// A thinking block written into the working round's run log, as the agency files it.
+fn thought(round: &Round, id: i64, text: &str) {
+  let line = json!({ "id": id, "kind": "thinking", "text": text });
+
+  round.session.logged.lock().unwrap().push(line.as_object().unwrap().clone());
+}
+
+#[tokio::test]
+async fn a_message_pushed_into_the_working_send_stands_read_where_the_agency_says_it_went_in() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  round.hear(2, LATER).await;
+  until("the words said meanwhile marked read", || !told(&events, "message-changed").is_empty()).await;
+
+  assert!(round.session.working(), "the mark came while the send still works");
+  assert_eq!(marked_read(&round, OWNER).await, ["2"], "only the pushed message stands read so far");
+  assert_eq!(changed_marks(&events), [(OWNER, 2)], "the room is told of the mark on the stream");
+
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+}
+
+#[tokio::test]
+async fn words_a_refused_push_returned_stay_unread_while_that_round_works() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Refused);
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  round.hear(2, LATER).await;
+  // Refused words are offered again at once, so more than one push may already stand.
+  until("the words said meanwhile refused", || !round.pushes().is_empty()).await;
+  // The refused words are back in the room, waiting their next round.
+  until("the refused words waiting in the room", || {
+    round.runner.of(AGENT).buffered(OWNER) == [2]
+  })
+  .await;
+
+  assert!(round.session.working(), "the round whose push was refused still works");
+  assert!(marked_read(&round, OWNER).await.is_empty(), "words that did not go in mark nothing");
+  assert!(told(&events, "message-changed").is_empty(), "and the room hears of no mark");
+
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+}
+
+#[tokio::test]
+async fn a_pushed_message_of_a_group_room_keeps_no_mark() {
+  const OTHER: i64 = OWNER + 1;
+  const ELSEWHERE: &str = "words of the other room";
+
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  round.enqueue_in(OTHER, 3, ELSEWHERE).await;
+  until("the other room's words pushed into the working send", || {
+    round.pushes().iter().any(|(_, words)| words.contains(ELSEWHERE))
+      && events.picture()["queued"] == json!([])
+  })
+  .await;
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+
+  assert_eq!(
+    marked_read(&round, OTHER).await,
+    Vec::<String>::new(),
+    "a room that is not one person and one supervisor keeps no mark of its own"
+  );
+  assert_eq!(marked_read(&round, OWNER).await, ["1"], "the working room's own message stands read");
+}
+
+#[tokio::test]
+async fn a_room_of_one_person_and_one_supervisor_keeps_and_counts_the_mark_and_a_second_person_ends_it() {
+  const ALONE: i64 = OWNER + 1;
+  const CROWDED: i64 = OWNER + 2;
+
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  for (room, accounts) in [(ALONE, vec![1_i64]), (CROWDED, vec![1, 2])] {
+    round
+      ._scratch
+      .run(
+        r#"INSERT INTO "provider_rooms" ("provider", "room_id", "chat_id", "title") VALUES ($1, $2, $3, 'own')"#,
+        vec![Road::Record.key().into(), room.to_string().into(), room.into()],
+      )
+      .await;
+    round
+      ._scratch
+      .run(
+        r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2)"#,
+        vec![room.into(), AGENT.into()],
+      )
+      .await;
+
+    for account in accounts {
+      round
+        ._scratch
+        .run(
+          r#"INSERT INTO "room_accounts" ("chat_id", "account", "added_by", "added_at") VALUES ($1, $2, $2, 1)"#,
+          vec![room.into(), account.into()],
+        )
+        .await;
+    }
+
+    round._scratch.message(room, 3, OWNER).await;
+  }
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  round.enqueue_in(ALONE, 3, "words of the one").await;
+  round.enqueue_in(CROWDED, 3, "words of the crowd").await;
+  until("both rooms' words pushed into the working send", || {
+    round.pushes().iter().any(|(_, words)| words.contains("words of the one"))
+      && round.pushes().iter().any(|(_, words)| words.contains("words of the crowd"))
+      && events.picture()["queued"] == json!([])
+  })
+  .await;
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+
+  let listed = asked(&round, "/rooms").await;
+
+  for (room, alone, read) in [(ALONE, true, json!(1)), (CROWDED, false, Value::Null)] {
+    let one = asked(&round, &format!("/rooms/{room}")).await;
+    let in_list = listed["items"].as_array().unwrap().iter().find(|item| item["id"] == room).unwrap();
+    let page = asked(&round, &format!("/rooms/{room}/messages")).await;
+    let message = page["items"].as_array().unwrap().iter().find(|item| item["id"] == 3).unwrap();
+
+    assert_eq!(one["personAndSupervisor"], json!(alone), "{one}");
+    assert_eq!(in_list["personAndSupervisor"], json!(alone), "{in_list}");
+    assert_eq!(message["readCount"], read, "{message}");
+    assert_eq!(marked_read(&round, room).await.len(), usize::from(alone));
+  }
+}
+
+// What a `GET` of the receiver's API answers.
+async fn asked(round: &Round, path: &str) -> Value {
+  let request = Request::get(path)
+    .header("authorization", format!("Bearer {TOKEN}"))
+    .body(Body::empty())
+    .unwrap();
+  let answer = routes(round.standing.receiver.clone(), TOKEN).oneshot(request).await.unwrap();
+
+  assert_eq!(answer.status(), axum::http::StatusCode::OK, "{path}");
+  serde_json::from_slice(&to_bytes(answer.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_round_marks_what_it_handed_only_where_the_program_is_seen_at_work() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  until("the run named and its empty log read", || !told(&events, "run-progress").is_empty()).await;
+
+  assert!(
+    marked_read(&round, OWNER).await.is_empty(),
+    "a named run whose log says nothing has shown no program at work"
+  );
+
+  thought(&round, 1, "the program is at work");
+  until("the handed message marked read", || !told(&events, "message-changed").is_empty()).await;
+
+  assert!(round.session.working(), "the mark came while the send still works");
+  assert_eq!(marked_read(&round, OWNER).await, ["1"]);
+  assert_eq!(changed_marks(&events), [(OWNER, 1)]);
+
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
+}
+
+#[tokio::test]
+async fn a_read_mark_stands_through_a_round_that_failed_after_the_program_showed() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  round.session.end_as(Some(json!({ "outcome": "failed", "reason": "the program died" })));
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  until("the run named and its log read", || !told(&events, "run-progress").is_empty()).await;
+
+  thought(&round, 1, "the program was at work");
+  until("the handed message marked read", || !told(&events, "message-changed").is_empty()).await;
+
+  round.session.let_go();
+  until("the failed round's end", || {
+    !round.runner.of(AGENT).is_active(OWNER) && round.runner.idle()
+  })
+  .await;
+
+  assert_eq!(marked_read(&round, OWNER).await, ["1"], "the message was delivered, and stays read");
+  assert!(
+    read_mark(&round).await.is_empty(),
+    "the room's read marker stands back with the failed round"
+  );
+}
+
+#[tokio::test]
+async fn a_round_that_failed_before_the_program_showed_marks_nothing_till_the_next_round_delivers() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  round.session.end_as(Some(json!({ "outcome": "failed", "reason": "the program died" })));
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  until("the run named and its empty log read", || !told(&events, "run-progress").is_empty()).await;
+  round.session.let_go();
+  until("the failed round's end", || {
+    !round.runner.of(AGENT).is_active(OWNER) && round.runner.idle()
+  })
+  .await;
+
+  assert!(marked_read(&round, OWNER).await.is_empty(), "a round unseen failing marks nothing");
+
+  // The word waits, and the next round that carries it delivers it: then it stands read.
+  round.session.end_as(None);
+  round
+    .runner
+    .of(AGENT)
+    .instruct(OWNER, "a line of the system's".to_owned(), None, None, vec![])
+    .await;
+  until("the next round's end", || round.runner.idle() && !round.session.working()).await;
+
+  assert_eq!(marked_read(&round, OWNER).await, ["1"]);
+}
+
+#[tokio::test]
+async fn a_message_carried_into_the_prompt_as_past_conversation_stands_read_too() {
+  let events = Arc::new(Events::new());
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), Some(events.clone())).await;
+
+  // A word the room holds that no round ever handed the session: the opening round carries it into its prompt as
+  // past conversation, and the record marks that read too once the program is seen at work.
+  round._scratch.message(OWNER, 0, 55).await;
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  until("the run named and its log read", || !told(&events, "run-progress").is_empty()).await;
+
+  thought(&round, 1, "the program is at work");
+  until("both handed messages marked read", || told(&events, "message-changed").len() == 2).await;
+
+  assert_eq!(
+    marked_read(&round, OWNER).await,
+    ["0", "1"],
+    "the carried-in word stands read beside the batch"
+  );
+
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
 }
 
 #[tokio::test]
@@ -761,7 +1072,7 @@ async fn the_lane_and_a_row_written_meanwhile_open_the_waiting_words_round_once(
     None,
     StandInChat::new("road-a").owners(OWNER),
     registration(AGENT, "Agent A", vec![ADDRESS], None),
-    Some(Duration::from_millis(500)),
+    Some(Duration::from_millis(300)),
     false,
   )
   .await;
@@ -801,7 +1112,7 @@ async fn the_lane_and_a_row_written_meanwhile_open_the_waiting_words_round_once(
   })
   .await;
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  tokio::time::sleep(Duration::from_millis(400)).await;
 
   let sends = round.session.sends.lock().unwrap().clone();
 
@@ -1408,7 +1719,7 @@ async fn folds_after_a_round(folds_itself: bool, refuses: bool) -> Folded {
   if !folds_itself {
     until("the fold reported", || !standing.brain.folds().is_empty()).await;
   } else {
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
   let consolidations = session.prompts().iter().filter(|prompt| prompt.contains(&consolidate)).count();
@@ -1449,6 +1760,64 @@ async fn a_refused_consolidation_send_never_holds_the_fold() {
   assert_eq!(folded.consolidations, 0, "the refused send was not taken");
   assert_eq!(folded.asked, vec![SESSION.to_owned()], "the fold goes ahead");
   assert_eq!(folded.reported, vec![(BRAIN, SESSION.to_owned())]);
+}
+
+// Words that come while the consolidation before a fold works are pushed into it; where the agency takes none, they
+// wait for the fold and then open their round, which holds no lock the consolidation needs.
+#[tokio::test]
+async fn words_that_come_while_the_consolidation_works_go_into_it_or_wait_for_the_fold() {
+  for (said_of_push, sends) in [(Said::Delivered, 2), (Said::Refused, 4)] {
+    let folds_at_round = Arc::new(std::sync::Mutex::new(None));
+    let agency =
+      Arc::new(std::sync::OnceLock::<Arc<crate::integration::common::units::StandInAgency>>::new());
+    let (seen, asked) = (folds_at_round.clone(), agency.clone());
+    let session = StandInSession::new(SESSION, ANSWER).full(false).holding_send(2).acting(move |send| {
+      if send.prompt.contains(LATER)
+        && let Some(agency) = asked.get()
+      {
+        seen.lock().unwrap().get_or_insert(agency.folds.lock().unwrap().len());
+      }
+    });
+    let round = Round::stood_reopening(
+      timings(),
+      session,
+      None,
+      StandInChat::new("road-a").owners(OWNER),
+      registration(AGENT, "Agent A", vec![ADDRESS], None),
+      None,
+      false,
+    )
+    .await;
+
+    let _ = agency.set(round.standing.agency.clone());
+    *round.standing.agency.saying.lock().unwrap() = Some(said_of_push);
+    round.hear(1, FIRST).await;
+    until("the consolidation send", || {
+      round.session.prompts().len() == 2 && round.session.working()
+    })
+    .await;
+    round.hear(2, LATER).await;
+    until("the words pushed at the consolidation", || {
+      round.pushes().iter().any(|(_, words)| words.contains(LATER))
+    })
+    .await;
+    round.session.let_go();
+    until("the rounds' end", || {
+      round.session.prompts().len() == sends && round.runner.idle() && !round.session.working()
+    })
+    .await;
+
+    let prompts = round.session.prompts();
+
+    assert_eq!(round.standing.agency.folds.lock().unwrap().first().map(String::as_str), Some(SESSION));
+    assert_eq!(prompts[1], bmo_receiver::chat::consolidation::instruction(), "{prompts:#?}");
+
+    // The words the push did not take open their round once the fold was asked.
+    if said_of_push == Said::Refused {
+      assert!(prompts[2].contains(LATER), "{prompts:#?}");
+      assert_eq!(folds_at_round.lock().unwrap().unwrap(), 1, "{prompts:#?}");
+    }
+  }
 }
 
 // The first prompt of a round of the owner's words.
@@ -1516,12 +1885,7 @@ async fn an_agents_line_beside_the_owners_words_in_one_round_goes_in_with_them()
     .await;
   let session = Arc::new(StandInSession::new(SESSION, ANSWER));
   let receiver = standing.receiver.clone();
-  // The queue gathers long enough for the agent's line and the owner's words to go in one round, as they did live.
-  let gathering = Timings {
-    queue: Duration::from_millis(400),
-    ..timings()
-  };
-  let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), gathering, AGENT);
+  let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings(), AGENT);
   let lab = Room {
     identity: Some(7),
     private_to: None,
@@ -1547,6 +1911,8 @@ async fn an_agents_line_beside_the_owners_words_in_one_round_goes_in_with_them()
   .await;
 
   // While it stands, a supervisor's answer is filed in the room and the owner speaks again: one round takes both.
+  // The queue is held so the two come to it together, as they did live.
+  let gathering = runner.of(AGENT).hold_queues().await;
   let line = receiver.speech().kept(LAB, AGENT_LINE, None, Some("agent-b"), None).await.unwrap();
 
   receiver.filed(LAB, line, "record", lab).await.unwrap();
@@ -1558,6 +1924,7 @@ async fn an_agents_line_beside_the_owners_words_in_one_round_goes_in_with_them()
     )
     .await
     .unwrap();
+  drop(gathering);
   until("the owner's round", || {
     session.prompts().iter().any(|prompt| prompt.contains("file this as an item"))
       && runner.idle()
@@ -1643,6 +2010,7 @@ async fn a_send_and_the_words_pushed_into_it_name_the_room_files_they_hand_over(
 
   assert_eq!(round.session.sends.lock().unwrap()[0].files, [kept(1, "plan one.xlsx")]);
   assert_eq!(*round.standing.agency.pushed_files.lock().unwrap(), [vec![kept(2, "plan two.xlsm")]]);
+  assert_eq!(*round.standing.agency.pushed_answers.lock().unwrap(), [vec![2]]);
 }
 
 #[tokio::test]
@@ -1679,6 +2047,7 @@ async fn a_cross_room_pushed_file_reaches_the_agencys_push_files() {
   until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
 
   assert_eq!(*round.standing.agency.pushed_files.lock().unwrap(), [vec![stored]]);
+  assert_eq!(*round.standing.agency.pushed_answers.lock().unwrap(), [vec![3]]);
 }
 
 // What a round on a session whose send's end says its program compacted the session inside it, or not, left of the
@@ -1785,6 +2154,7 @@ async fn a_say_of_the_working_round_goes_into_the_room_keeping_its_reply_to() {
       text: SAID.to_owned(),
       reply: false,
       reply_to: Some(7),
+      as_is: vec![],
     }))
     .await;
 
@@ -1837,4 +2207,60 @@ async fn a_say_of_the_working_round_goes_into_the_room_keeping_its_reply_to() {
     .await;
 
   assert_eq!(kept, [ANSWER.to_owned()], "the send's text stayed out of the room all the same");
+}
+
+#[tokio::test]
+async fn live_parts_said_while_the_send_works_are_pushed_in_order_once_each_to_be_read_at_once() {
+  const PARTS: [&str; 2] = ["the first part", "the second part"];
+  let round = Round::stood(timings(), StandInSession::new(SESSION, ANSWER), None).await;
+
+  *round.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+  round.hear(1, FIRST).await;
+  until("the first send", || round.session.working()).await;
+  round.hear(2, LATER).await;
+  until("the typed words pushed", || round.pushes().len() == 1).await;
+
+  let routes = routes(round.standing.receiver.clone(), as_console(TOKEN));
+  let posted = async |uri: String, kind: &str, body: String| {
+    let request = Request::post(uri)
+      .header("authorization", format!("Bearer {TOKEN}"))
+      .header("content-type", kind)
+      .body(Body::from(body))
+      .unwrap();
+    let answer = routes.clone().oneshot(request).await.unwrap();
+    let status = answer.status();
+    let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+
+    assert!(status.is_success(), "{status} {}", String::from_utf8_lossy(&body));
+  };
+  let talk = json!({ "account": OWNERS_ACCOUNT, "name": "Someone", "since": 0 }).to_string();
+
+  posted(format!("/rooms/{OWNER}/live-talks"), "application/json", talk).await;
+
+  for (at, text) in PARTS.iter().enumerate() {
+    let heard = json!({ "text": text, "from": 0, "to": 16_000, "more": false });
+    let part = |name: &str, value: &str| {
+      format!("--line\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    let body = format!(
+      "{}{}--line\r\ncontent-disposition: form-data; name=\"file\"; filename=\"{at}.wav\"\r\n\
+       content-type: audio/wav\r\n\r\nRIFF-sound\r\n--line--\r\n",
+      part("talk", &format!("{OWNER}-0")),
+      part("part", &heard.to_string()),
+    );
+
+    // The send is still working, so the part is answered with no answer of the agent's waited on.
+    posted(format!("/rooms/{OWNER}/live-parts"), "multipart/form-data; boundary=line", body).await;
+    until("the part pushed", || round.pushes().iter().any(|(_, words)| words.contains(text))).await;
+  }
+
+  let words: String = round.pushes().into_iter().map(|(_, words)| words).collect::<Vec<_>>().join("\n");
+  let at: Vec<usize> = PARTS.iter().map(|text| words.find(text).unwrap()).collect();
+
+  assert!(at[0] < at[1], "{words}");
+  assert!(PARTS.iter().all(|text| words.matches(text).count() == 1), "{words}");
+  assert_eq!(*round.standing.agency.pushed_now.lock().unwrap(), [false, true, true]);
+
+  round.session.let_go();
+  until("the rounds' end", || round.runner.idle() && !round.session.working()).await;
 }

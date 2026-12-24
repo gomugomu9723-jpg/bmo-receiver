@@ -271,8 +271,6 @@ async fn words_another_account_says_carry_nothing_granted_to_the_owner() {
   let room = group(&stood.port, BEA).await;
   let beas = identity(&stood.port, BEA).await;
 
-  stood.standing.web.modelling();
-
   // The owner's setting command, typed by another account, is words like any other.
   let command = said(&stood.port, room, BEA, "Bea", "photos:on").await;
 
@@ -739,6 +737,7 @@ async fn reading_a_private_room_leaves_nothing_behind() {
     format!("/rooms/{BEAS_ROOM}/accounts"),
     format!("/rooms/{BEAS_ROOM}/figures"),
     format!("/rooms/{BEAS_ROOM}/day-start?from=0"),
+    format!("/rooms/{BEAS_ROOM}/message-hits?q=x"),
     format!("/rooms/{BEAS_ROOM}/pictures"),
     "/rooms".to_owned(),
   ] {
@@ -1266,7 +1265,21 @@ async fn a_forward_stands_under_the_account_that_forwards_it() {
 // The routes that change something and act for no account but a unit's own under the receiver's token, or for the
 // administrator alone by his standing, each with why no account's private room is judged there; every other write
 // names its room and is judged by the write guard.
-const UNIT_WRITES: [(&str, &str); 34] = [
+const UNIT_WRITES: [(&str, &str); 42] = [
+  ("POST /federation/rooms", "a room made is no one's yet"),
+  ("POST /federation/joins", "a room come into by a code, not one this side holds"),
+  (
+    "PUT /federation/v1/events",
+    "another server's signed events, judged by the room's rules",
+  ),
+  (
+    "POST /federation/v1/rooms/{room}/missing",
+    "another server's signed read, which changes no room",
+  ),
+  (
+    "POST /federation/v1/rooms/{room}/join",
+    "another server's signed join, judged by the room's rules",
+  ),
   ("POST /rooms", "a room added is no one's yet"),
   ("POST /sends", "an agent's own act through its tools"),
   ("POST /instructions", "a unit's instruction"),
@@ -1288,6 +1301,10 @@ const UNIT_WRITES: [(&str, &str); 34] = [
   ("PUT /accounts/{account}/identity", "an account's own identity"),
   ("PUT /accounts/{account}/presence", "an account's own presence, which changes no room"),
   (
+    "DELETE /accounts/{account}/voices/{key}",
+    "an account's own saved voice, which changes no room",
+  ),
+  (
     "DELETE /accounts/{account}",
     "an account's removal, the administrator's alone and judged by his standing, not the guard",
   ),
@@ -1301,6 +1318,14 @@ const UNIT_WRITES: [(&str, &str); 34] = [
     "a supervisor retired, its room left on the record",
   ),
   ("POST /supervisors/{supervisorName}/resets", "an agent's reset"),
+  (
+    "POST /supervisors/{supervisorName}/watches",
+    "an agent's own wait, which changes no room and wakes it only where it answers",
+  ),
+  (
+    "DELETE /supervisors/{supervisorName}/watches/{watchId}",
+    "an agent's own wait closed, which changes no room",
+  ),
   ("PUT /default-answerer", "the deployment's setting"),
   ("PUT /providers/{key}/keeping", "the deployment's setting for a chat service"),
   ("PUT /chat/rooms/{room_id}/messages/{message_id}", "a chat service's hand-over"),
@@ -2140,5 +2165,28 @@ async fn an_accounts_linked_sender_reaches_the_telegram_group_it_spoke_in_and_no
     asked(&stood.port, "GET", &format!("/accounts/{DAN}/rooms"), None).await.1,
     json!({ "rooms": [] }),
     "the memberships stay the console's alone"
+  );
+}
+
+#[tokio::test]
+async fn a_members_change_in_a_messengers_room_is_kept_in_its_record_and_sent_to_no_service() {
+  let stood = stood(false).await;
+
+  asked(
+    &stood.port,
+    "PUT",
+    &format!("/rooms/{LINKED}/accounts/{CAL}"),
+    Some(json!({ "by": OWNERS })),
+  )
+  .await;
+  asked(&stood.port, "DELETE", &format!("/rooms/{LINKED}/accounts/{CAL}?by={OWNERS}"), None).await;
+
+  let kept = kept_lines(&stood, LINKED).await;
+
+  assert_eq!(kept.len(), 2, "{kept:?}");
+  assert!(
+    stood.linked.sent().is_empty(),
+    "nothing went to the chat service: {:?}",
+    stood.linked.sent()
   );
 }

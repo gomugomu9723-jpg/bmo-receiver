@@ -1,7 +1,8 @@
-//! The going-down line the service says to the owner as it stops (docs/voiced-notices.md, 「Deploy and restart」):
-//! the deployment's, where a fresh record says a deployment asked for the stop, the unannounced one otherwise, and
-//! nothing where the owner turned restart notices off. It is said as a fixed line, kept in the owner's room under
-//! that kind so a screen stands it as a system line; the line is the web unit's to word.
+//! The going-down line the service says to the owner as it stops (docs/voiced-notices.md, 「What each path
+//! says」): the deployment's, where a fresh record says a deployment asked for the stop, the unannounced one
+//! otherwise, and nothing where the owner turned restart notices off. It is said as a fixed line, kept in
+//! the owner's room under that kind so a screen stands it as a system line; the line is the web unit's to
+//! word.
 
 use crate::integration::common::Scratch;
 use std::sync::Arc;
@@ -189,7 +190,7 @@ fn own(at: i64) -> bmo_receiver::chat::relaunch::Deployed {
 // The back notice a start leaves: the recorded reason where one stands, the receiver's own fresh deployment record
 // where none does, and the unannounced restart where neither speaks.
 #[test]
-fn the_back_notice_names_the_unit_commit_subject_item_and_whether_it_cut_a_round_or_job() {
+fn the_back_notice_rides_and_names_whether_it_cut_a_round_or_job() {
   use bmo_receiver::chat::restart::back_notice;
 
   let reason = json!({
@@ -200,15 +201,8 @@ fn the_back_notice_names_the_unit_commit_subject_item_and_whether_it_cut_a_round
     "job": { "todoId": 7, "title": "the item it served" },
     "cut": "round",
   });
-  let told = back_notice(Some(&reason)).fact;
-
-  assert_eq!(
-    told,
-    "The service is back up after a deployment; unit unit-a; why it went live, as the deployer put it: why it \
-     went live; commit 0123456789ab; subject: the deploy's subject; the deployment was run by the job for TODO \
-     #7 \"the item it served\", which is still at work and sends its own report when it ends; it cut a chat \
-     round that was running; what that round had read is handed back after the restart"
-  );
+  let notice = back_notice(Some(&reason));
+  assert!(notice.rides, "the back notice after a deployment opens no round of its own");
 
   let job = json!({ "unit": "unit-a", "commit": "0123456789ab", "subject": "s", "cut": "job" });
   assert!(

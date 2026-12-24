@@ -4,7 +4,9 @@
 //! reached through a port over HTTP; the chat services through bmo-chat-client.
 
 pub mod accounts;
+pub mod answer_watches;
 pub mod audience;
+pub mod brain_signals;
 pub mod chat;
 pub mod command;
 pub mod config;
@@ -12,10 +14,10 @@ pub mod dashes;
 pub mod data_root;
 pub mod designed;
 pub mod events;
+pub mod federation;
 pub mod form;
 pub mod ground;
 pub mod hearing;
-pub mod import;
 pub mod json;
 pub mod kept;
 pub mod keyed;
@@ -38,7 +40,6 @@ pub mod routes;
 pub mod run_lines;
 pub mod service_start;
 pub mod store;
-pub mod text;
 pub mod tool_env;
 pub mod tools_heard;
 pub mod verbs;
@@ -49,7 +50,7 @@ pub mod workers;
 /// and its tools read it alike.
 pub use room_calls::js;
 
-pub use store::{Fault, all, one, run};
+pub use store::{Fault, all, chat_ids, holds_room, one, run, set_room};
 
 /// The version this build answers with: the set's, which the testbed hands the build as `BMO_VERSION`, else
 /// the manifest's placeholder (bmo-chat's `docs/conventions.md`, 「Versions」).

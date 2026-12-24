@@ -1,16 +1,20 @@
-//! The receiver's own routes (docs/boundary-api.md, 「The receiver's own routes」): what the console, the send
+//! The receiver's own routes (docs/api.md, 「The wire」): what the console, the send
 //! tool and the `bmo` command line reach the receiver on. Every one answers only a request carrying the
 //! receiver's token or the console relay's, or the key of a unit the web unit says holds the relation the
 //! route needs (`keys`), the routes that file a person's words the console relay's alone or the key of a unit
-//! that holds that (docs/api.md, 「Auth」), and a refusal with its code and the English sentence naming it.
+//! that holds that (docs/receiver.md, 「Who may call the receiver」), and a refusal with its code and the
+//! English sentence naming it.
 
 mod account_removal;
 mod accounts;
+mod answer_watches;
 mod avatars;
 mod brain;
 mod briefing;
 mod console;
 mod events;
+mod federated_rooms;
+mod federation;
 mod figures;
 mod file_fills;
 mod grants;
@@ -21,6 +25,7 @@ mod instructions;
 pub mod keys;
 mod line_mends;
 mod lines;
+mod live_talks;
 mod message_acts;
 mod message_files;
 mod mutes;
@@ -31,12 +36,12 @@ mod room_clear;
 mod room_moves;
 mod room_removal;
 mod rooms;
-mod round_log;
 mod say;
 mod sends;
 mod speakers;
 mod supervisors;
 mod talks;
+mod voices;
 mod writable;
 
 use std::sync::Arc;
@@ -214,7 +219,7 @@ fn taking_files(router: MethodRouter<Served>) -> MethodRouter<Served> {
 
 /// A route that files a person's words in a room or to a room's session: answered under the console relay's
 /// credential alone, or the key of a unit that holds the relation on words, and refused under the receiver's own token
-/// before anything is read (docs/api.md, 「Auth」).
+/// before anything is read (docs/receiver.md, 「Who may call the receiver」).
 fn persons_words(router: MethodRouter<Served>) -> MethodRouter<Served> {
   router.layer(from_fn(console_only))
 }
@@ -267,6 +272,7 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("POST", "/rooms/{roomId}/file-fills", post(file_fills::fill)),
     ("POST", "/rooms/{roomId}/line-mends", post(line_mends::mend)),
     ("GET", "/rooms/{roomId}/day-start", get(console::day_start)),
+    ("GET", "/rooms/{roomId}/message-hits", get(console::message_hits)),
     ("GET", "/rooms/{roomId}/pictures", get(console::pictures)),
     ("GET", "/avatars", get(message_files::avatars)),
     ("GET", "/rooms/{roomId}/avatar", get(message_files::room_avatar)),
@@ -292,6 +298,7 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ),
     ("PUT", "/rooms/{roomId}/messages/{messageId}/speaker", put(speakers::change_speaker)),
     ("DELETE", "/rooms/{roomId}/messages/{messageId}", delete(message_acts::delete)),
+    ("POST", "/rooms/{roomId}/messages/{messageId}/resends", post(message_acts::resend)),
     ("GET", "/stickers", get(message_acts::stickers)),
     ("POST", "/rooms/{roomId}/stickers", post(message_acts::sticker)),
     ("DELETE", "/avatars/{kind}/{subject}", delete(avatars::unset)),
@@ -305,6 +312,7 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("PUT", "/rooms/{roomId}/keeping", put(rooms::set_room_keeping)),
     ("PUT", "/rooms/{roomId}/own-program", put(rooms::set_own_program)),
     ("PUT", "/rooms/{roomId}/listed", put(rooms::set_listed)),
+    ("PUT", "/rooms/{roomId}/holder", put(rooms::set_holder)),
     ("PUT", "/rooms/{roomId}/avatar-mode", put(rooms::set_avatar_mode)),
     ("PUT", "/rooms/{roomId}/brief", put(rooms::set_brief)),
     ("GET", "/providers/{key}/contacts", get(rooms::contacts)),
@@ -336,6 +344,8 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("GET", "/org-units/{unit}/removal", get(account_removal::unit_counted)),
     ("DELETE", "/org-units/{unit}", delete(account_removal::unit_remove)),
     ("PUT", "/accounts/{account}/presence", put(presence::account_presence)),
+    ("GET", "/accounts/{account}/voices", get(voices::list)),
+    ("DELETE", "/accounts/{account}/voices/{key}", delete(voices::delete)),
     ("POST", "/rooms/{roomId}/typing", post(presence::account_typing)),
     ("GET", "/rooms/{roomId}/roads", get(brain::roads)),
     ("GET", "/rooms/{roomId}/own-number", get(brain::own_number)),
@@ -357,11 +367,71 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("PUT", "/room-holders/{holderName}", put(instructions::declare)),
     ("POST", "/sends", post(sends)),
     ("POST", "/rooms/{roomId}/words", persons_words(post(accounts::words))),
+    ("POST", "/federation/rooms", persons_words(post(federated_rooms::create))),
+    ("POST", "/federation/joins", persons_words(post(federated_rooms::join))),
+    (
+      "POST",
+      "/rooms/{roomId}/federation/invites",
+      persons_words(post(federated_rooms::invite)),
+    ),
+    ("GET", "/rooms/{roomId}/federation", get(federated_rooms::view)),
+    (
+      "PUT",
+      "/rooms/{roomId}/federation/settings",
+      persons_words(put(federated_rooms::settings)),
+    ),
+    (
+      "PUT",
+      "/rooms/{roomId}/federation/admins/{user}",
+      persons_words(put(federated_rooms::appoint)),
+    ),
+    (
+      "DELETE",
+      "/rooms/{roomId}/federation/admins/{user}",
+      persons_words(delete(federated_rooms::dismiss)),
+    ),
+    (
+      "PUT",
+      "/rooms/{roomId}/federation/grants/{user}",
+      persons_words(put(federated_rooms::grants)),
+    ),
+    ("POST", "/rooms/{roomId}/federation/kicks", persons_words(post(federated_rooms::kick))),
+    ("POST", "/rooms/{roomId}/federation/leave", persons_words(post(federated_rooms::leave))),
+    (
+      "DELETE",
+      "/rooms/{roomId}/federation/invites/{tokenId}",
+      persons_words(delete(federated_rooms::revoke_invite)),
+    ),
+    (
+      "POST",
+      "/rooms/{roomId}/federation/ownership",
+      persons_words(post(federated_rooms::transfer)),
+    ),
+    (
+      "POST",
+      "/rooms/{roomId}/federation/ownership/accept",
+      persons_words(post(federated_rooms::accept)),
+    ),
+    ("POST", "/rooms/{roomId}/federation/votes", persons_words(post(federated_rooms::vote))),
     (
       "POST",
       "/rooms/{roomId}/word-files",
       persons_words(taking_files(post(accounts::word_files))),
     ),
+    ("POST", "/rooms/{roomId}/live-talks", persons_words(post(live_talks::open))),
+    ("DELETE", "/rooms/{roomId}/live-talks", persons_words(delete(live_talks::close))),
+    (
+      "POST",
+      "/rooms/{roomId}/live-parts",
+      persons_words(taking_files(post(live_talks::part))),
+    ),
+    ("PUT", "/rooms/{roomId}/live-parts/{messageId}/claim", put(live_talks::claim)),
+    (
+      "POST",
+      "/rooms/{roomId}/live-sounds",
+      persons_words(taking_files(post(live_talks::sound))),
+    ),
+    ("POST", "/rooms/{roomId}/talk-reports", post(live_talks::talk_report)),
     ("POST", "/talks", post(talk)),
     ("POST", "/handoffs/{sessionId}", post(handoffs::hand_off)),
     ("POST", "/handovers/{agentName}", post(handovers::hand_over)),
@@ -381,11 +451,17 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
     ("DELETE", "/room-moves/{roomId}", delete(room_moves::remove)),
     ("GET", "/rounds/openings", get(openings::openings)),
     ("GET", "/rounds/openings/{instructionId}", get(openings::instruction)),
-    ("GET", "/rounds/pipeline", get(round_log::rounds)),
     ("POST", "/supervisors", post(supervisors::add)),
     ("DELETE", "/supervisors/{supervisorName}", delete(supervisors::remove)),
     ("POST", "/supervisors/{supervisorName}/resets", post(supervisors::reset)),
     ("GET", "/supervisors/{supervisorName}/rooms", get(supervisors::rooms)),
+    ("GET", "/supervisors/{supervisorName}/watches", get(answer_watches::list)),
+    ("POST", "/supervisors/{supervisorName}/watches", post(answer_watches::open)),
+    (
+      "DELETE",
+      "/supervisors/{supervisorName}/watches/{watchId}",
+      delete(answer_watches::close),
+    ),
     (
       "GET",
       "/supervisors/{supervisorName}/rooms/{roomId}/messages",
@@ -405,6 +481,11 @@ fn table() -> Vec<(String, String, MethodRouter<Served>)> {
       "PUT",
       "/rooms/{roomId}/supervisors/{supervisorName}/answering",
       put(supervisors::turn_in_room),
+    ),
+    (
+      "PUT",
+      "/rooms/{roomId}/supervisors/{supervisorName}/own-program",
+      put(supervisors::keep_own_program),
     ),
     ("PUT", "/pinned-rooms", put(console::pin)),
     ("POST", "/pinned-rooms", post(console::pin_one)),
@@ -443,6 +524,11 @@ pub fn served() -> Vec<String> {
         "POST /chat/presence-changes",
         "POST /chat/read-changes",
         "POST /warmer/ping",
+        "GET /federation/v1/server",
+        "PUT /federation/v1/events",
+        "POST /federation/v1/rooms/{room}/missing",
+        "POST /federation/v1/rooms/{room}/join",
+        "GET /federation/v1/media/{hash}",
       ]
       .into_iter()
       .map(|name| name.to_owned()),
@@ -475,7 +561,10 @@ pub fn routes(receiver: Receiver, bearers: impl Into<Bearers>) -> Router {
   // this route alone reads it, outside the bearer check every other route answers behind.
   let hook = Router::new().route("/warmer/ping", post(hooks::ping)).with_state(served);
 
-  let led = from_fn_with_state(receiver, room_moves::lead).layer(served_routes.merge(hook));
+  // Other servers of a federated room sign each request with their key in place of a bearer.
+  let others = federation::routes(receiver.clone());
+
+  let led = from_fn_with_state(receiver, room_moves::lead).layer(served_routes.merge(hook).merge(others));
 
   // The number a request names its room by is read before its route is found, so an old one finds the new room's.
   Router::new().fallback_service(led)

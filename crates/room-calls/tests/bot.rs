@@ -1,6 +1,5 @@
 //! The running receiver as a placed tool and a shell's command reach it: what its env file under the data root
-//! says of its address, its token and the deployment it answers for (docs/chat-mcp.md, 「Where each unit is
-//! found」).
+//! says of its address, its token and the deployment it answers for (docs/chat-mcp.md, 「How a call runs」).
 
 use room_calls::bot::{
   ADDRESS_VARIABLE, ENV_FILE, OWNER_VARIABLE, SOURCE_VARIABLE, Service, TOKEN_VARIABLE,
@@ -57,7 +56,7 @@ async fn a_receiver_with_no_token_is_not_asked() {
     return;
   }
 
-  let asked = Service::default().post(SENDS_PATH, &Value::Null, HANDED_WITHIN).await;
+  let asked = Service::default().post_answered(SENDS_PATH, &Value::Null, HANDED_WITHIN).await;
 
   assert!(asked.unwrap_err().contains(TOKEN_VARIABLE));
 }

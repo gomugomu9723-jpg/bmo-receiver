@@ -1,16 +1,18 @@
-//! A send asked of the running receiver (docs/boundary-api.md, 「Sends」; docs/chat-mcp.md, 「How a call runs」):
+//! A send asked of the running receiver (docs/api.md, 「Sends」; docs/chat-mcp.md, 「How a call runs」):
 //! a picture or an album, a file or an album of files, a reaction, a pin, a sticker or a fair draw, carried on the
 //! receiver's own lines as the agent the asker names, on the road the round names — since a sending tool's process
-//! and a shell's hold none of them — and the verbs the road a room is answered on performs, which a procedure
-//! read there is held to.
+//! and a shell's hold none of them — and the verbs the road a room is answered on performs.
 //!
 //! Words go into a room as a `say` of the agent's own round (docs/messages.md, 「What an agent can send back」):
 //! an act holding words — a line, a voice note, words said aloud, a picture or a file with a caption — asked in
-//! its agent's own round for the room its round works in goes straight there through the round's own gates, and
-//! every other send — words for any other room, even one the same agent answers — is handed to that room's
-//! supervisor as an order, whose round there takes it up in its own round, and nothing goes out on that call. A
-//! send an agent asks into a room its quiet round works in is refused before any of these, which no room's words
-//! opened and which holds only agent-only rows.
+//! its agent's own round for the room its round works in or any other room the agent answers goes straight there
+//! through the round's own gates, and every other send is handed to the room's supervisor as an order, whose round
+//! there takes it up in its own round, and nothing goes out on that call. A send an agent asks into a room its
+//! quiet round works in is refused before any of these, which no room's words opened and which holds only
+//! agent-only rows. A send the round puts straight into a room, words or a picture or a file, is held while words
+//! a person said there are unread by the round's program, refused with their lines.
+
+use std::sync::Arc;
 
 use axum::{
   body::Bytes,
@@ -21,6 +23,7 @@ use bmo_chat_client::ChatSend;
 use serde::Deserialize;
 use serde_json::json;
 
+use receiver_codes::{SendRefusal, SupervisorRefusal};
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::fill_marks;
 use room_calls::line::NO_ROOM;
@@ -31,13 +34,66 @@ use super::{Answered, Served, answered, query, read, refused};
 use crate::chat::conversation::Saying;
 use crate::chat::cut_off;
 use crate::chat::handed;
+use crate::chat::output_language::{self, OutputLanguages};
+use crate::chat::owner_order;
+use crate::chat::prompt;
 use crate::chat::quiet_round;
 use crate::chat::relays::{self, Relay};
 use crate::chat::spoken;
+use crate::chat::talk_handdown;
 use crate::form::outgoing;
 use crate::receiver::Receiver;
+use crate::receiver::wake::agents;
+use crate::verbs::room_files::Asking;
 use crate::verbs::sends::Sends;
 use crate::verbs::{VerbError, draws, messages};
+
+// Whose word a room's file named in this send goes on, `named` being the owner's message the call names.
+async fn asking(receiver: &Receiver, asker: &Asker, named: Option<i64>) -> Asking {
+  if asker.job {
+    Asking::Job
+  } else if owner_order::owners(receiver, asker, named).await {
+    Asking::Owner
+  } else {
+    Asking::Round
+  }
+}
+
+// Holds a send of the asker's round into `chat` while words a person said there are unread by its program: the
+// refusal, those words in the lines a push shows them as.
+async fn unread_there(receiver: &Receiver, asker: &Asker, chat: i64) -> Result<(), String> {
+  let agent = asker.agent_name.as_deref().map(str::trim).filter(|agent| !agent.is_empty());
+  let (Some(runner), Some(agent), Some(round_chat)) = (receiver.runner(), agent, handed::round_room(asker))
+  else {
+    return Ok(());
+  };
+  let words = runner.unread_words(agent, asker.session.as_deref(), round_chat, chat).await;
+
+  if words.is_empty() {
+    return Ok(());
+  }
+
+  let (lines, _) = prompt::lines_in_order(receiver, &words, &[], &[]).await.map_err(|why| why.detail)?;
+
+  Err(
+    SendRefusal::NewWords {
+      room: chat,
+      words: lines.join("\n"),
+    }
+    .to_string(),
+  )
+}
+
+// The sends of a picture or a file that holds no words, held as words are.
+fn held_for_unread(sends: Sends, receiver: &Receiver, asker: &Asker, chat: i64) -> Sends {
+  let (receiver, asker) = (receiver.clone(), asker.clone());
+
+  sends.held_by(Arc::new(move || {
+    let (receiver, asker) = (receiver.clone(), asker.clone());
+
+    Box::pin(async move { unread_there(&receiver, &asker, chat).await })
+  }))
+}
 
 // One send that holds no words carried as its asker, answering the lines it said, or those lines with the refusal
 // it ended in.
@@ -59,8 +115,11 @@ async fn carried(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, Verb
 
       let reach = reach(receiver, asker).await?;
 
-      messages::photo(&reach, &sends, receiver.data_root(), chat, &pictures, input.reply_to, asker.job)
-        .await
+      let asking = asking(receiver, asker, input.owner_message).await;
+
+      let sends = held_for_unread(sends, receiver, asker, chat);
+
+      messages::photo(&reach, &sends, receiver.data_root(), chat, &pictures, input.reply_to, asking).await
     }
     Act::File(input) => {
       let files: Vec<messages::SendFile> = input
@@ -74,7 +133,11 @@ async fn carried(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, Verb
 
       let reach = reach(receiver, asker).await?;
 
-      messages::file(&reach, &sends, receiver.data_root(), chat, &files, input.reply_to, asker.job).await
+      let asking = asking(receiver, asker, input.owner_message).await;
+
+      let sends = held_for_unread(sends, receiver, asker, chat);
+
+      messages::file(&reach, &sends, receiver.data_root(), chat, &files, input.reply_to, asking).await
     }
     Act::React(input) => messages::react(&sends, chat, input.message, &input.emoji).await,
     Act::Pin(input) => messages::pin(&sends, chat, input.message, input.unpin).await,
@@ -87,10 +150,62 @@ async fn carried(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, Verb
   }
 }
 
-// One act holding words, asked by the agent's own round for the room its round works in: its send built as the
-// tool asked it, and put into the room through the round's own gates, which carry everything that follows the
+// Holds the written words of an act, a line or a caption, to the message language of the agent saying them.
+fn in_message_language(languages: OutputLanguages, act: &Act) -> Result<(), String> {
+  let (text, as_is) = match act {
+    Act::Say(input) => (Some(input.text.as_str()), &input.as_is),
+    Act::Photo(input) => (input.caption.as_deref(), &input.as_is),
+    Act::File(input) => (input.caption.as_deref(), &input.as_is),
+    Act::Voice(input) => (input.caption.as_deref(), &input.as_is),
+    Act::Speak(input) => (Some(input.text.as_str()), &input.as_is),
+    _ => return Ok(()),
+  };
+  let Some(text) = text.filter(|text| !text.trim().is_empty()) else { return Ok(()) };
+  let Some(language) = languages.message else { return Ok(()) };
+
+  match room_calls::output_language::foreign(language, text, as_is) {
+    None => Ok(()),
+    Some(sentence) => Err(
+      SendRefusal::OutputLanguage {
+        language: language.code().to_owned(),
+        sentence,
+      }
+      .to_string(),
+    ),
+  }
+}
+
+// Holds a sound file to the voice language of the agent sending it, by what it is told the sound says, since the
+// receiver hears none of it.
+fn in_voice_language(languages: OutputLanguages, act: &Act) -> Result<(), String> {
+  let Act::Voice(input) = act else { return Ok(()) };
+  let Some(language) = languages.voice else { return Ok(()) };
+  let code = language.code().to_owned();
+  let filled = |words: &Option<String>| words.clone().filter(|words| !words.trim().is_empty());
+  let Some(transcript) = filled(&input.transcript) else {
+    return Err(SendRefusal::VoiceUntranscribed { language: code }.to_string());
+  };
+  let foreign = [Some(transcript), filled(&input.said)]
+    .into_iter()
+    .flatten()
+    .find_map(|words| room_calls::output_language::foreign(language, &words, &input.as_is));
+
+  match foreign {
+    None => Ok(()),
+    Some(sentence) => Err(
+      SendRefusal::SpokenLanguage {
+        language: code,
+        sentence,
+      }
+      .to_string(),
+    ),
+  }
+}
+
+// One act holding words, asked by the agent's own round for a room its words go straight into: its send built as
+// the tool asked it, and put into the room through the round's own gates, which carry everything that follows the
 // room's answer going out (docs/messages.md, 「What an agent can send back」). The lines the room is answered with.
-async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String> {
+async fn said(receiver: &Receiver, asked: &Asked, silent: bool) -> Result<Vec<String>, String> {
   let Asked { asker, act } = asked;
   let chat = asker.room.ok_or_else(|| NO_ROOM.to_owned())?;
   let agent = asker
@@ -101,6 +216,12 @@ async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String>
     .ok_or_else(|| "no agent's round asks this send".to_owned())?;
   let round_chat = handed::round_room(asker).ok_or_else(|| NO_ROOM.to_owned())?;
   let runner = receiver.runner().ok_or_else(|| "no conversations stand to say anything".to_owned())?;
+
+  let languages = output_language::of(receiver, agent).await;
+
+  in_message_language(languages, act)?;
+  in_voice_language(languages, act)?;
+
   let (words, send, reply_to, via, spoken, mut lines) = match act {
     Act::Say(input) => (
       input.text.clone(),
@@ -115,7 +236,10 @@ async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String>
       None,
       input.reply_to,
       input.via.clone().or_else(|| asker.via.clone()),
-      Some(spoken::said_aloud(receiver, agent, input).await?),
+      match silent {
+        true => None,
+        false => Some(spoken::said_aloud(receiver, agent, input, languages.voice).await?),
+      },
       vec![],
     ),
     Act::Voice(input) => {
@@ -152,8 +276,9 @@ async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String>
         })
         .collect();
       let caption = input.caption.as_deref().map(outgoing);
+      let asking = asking(receiver, asker, input.owner_message).await;
       let (send, lines) =
-        messages::album(&reach, receiver.data_root(), chat, &pictures, caption.clone(), asker.job)
+        messages::album(&reach, receiver.data_root(), chat, &pictures, caption.clone(), asking)
           .await
           .map_err(|why| why.to_string())?;
 
@@ -179,13 +304,14 @@ async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String>
         })
         .collect();
       let caption = input.caption.as_deref().map(outgoing);
+      let asking = asking(receiver, asker, input.owner_message).await;
       let send = messages::files_album(
         &reach,
         receiver.data_root(),
         chat,
         &files,
         caption.clone(),
-        asker.job,
+        asking,
         limit.as_ref(),
       )
       .await
@@ -205,9 +331,13 @@ async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String>
     Act::Brief(_) => return Err("a briefing is made by its own act".to_owned()),
     other => return Err(format!("{} holds no words to say", other.tool())),
   };
+
+  unread_there(receiver, asker, chat).await?;
+
   let sent = runner
     .say(
       agent,
+      asker.session.as_deref(),
       round_chat,
       chat,
       Saying {
@@ -228,9 +358,36 @@ async fn said(receiver: &Receiver, asked: &Asked) -> Result<Vec<String>, String>
   Ok(lines)
 }
 
-// Whether the words of the asker's own round go straight into the room the act names: only the room its round
-// works in. Every other room is handed to its supervisor, even one the asker's own agent answers.
-fn goes_direct(asked: &Asked) -> bool {
+// The words of an act the talk's session tells in the working session's place.
+fn words_to_tell(act: &Act) -> Option<(&'static str, &str)> {
+  match act {
+    Act::Say(input) => Some(("say", &input.text)),
+    Act::Speak(input) => Some(("speak", &input.text)),
+    _ => None,
+  }
+}
+
+// The talk's session told of a picture or a file that went into its room; the send stands whether or not it is.
+async fn tell_sent(receiver: &Receiver, asked: &Asked) {
+  let (what, words) = match &asked.act {
+    Act::Photo(input) => ("a picture", input.caption.as_deref()),
+    Act::File(input) => ("a file", input.caption.as_deref()),
+    Act::Voice(input) => ("a voice note", input.said.as_deref().or(input.caption.as_deref())),
+    _ => return,
+  };
+  let Some((room, agent)) = asked.asker.room.zip(asked.asker.agent_name.as_deref()) else {
+    return;
+  };
+
+  if let Err(why) = talk_handdown::sent(receiver, room, agent.trim(), what, words.unwrap_or_default()).await
+  {
+    eprintln!("chat {room}: the talk's session was not told of {what} sent there: {}", why.detail);
+  }
+}
+
+// Whether the words of the asker's own round go straight into the room the act names: the room its round works
+// in, or any room the asker's own agent answers. Only another supervisor's room is handed.
+async fn goes_direct(receiver: &Receiver, asked: &Asked) -> bool {
   let Asked { asker, act } = asked;
 
   if !matches!(act, Act::Say(_) | Act::Speak(_) | Act::Voice(_) | Act::Photo(_) | Act::File(_)) {
@@ -239,7 +396,7 @@ fn goes_direct(asked: &Asked) -> bool {
 
   let Some(chat) = asker.room else { return false };
 
-  handed::goes_direct(asker, chat)
+  handed::goes_direct(receiver, asker, chat).await.unwrap_or(false)
 }
 
 // How far the asker of a send reaches on this machine: the reach of the account the supervisor it names acts as,
@@ -251,6 +408,24 @@ async fn reach(receiver: &Receiver, asker: &Asker) -> Result<Reach, VerbError> {
     .map_err(|why| VerbError::Refused(why.error))
 }
 
+// Why a supervisor of one room may not send to the room the asker names; none where it may, or no such supervisor
+// asks. A registration that cannot be read sends nothing.
+async fn held_elsewhere(receiver: &Receiver, asker: &Asker) -> Option<String> {
+  let agent = asker.agent_name.as_deref().map(str::trim).filter(|agent| !agent.is_empty())?;
+
+  match agents::bound_room(receiver, agent).await {
+    Ok(Some(own)) if asker.room != Some(own) => Some(
+      SupervisorRefusal::RoomBound {
+        supervisor: agent.to_owned(),
+        room: own,
+      }
+      .to_string(),
+    ),
+    Ok(_) => None,
+    Err(why) => Some(why.to_string()),
+  }
+}
+
 // One send handed to the room's supervisor, answering the line saying so and the order's number. A line asking
 // for an answer back from a round of another room waits on the order for that answer.
 async fn handed(receiver: &Receiver, asked: &Asked) -> Result<serde_json::Value, VerbError> {
@@ -258,6 +433,22 @@ async fn handed(receiver: &Receiver, asked: &Asked) -> Result<serde_json::Value,
   let chat = asker.room.ok_or_else(|| VerbError::Refused(NO_ROOM.to_owned()))?;
   let refused = |why: crate::receiver::NotReceived| VerbError::Refused(why.to_string());
   let agent = handed::supervisor(receiver, asker, chat).await.map_err(refused)?;
+
+  // An answer wanted back in another room would carry the words of a supervisor of one room out of it.
+  if let Act::Say(input) = act
+    && input.reply
+    && handed::round_room(asker).is_some_and(|asking| asking != chat)
+    && let Some(room) = agents::bound_room(receiver, &agent).await.map_err(refused)?
+  {
+    return Err(VerbError::Refused(
+      SupervisorRefusal::RoomBound {
+        supervisor: agent,
+        room,
+      }
+      .to_string(),
+    ));
+  }
+
   let handing = handed::hand(receiver, asker, &agent, chat, &handed::asked(asker, act))
     .await
     .map_err(refused)?;
@@ -285,6 +476,18 @@ pub async fn sends(State(served): State<Served>, body: Bytes) -> Answered {
     return answered(json!({ "lines": [], "refusal": refusal }));
   }
 
+  if let Some(refusal) = held_elsewhere(&receiver, &asked.asker).await {
+    return answered(json!({ "lines": [], "refusal": refusal }));
+  }
+
+  if let Some(phrase) = asked.act.absent_as_is() {
+    let refusal = SendRefusal::AsIsAbsent {
+      phrase: phrase.to_owned(),
+    };
+
+    return answered(json!({ "lines": [], "refusal": refusal.to_string() }));
+  }
+
   if let Act::Brief(input) = &asked.act {
     let answer = if asked.asker.job || !handed::own_round(&receiver, &asked.asker) {
       json!({
@@ -306,11 +509,47 @@ pub async fn sends(State(served): State<Served>, body: Bytes) -> Answered {
     return answered(json!({ "lines": [], "refusal": refusal }));
   }
 
+  // A room a live talk stands in is spoken in by the talk's session: with the exchange on the working session's
+  // words are that session's to tell, and with it off they go out written.
+  let beside = talk_handdown::beside(&receiver, &asked.asker);
+
+  if beside.is_some_and(|setup| setup.exchange)
+    && let Some((how, words)) = words_to_tell(&asked.act)
+    && let Some((room, agent)) = asked.asker.room.zip(asked.asker.agent_name.as_deref())
+  {
+    return answered(match talk_handdown::handed_down(&receiver, room, agent.trim(), how, words).await {
+      Ok(line) => json!({ "lines": [line] }),
+      Err(why) => json!({ "lines": [], "refusal": why.detail }),
+    });
+  }
+
   let own_round = handed::own_round(&receiver, &asked.asker);
 
-  if own_round && asked.act.holds_words() && goes_direct(&asked) {
-    return answered(match said(&receiver, &asked).await {
-      Ok(lines) => json!({ "lines": lines }),
+  // A supervisor's own line to its room is its answer; anything else it sends there is sent with its tools.
+  if own_round
+    && !matches!(asked.act, Act::Say(_))
+    && (!asked.act.holds_words() || goes_direct(&receiver, &asked).await)
+    && let Some(room) = asked.asker.room
+    && let Some(agent) = asked.asker.agent_name.as_deref()
+  {
+    match crate::federation::supervisors::tools_barred(&receiver, room, agent).await {
+      Ok(None) => {}
+      Ok(Some(refusal)) => return answered(json!({ "lines": [], "refusal": refusal })),
+      Err(why) => return answered(json!({ "lines": [], "refusal": why.to_string() })),
+    }
+  }
+
+  if own_round && asked.act.holds_words() && goes_direct(&receiver, &asked).await {
+    let silent = beside.is_some_and(|setup| !setup.exchange);
+
+    return answered(match said(&receiver, &asked, silent).await {
+      Ok(lines) => {
+        if beside.is_some_and(|setup| setup.exchange) {
+          tell_sent(&receiver, &asked).await;
+        }
+
+        json!({ "lines": lines })
+      }
       Err(why) => json!({ "lines": [], "refusal": why }),
     });
   }

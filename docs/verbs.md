@@ -30,7 +30,7 @@ the receiver, the verb judges the same way before it calls.
 | room answerer (`bmo/room_answerer`, `bmo room answerer`) | room; key: a supervisor | `list`, every supervisor standing in the room and whether it answers there; `set` `on` |
 | picture (`bmo/avatar`, `bmo avatar`) | key: `room/<room>`, `person/<number>` or `agent/<name>` | `set` `path`, a picture file the caller's own ground holds (`docs/room-files.md`, 「Tools that take a path」); `remove` |
 | notice switch (`bmo/notice_switch`, `bmo notice-switch`) | key: `restart` or `rest` | `list`; `set` `on` |
-| default answerer (`bmo/default_answerer`, `bmo default-answerer`) | | `show`; `set` `supervisor` |
+| default answerer (`bmo/default_answerer`, `bmo default-answerer`) | | `show` |
 | message (`bmo/message`, `bmo message`) | room; key: a message | `list`, narrowed by `before`, `after`, `limit`, the words `q`, or `pinned` for the pinned ones alone, newest pin first; `show`; `remove`. `add` and `set` are refused (「What no step takes」) |
 
 A room's supervisors are named one at a time by `bmo/room_supervisor_add` and `bmo/room_supervisor_remove`
@@ -47,13 +47,15 @@ either.
   one with neither a unit nor an owner account is refused `no-owner-account`. A call naming no agent acts as no
   account and is refused `no-agent`. The tool and the command act only inside an agent's round.
   Whether the account is a platform administrator is the relation store's answer, never a header the call sets.
+- **A supervisor of one room acts in that room alone:** the same answer names its `room`, and a step reads and
+  changes no other, whatever its owner account reads.
 - **The same answer says how far the caller reaches on this machine:** `folders`, the folders that are that
   account's own ground, which is what every step of a noun taking a path opens its path against
   (`docs/room-files.md`, 「Tools that take a path」). A platform administrator's account is answered none and
   reaches every path. A step is judged by the account the route answers and never by
   a folder the call names.
 - **A verb of a person's own data acts only where the round is his own.** The same answer carries `personalRound`: whether the round it is on now, one the receiver is carrying for it or a line typed
-  straight into its program, answers that account's own words and nobody else's (`docs/api.md`, 「Supervisors」).
+  straight into its program, answers that account's own words and nobody else's; a call that names its room is judged by that room's rounds alone (`docs/api.md`, 「Supervisors」).
 - **Every step names that account to the route that reads who acts:** `by`, `account` and `Owner-Key` as the
   console names the signed-in person, so the receiver's own judgements stand: the private room guard, who governs a
   room for its lock, its removal, a member's rights, a picture and a message's delete.

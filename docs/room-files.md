@@ -1,7 +1,7 @@
 # A room's files stay in that room
 
-What a room posted, and what an agent keeps or made for it, is that room's. It never goes into another room as a
-check, a test or an example, and a job never sends it at all. This document also holds how the message-file store
+What a room posted, and what an agent keeps or made for it, is that room's. It goes into another room on the
+owner's own word alone, never as a check, a test or an example, and a job never sends it at all. This document also holds how the message-file store
 keeps what a message carried and whom a kept file wakes, and the tools that put a kept file back.
 
 ## The stores that keep files by room
@@ -11,7 +11,8 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
   - the picture store (`images/`), the pictures read off a room's messages;
   - the outboxes (`outbox/`), the files an agent made for a room and has not sent yet.
 - **A file in one of those folders belongs to that room**, whoever's room it is: the owner's private chat is a
-  room like any other, and its files do not go into a group room either.
+  room like any other, and its files do not go into a group room either, unless the owner says so (「The owner's
+  word」).
 - **The folders live as long as the room's registration.** Each store declares its folder as the room's, and the
   three go only with a platform administrator's removal of the room's registration, together with the room's rows of
   kept files (`docs/receiver.md`, 「Removing a room's registration」). No chat service's event, agent's removal
@@ -27,11 +28,13 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
   replied-to picture (`docs/pictures.md`, 「Whether an agent looks」) and for a row filled in later (「Files filled
   in later」).
 - **A message says where its file stands while none is kept,** as `fileState`: `gathering` from the time the
-  message is kept, where the chat service promised the file or handed it over to be filed; `failed` where the
-  gathering failed; null once the files are filed, and on any other message. A kept agent's own line never reads
-  `gathering`.
+  message is kept, where the chat service promised the file or handed it over to be filed, and where a send's
+  files are still to be kept under its line (a spoken answer's voice note among them); `failed` where the
+  gathering failed or that keeping could not be recorded; null once the files are filed, on a spoken answer left
+  written, and on any other message. A sent file that could not be written is told by its own kept row, which
+  names no stored file.
 - **The room's screen is told once that state ends.** The message stood on the record before its file, and a
-  screen showing the room drew it so; filing the file, or the gathering failing, writes the message again, a
+  screen showing the room drew it so; filing the file, or the gathering or keeping failing, writes the message again, a
   sticker marked as one, so the stream tells it as a message written again (`docs/api.md`, 「Events and the live
   board」) and the screen reads the row afresh.
 - **A file a chat service carries as a part arrives on the disk:** the base library writes it, as its bytes come,
@@ -41,6 +44,8 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
   on one disk, and the spool's name for the file goes once the receiver has done with it. Until then it stays
   readable where it arrived, for the hearing of a voice note and for the room's other providers it is carried to.
   A file a chat service hands over inline is written from memory.
+- **A kept file is never written into.** Each is made or linked under a name of its own beside its path and
+  renamed over it, so another name of a file standing there keeps what it held.
 - **A file an agent sent is kept from the send itself.** The bytes a send hands over — a file send's document
   or album, a sound, a voice note — are filed under the message the send is kept as, the way a received file
   is: a picture in the picture store (`docs/pictures.md`, 「A picture an agent sent」),
@@ -94,8 +99,7 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
 
 ### What the console reads of them
 
-- **The console plays, opens and saves a message's files through the receiver** (`docs/boundary-api.md`, 「A
-  message's files and picture」): it lists them in the order a page's files stand, each by its place among them,
+- **The console plays, opens and saves a message's files through the receiver** (`docs/api.md`, 「Messages」): it lists them in the order a page's files stand, each by its place among them,
   and asks for one's bytes by that place, never by a path.
 - **Only bytes inside the room's own folder go out.** A stored path is followed through its links first and served
   only where it resolves inside the room's folder of the message-file store; a row with no stored path, or one
@@ -140,14 +144,15 @@ keeps what a message carried and whom a kept file wakes, and the tools that put 
   any other.
 - **A file is held to the same grounds as words** (`docs/wake.md`, 「Who reaches the session」), its caption
   read as its words: a caption that calls the agent by name, a reply to a message of the agent's own, the room's
-  open window, or a private chat that needs no name, the owner's file in the owner's own chat among them. What
-  passes is routed once the file is kept, and the session is never woken ahead of the bytes. A file gathered
+  open window, a private chat that needs no name, the owner's file in the owner's own chat among them, or an
+  answer watch on the sender. What passes is routed once the file is kept, and the session is never woken
+  ahead of the bytes. A file gathered
   later is judged by the caption its row keeps, and a sentence the chat service writes for it (a sticker set's
   name, a file's name) is no call.
 - **A file that woke nobody rides the request that follows it.** When somebody other than the owner posts a file
   and then, within two minutes of it (the wake policy's `file_lead_seconds`, looked for among the room's latest
-  `file_lead_messages`), says something of their own that wakes the agent (a call, a reply to the agent, or
-  words inside its open window), the receiver hands the agent that person's files from those two minutes first,
+  `file_lead_messages`), says something of their own that wakes the agent (a call, a reply to the agent,
+  words inside its open window or a watched sender's words), the receiver hands the agent that person's files from those two minutes first,
   in their order, so the round that reads the request reads the files beside it, each with its note. A file still
   being fetched when the request arrives goes in without a note, and a file a round already read is not read
   again by the same conversation.
@@ -232,31 +237,25 @@ flowchart TD
   own`, which says nothing of whether the file stands: another account's file, the owner's file and a file that is
   nowhere are answered alike, and so is a link standing inside the caller's own folder that leads out of it. A
   path the ground reaches and that is no file answers the file's own reason.
-- **A file in another room's folder is refused before the ground is asked**, for every caller: the refusal names
-  the room the file is kept for. **Links are followed first** for that rule, so a link made elsewhere that points
+- **A file in another room's folder is refused before the ground is asked**, unless the send goes on the owner's
+  word (「The owner's word」): the refusal names the room the file is kept for. **Links are followed first** for that rule, so a link made elsewhere that points
   into a room's folder is that room's file.
 - **A file in the sending room's own folder goes**, and so does a file outside every store that stands on the
   caller's own ground: a web copy a search made, a picture a tool laid in the room's outbox, a file the caller's
   agent wrote in its work folder.
 
-## Tools that take a message
+## The owner's word
 
-- **Which:** `bmo room file`. It sends the file kept for one message, back into that message's room or on to the
-  owner's private chat, and nowhere else.
-- **The owner asking for a room's file is what it is for**, so a chat session's send on to the owner's chat
-  stands; a job's does not (「A job's sends」).
-
-### A file back
-
-- **A file somebody posted, put back as the agent's own message,** through
-  `bmo room file --chat <chatId> --message <messageId> [--to <ownerId>]`.
-- **It is given a message and never a path:** it takes the file kept for that message from `collected_items`, and
-  refuses, sending nothing, when nothing is kept, when the kept path does not resolve inside the message-file
-  store's directory, or when the file is larger than the room's chat service takes.
-- **It runs in the caller's own process,** since an upload is quick: the document sent as a reply to the original
-  (or to the owner's chat with `--to`), the message archived under the agent's name with its reply, and a copy of
-  the file kept under `collected/` for that message with the original name as its source, so the console stands
-  it like a received file.
+- **`photo` and `file` take `ownerMessage`,** the number of the owner's message that asked for another room's file
+  or allowed it. The file goes into another room only where that message is one the asking round holds, said by a
+  person, and that person the owner: a sender the web unit links to the owner's account who carries a platform
+  administrator's standing.
+- **It is looked for in the room the round works in and the room the send goes into;** where both hold a message of
+  that number, each has to be the owner's.
+- **Without it the refusal stands,** as it does for a number the round does not hold, another person's message, a
+  job's send and a send handed to a room's supervisor. A line typed into an agent's program and a console talk hold
+  no message number.
+- **The word lifts the room rule alone:** the path is still judged against the caller's ground.
 
 ## A job's sends
 

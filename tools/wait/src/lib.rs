@@ -4,21 +4,19 @@
 //! wakes the agent with the answer once the call ends.
 
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::process::Command;
 
-use tool_call::{Answer, Asked, Entry, Handed, MadeSchema, input_schema};
+use tool_call::{Answer, Asked, Entry, Handed, answer_calls, input_schema};
 
-/// The catalogue's capability every entry is shown by.
-const CATALOGUE: &[&str] = &["room.tools"];
-
-// A watch runs a command of the caller's, which may reach anything.
-const REACHES_OUT: &[(&str, bool)] = &[("open_world", true)];
+// A watch runs a command of the caller's, which may reach anything. A call has no effect of its own, so the
+// host may run it again after its restart.
+const HINTS: &[(&str, bool)] = &[("idempotent", true), ("open_world", true)];
 
 /// The seconds from one of a watch's checks ending to the next one starting, where the call names none.
 pub const EVERY: u64 = 60;
@@ -48,41 +46,15 @@ pub struct WaitInput {
   pub note: String,
 }
 
-const fn entry(
-  name: &'static str,
-  description: &'static str,
-  input: &'static str,
-  schema: MadeSchema,
-  hints: &'static [(&'static str, bool)],
-) -> Entry {
-  Entry {
-    namespace: "bmo",
-    name,
-    title: None,
-    description,
-    input,
-    input_schema: schema,
-    output: None,
-    capabilities: CATALOGUE,
-    hints,
-    grant: None,
-  }
-}
-
 /// Every entry the executable answers, as its manifest declares them: one wait, which carries a reminder and
 /// a watch on a check alike.
-pub const ENTRIES: &[Entry] = &[entry(
+pub const ENTRIES: &[Entry] = &[Entry::bound(
   "wait",
   "Wait some seconds or until a moment, or run a shell check until it exits 0, then answer with the note.",
   "wait.json",
   input_schema::<WaitInput>,
-  REACHES_OUT,
+  HINTS,
 )];
-
-fn read<T: serde::de::DeserializeOwned>(name: &str, arguments: Value) -> Result<T, Answer> {
-  serde_json::from_value(arguments)
-    .map_err(|why| Answer::failure(format!("invalid arguments: {name}: {why}")))
-}
 
 // A moment as the answer names it, in UTC to the second.
 fn moment(at: SystemTime) -> String {
@@ -106,9 +78,11 @@ pub fn wait_end(input: &WaitInput, now: SystemTime) -> Result<SystemTime, String
   }
 }
 
-/// A wait: the clock read again at most every half minute until the end has come, then the note.
-pub async fn wait(input: WaitInput) -> Answer {
-  let end = match wait_end(&input, SystemTime::now()) {
+/// A wait: the clock read again at most every half minute until the end has come, then the note. Its seconds
+/// count from `first_asked_at`, in epoch milliseconds, where the call is taken up again, and from now otherwise.
+pub async fn wait(input: WaitInput, first_asked_at: Option<u64>) -> Answer {
+  let asked = first_asked_at.map_or_else(SystemTime::now, |at| UNIX_EPOCH + Duration::from_millis(at));
+  let end = match wait_end(&input, asked) {
     Ok(end) => end,
     Err(why) => return Answer::refusal(why),
   };
@@ -200,17 +174,17 @@ pub async fn watch(input: WaitInput) -> Answer {
 
 /// One call of an entry, by its name, with its arguments: a wait, which runs a check until it holds where the
 /// call names one and otherwise waits for its moment.
-pub async fn call(name: &str, arguments: Value) -> Answer {
+pub async fn call(name: &str, arguments: Value, first_asked_at: Option<u64>) -> Answer {
   let asked = async {
     Ok::<Answer, Answer>(match name {
       "wait" => {
-        let input: WaitInput = read(name, arguments)?;
+        let input: WaitInput = tool_call::arguments(name, arguments)?;
 
         match (input.check.is_some(), input.seconds, input.until.as_deref()) {
           (true, None, None) => watch(input).await,
           (true, _, _) => Answer::refusal("give check or seconds or until, not both"),
           (false, _, _) if input.every.is_some() => Answer::refusal("every goes with check"),
-          (false, _, _) => wait(input).await,
+          (false, _, _) => wait(input, first_asked_at).await,
         }
       }
       other => Answer::failure(format!("this executable holds no entry {other}")),
@@ -223,18 +197,13 @@ pub async fn call(name: &str, arguments: Value) -> Answer {
 /// One request answered: a call of an entry by its full name, resource requests answered as a tool that serves
 /// none, and any other kind refused.
 pub async fn answer(handed: Handed) -> Result<Value, String> {
-  let answered = match handed.asked {
-    Asked::Call {
-      entry: asked,
-      arguments,
-    } => match asked.strip_prefix("bmo/") {
-      Some(name) if ENTRIES.iter().any(|entry| entry.name == name) => call(name, arguments).await,
-      _ => Answer::failure(format!("this executable holds no entry {asked}")),
-    },
-    Asked::ResourcesList => return Ok(json!({ "resources": [] })),
-    Asked::ResourcesRead { .. } => return Ok(json!({ "error": "this executable serves no resources" })),
-    Asked::Other => return Err("this executable answers calls alone".to_owned()),
+  let first_asked_at = match &handed.asked {
+    Asked::Call { first_asked_at, .. } => *first_asked_at,
+    _ => None,
   };
 
-  serde_json::to_value(answered).map_err(|why| format!("the answer could not be written: {why}"))
+  answer_calls(handed, ENTRIES, |_, name, arguments| async move {
+    call(&name, arguments, first_asked_at).await
+  })
+  .await
 }

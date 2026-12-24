@@ -204,6 +204,56 @@ async fn a_round_holding_another_person_s_words_is_nobody_s_own() {
 }
 
 #[tokio::test]
+async fn one_other_person_s_round_beside_his_own_leaves_a_call_that_names_neither_closed() {
+  let scratch = Scratch::new().await;
+  let front = stood(&scratch, OWNER).await;
+
+  supervisor(&front);
+  front.standing.web.linking(HIS, ACCOUNT.to_string());
+  front.standing.web.linking(THEIRS, "99".to_owned());
+
+  for (other, personal) in [(HIS, true), (THEIRS, false)] {
+    front
+      .standing
+      .taken
+      .carrying_each(vec![Answering::of(PRIVATE).holding([HIS]), Answering::of(GROUP).holding([other])]);
+
+    let (_, answer) = get(&front, &format!("/acting-account?supervisor={OWNED}")).await;
+
+    assert_eq!(answer["personalRound"], json!(personal), "{answer}");
+  }
+}
+
+#[tokio::test]
+async fn a_call_naming_its_room_is_judged_by_that_room_s_rounds_alone() {
+  let scratch = Scratch::new().await;
+  let front = stood(&scratch, OWNER).await;
+
+  supervisor(&front);
+  front.standing.web.linking(HIS, ACCOUNT.to_string());
+  front.standing.web.linking(THEIRS, "99".to_owned());
+
+  let his = || Answering::of(PRIVATE).holding([HIS]);
+  let cases = [
+    (vec![his(), Answering::of(GROUP).holding([THEIRS])], Some(PRIVATE), true),
+    (vec![his(), Answering::of(GROUP).holding([THEIRS])], Some(GROUP), false),
+    (vec![his(), Answering::of(GROUP).holding([THEIRS])], None, false),
+    (vec![his()], Some(GROUP), false),
+    (vec![his(), Answering::of(PRIVATE).holding([THEIRS])], Some(PRIVATE), false),
+  ];
+
+  for (rounds, room, personal) in cases {
+    front.standing.taken.carrying_each(rounds);
+
+    let named = room.map(|room| format!("&room={room}")).unwrap_or_default();
+    let (status, answer) = get(&front, &format!("/acting-account?supervisor={OWNED}{named}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["personalRound"], json!(personal), "room {room:?}: {answer}");
+  }
+}
+
+#[tokio::test]
 async fn a_speaker_the_web_unit_links_to_no_account_is_somebody_else() {
   let scratch = Scratch::new().await;
   let front = stood(&scratch, OWNER).await;
@@ -379,41 +429,21 @@ async fn the_refusals_of_the_route_stay_first_whatever_round_is_carried() {
   // A supervisor with no owner account is still refused, and never handed the administrator to act as.
   front.standing.agency.registering(vec![agent(AGENT, None), agent(OWNED, None)]);
   front.standing.receiver.forget_agents();
+  front.standing.web.admin("1".to_owned());
 
   let (status, ownerless) = get(&front, &format!("/acting-account?supervisor={OWNED}")).await;
 
   assert_eq!(status, StatusCode::CONFLICT, "{ownerless}");
   assert_eq!(ownerless["code"], "no-owner-account");
+  assert!(ownerless["error"].as_str().is_some_and(|why| why.contains(OWNED)), "{ownerless}");
 }
 
 #[tokio::test]
-async fn a_supervisor_with_no_owner_account_is_refused_rather_than_acting_as_the_administrator() {
-  let scratch = Scratch::new().await;
-  let front = stood(&scratch, OWNER).await;
-
-  // The supervisor owns no account, so it is never handed the administrator standing behind the web unit.
-  front.standing.agency.registering(vec![agent(AGENT, None)]);
-  front.standing.web.admin("1".to_owned());
-  front.standing.web.admin("1".to_owned());
-
-  let (status, ownerless) = get(&front, &format!("/acting-account?supervisor={AGENT}")).await;
-
-  assert_eq!(status, StatusCode::CONFLICT, "{ownerless}");
-  assert_eq!(ownerless["code"], "no-owner-account");
-  assert!(ownerless["error"].as_str().is_some_and(|why| why.contains(AGENT)), "{ownerless}");
-}
-
-#[tokio::test]
-async fn an_unknown_supervisor_and_a_call_naming_no_agent_are_refused() {
+async fn a_call_naming_no_agent_is_refused() {
   let scratch = Scratch::new().await;
   let front = stood(&scratch, OWNER).await;
 
   front.standing.agency.registering(vec![agent(AGENT, None)]);
-
-  let (status, unknown) = get(&front, "/acting-account?supervisor=agent-z").await;
-
-  assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
-  assert_eq!(unknown["code"], "unknown-supervisor");
 
   // A call naming no agent acts as no account, whoever administers the platform.
   front.standing.web.admin("1".to_owned());

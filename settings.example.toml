@@ -16,9 +16,6 @@ language = "en"
 # reload reads their current text from, the folder every unit's deploy root stands in, read for the deployments a
 # relaunched session is told of, and the consumer's name in place of `receiver`.
 infra_room = -1
-# The room the system's notices to the owner go to, never a briefing's; the owner's private chat where none is
-# named.
-notices_room = -2
 brain_root = ".local/share/bmo/data/brain"
 document_tree = ".local/share/bmo-agency/deploy"
 deploy_roots = ".local/share"
@@ -33,6 +30,13 @@ keyed = ["agency", "gate"]
 # person's words take, beside a key holding that relation. Only the web unit's console holds it.
 [console]
 token = "console-token"
+
+# Federated rooms (docs/federation.md): the console's public address, by which other servers reach this one; empty
+# or left out, this server joins none. `private_peers` lets peers stand at private addresses over plain HTTP, for
+# tests alone.
+[federation]
+address = "https://console.example/bmo/"
+private_peers = false
 
 # Each unit the receiver calls, with its base address and the token it takes. Every unit takes one, the cache
 # warmer included: its token stands in its data root's `token` file.
@@ -62,7 +66,7 @@ base = "http://127.0.0.1:3290"
 token = "voice-token"
 
 # The brain, where the deployment names it apart from the brain's own env/brain.env under the data root; with
-# neither, no round is told of a due consolidation and no fold is reported to it.
+# neither, no fold is reported to it.
 [brain]
 base = "http://127.0.0.1:3230"
 token = "brain-token"

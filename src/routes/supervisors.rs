@@ -25,7 +25,8 @@ use crate::accounts::{self, Privacy};
 use crate::ground;
 use crate::presence::taken;
 use crate::receiver::wake::agents;
-use crate::receiver::{NotReceived, Receiver, agent_pictures, figures, reads};
+use crate::receiver::{NotReceived, Receiver, agent_pictures, figures, reads, rows};
+use crate::roads::own_program;
 use crate::roads::record::{next_room, next_sender};
 use crate::room_record::{Facing, RoomHolding, Says};
 use crate::routes::writable::{WritableRoom, keyed_account};
@@ -139,6 +140,15 @@ fn refused_field(refusal: FieldRefusal, provider: &str, repository: &str) -> Ref
 // The road a console room is numbered under: the receiver's own record, which no chat service carries.
 fn console_road() -> String {
   ROADS.record.key.clone()
+}
+
+// The one room a registration binds its supervisor to.
+fn bound_room(agent: &Agent) -> Option<i64> {
+  agents::Designated::of(agent, "").bound_room
+}
+
+fn is_bound(agent: &Agent) -> bool {
+  bound_room(agent).is_some()
 }
 
 // What a supervisor is called on a screen: its label, else its name.
@@ -394,14 +404,7 @@ impl RoomHalf<'_> {
     .await?;
 
     if held.is_none() || !self.taken_back {
-      let sender = next_sender(db, self.road).await?;
-
-      run(
-        db,
-        r#"INSERT INTO "provider_users" ("provider", "user_id", "sender_id") VALUES ($1, $2, $3)"#,
-        vec![self.road.into(), self.name.into(), sender.into()],
-      )
-      .await?;
+      number(db, self.road, self.name).await?;
     }
 
     Ok(())
@@ -442,17 +445,58 @@ impl RoomHalf<'_> {
   }
 }
 
+// The number a supervisor's words are filed under on the road, the next one of that road.
+async fn number(db: &DatabaseConnection, road: &str, name: &str) -> Result<(), Fault> {
+  let sender = next_sender(db, road).await?;
+
+  run(
+    db,
+    r#"INSERT INTO "provider_users" ("provider", "user_id", "sender_id") VALUES ($1, $2, $3)"#,
+    vec![road.into(), name.into(), sender.into()],
+  )
+  .await
+  .map(drop)
+}
+
+/// A supervisor as a room may seat it: a supervisor of one room is refused every other room.
+pub(super) fn seatable(name: &str, bound_room: Option<i64>, room: i64) -> Result<(), Refusal> {
+  match bound_room.filter(|own| *own != room) {
+    Some(own) => Err(code(&SupervisorRefusal::RoomBound {
+      supervisor: name.to_owned(),
+      room: own,
+    })),
+    None => Ok(()),
+  }
+}
+
+// A supervisor of one room given what an addition gives any other, the first time it is seated there: its number
+// on the record, so its words are kept as its own, and the default answerer's gate options.
+async fn settle(receiver: &Receiver, name: &str) -> Result<(), Refusal> {
+  let road = console_road();
+
+  if crate::roads::record::agent_number(receiver.db(), &road, name)
+    .await
+    .map_err(store)?
+    .is_some()
+  {
+    return Ok(());
+  }
+
+  number(receiver.db(), &road, name).await.map_err(store)?;
+
+  if let Err(why) = receiver.units().gate.copy_options(name, &receiver.default_answerer()).await {
+    eprintln!("supervisors: {name} stands on the gate's own options, since they were not copied: {why}");
+  }
+
+  Ok(())
+}
+
 /// A room's list of supervisors written whole, in place of the one it held.
 async fn name_alone(db: &DatabaseConnection, chat_id: i64, names: &[String]) -> Result<(), Fault> {
   run(db, r#"DELETE FROM "room_supervisors" WHERE "chat_id" = $1"#, vec![chat_id.into()]).await?;
 
   for name in names {
-    run(
-      db,
-      r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-      vec![chat_id.into(), name.clone().into()],
-    )
-    .await?;
+    rows::add_supervisor(db, chat_id, name).await?;
   }
 
   Ok(())
@@ -554,13 +598,14 @@ pub async fn remove(State(served): State<Served>, Path(name): Path<String>, raw:
     .map_err(store)?;
   }
 
-  run(
-    receiver.db(),
+  for statement in [
     r#"DELETE FROM "room_supervisors" WHERE "supervisor" = $1"#,
-    vec![name.clone().into()],
-  )
-  .await
-  .map_err(store)?;
+    r#"DELETE FROM "room_supervisors_off" WHERE "supervisor" = $1"#,
+    r#"DELETE FROM "room_windows" WHERE "agent" = $1"#,
+    r#"DELETE FROM "answer_watches" WHERE "agent" = $1"#,
+  ] {
+    run(receiver.db(), statement, vec![name.clone().into()]).await.map_err(store)?;
+  }
 
   // Each room that named it leads differently now, so its owners are written as it stands.
   for room in &removal.rooms {
@@ -673,6 +718,17 @@ async fn membership(receiver: &Receiver, agent: &str, room: i64) -> Result<(), R
     return Err(code(&RoomReadRefusal::NotAGroup { room }));
   }
 
+  if agents::bound_room(receiver, agent)
+    .await
+    .map_err(reached)?
+    .is_some_and(|own| own != room)
+  {
+    return Err(code(&RoomReadRefusal::NotAMember {
+      agent: agent.to_owned(),
+      room,
+    }));
+  }
+
   let (answerers, _) =
     agents::room_designated(receiver, room, facts, crate::listings::Asked::By("a room's membership"))
       .await
@@ -717,11 +773,27 @@ pub struct Acting {
   supervisor: Option<String>,
 }
 
-/// Whether the round the named supervisor carries now answers the account it acts as and nobody else's
-/// (docs/api.md, 「Supervisors」).
-async fn personal_round(receiver: &Receiver, supervisor: &str, account: i64) -> bool {
+/// What `GET /acting-account` is asked: the supervisor, and the room the call comes from where the caller knows it.
+#[derive(Deserialize, Default)]
+pub struct ActingCall {
+  #[serde(default)]
+  supervisor: Option<String>,
+  #[serde(default)]
+  room: Option<i64>,
+}
+
+/// Whether the round the named supervisor carries now answers the account it acts as and nobody else's; with a
+/// room named, whether the rounds it carries in that room do (docs/api.md, 「Supervisors」).
+async fn personal_round(receiver: &Receiver, supervisor: &str, account: i64, room: Option<i64>) -> bool {
   let runner = receiver.runner();
-  let answering = runner.as_ref().and_then(|runner| runner.answering(supervisor));
+  let mut answering = runner.as_ref().map(|runner| runner.answering(supervisor)).unwrap_or_default();
+
+  // A call naming its room comes from a round there and from no typed line or other room's round.
+  if let Some(room) = room {
+    answering.retain(|round| round.room == room);
+
+    return !answering.is_empty() && rounds_personal(receiver, &answering, account).await;
+  }
 
   // A line typed straight into the supervisor's program, which the agency reads as the line it is on now, is the
   // typist's own; the agency names the account that alone reaches the pane, and none where no one does. A room's
@@ -735,16 +807,26 @@ async fn personal_round(receiver: &Receiver, supervisor: &str, account: i64) -> 
       return false;
     }
 
-    return match answering {
-      Some(answering) => round_personal(receiver, &answering, account).await,
-      None => true,
-    };
+    return rounds_personal(receiver, &answering, account).await;
   }
 
-  match answering {
-    Some(answering) => round_personal(receiver, &answering, account).await,
-    None => false,
+  !answering.is_empty() && rounds_personal(receiver, &answering, account).await
+}
+
+// Whether every one of the rounds answers the account and nobody else's: a call that names no round of its own
+// could be any one of them.
+async fn rounds_personal(
+  receiver: &Receiver,
+  answering: &[crate::chat::conversation::Answering],
+  account: i64,
+) -> bool {
+  for round in answering {
+    if !round_personal(receiver, round, account).await {
+      return false;
+    }
   }
+
+  true
 }
 
 /// Whether a round the runner carries answers the account and nobody else's.
@@ -781,26 +863,36 @@ async fn round_personal(
 /// `GET /acting-account`: the account the agent verbs of an agent act as (docs/verbs.md, 「Who may act」): the
 /// account the agency registers as the named agent's owner and never another's, a call naming no agent refused;
 /// whether that account is a platform administrator, the relation store's answer; and `personalRound`, whether the
-/// round the agent carries now answers that account's own words and nobody else's.
+/// round the agent carries now, in the room the call names where it names one, answers that account's own words
+/// and nobody else's.
 pub async fn acting_account(State(served): State<Served>, raw: RawQuery) -> Answered {
-  let asked = query::<Acting>(raw)?;
+  let asked = query::<ActingCall>(raw)?;
   let receiver: Receiver = (*served.receiver).clone();
-  let account = acting_as(&receiver, asked.supervisor.as_deref()).await?;
+  let Acts { account, room } = acting_as(&receiver, asked.supervisor.as_deref()).await?;
   let supervisor = named(asked.supervisor.as_deref()).unwrap_or_default();
-  let administrator = super::is_administrator(&receiver, &account.to_string()).await?;
-  let personal = personal_round(&receiver, &supervisor, account).await;
+  // A supervisor of one room keeps no machine whole, whoever's account it acts as.
+  let administrator = room.is_none() && super::is_administrator(&receiver, &account.to_string()).await?;
+  // No round of another room's is one a supervisor of one room answers in.
+  let elsewhere = room.zip(asked.room).is_some_and(|(own, named)| own != named);
+  let personal = !elsewhere && personal_round(&receiver, &supervisor, account, asked.room).await;
 
   // Every account, a platform administrator's among them, is answered the folders that are its own, which a unit
   // opening a path a caller names judges the path against (docs/api.md, 「Supervisors」).
-  let folders = ground::folders(&receiver, account).await.map_err(reached)?;
+  let folders = own_folders(&receiver, account, room).await?;
 
-  answered(json!({
+  let mut acting = json!({
     "supervisor": supervisor,
     "account": account,
     "administrator": administrator,
     "personalRound": personal,
     "folders": folders,
-  }))
+  });
+
+  if let Some(room) = room {
+    acting["room"] = json!(room);
+  }
+
+  answered(acting)
 }
 
 /// `GET /acting-ground`: whose ground the named agent stands on and which folders are that ground (docs/api.md,
@@ -821,7 +913,7 @@ pub async fn acting_ground(State(served): State<Served>, raw: RawQuery) -> Answe
   let (holder, folders) = match designated {
     Some(designated) => match (designated.owner_account, designated.owner_unit) {
       (Some(account), _) => {
-        (Holder::Account(account), ground::folders(&receiver, account).await.map_err(reached)?)
+        (Holder::Account(account), own_folders(&receiver, account, designated.bound_room).await?)
       }
       (None, Some(held)) => {
         (Holder::Unit(held), ground::unit_folders(&receiver, held, &name).await.map_err(reached)?)
@@ -867,10 +959,25 @@ fn named(supervisor: Option<&str>) -> Option<String> {
   supervisor.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
+/// Whom a call acts as: the account, and the one room it is held to where its agent is a supervisor of one room.
+pub(super) struct Acts {
+  account: i64,
+  room: Option<i64>,
+}
+
+// The folders of the ground a call stands on: the account's own, and for a supervisor of one room that room's
+// alone, never the account's home, its agents' work folders or its other rooms.
+async fn own_folders(receiver: &Receiver, account: i64, room: Option<i64>) -> Result<Vec<String>, Refusal> {
+  match room {
+    Some(room) => Ok(ground::room_folders(receiver, &[room])),
+    None => ground::folders(receiver, account).await.map_err(reached),
+  }
+}
+
 /// The account a call acts as, in the one place that rule stands (docs/verbs.md, 「Who may act」): the owner account
 /// the agency registers for the named supervisor, or for the named agent where the run's agent is no supervisor,
 /// and never another's. A call naming no agent acts as no account.
-pub(super) async fn acting_as(receiver: &Receiver, supervisor: Option<&str>) -> Result<i64, Refusal> {
+pub(super) async fn acting_as(receiver: &Receiver, supervisor: Option<&str>) -> Result<Acts, Refusal> {
   let Some(name) = named(supervisor) else {
     return Err(code(&SupervisorRefusal::NoAgent));
   };
@@ -886,7 +993,10 @@ pub(super) async fn acting_as(receiver: &Receiver, supervisor: Option<&str>) -> 
   // The agency files an agent under an organisation unit or no owner instead of an account, and such an agent
   // stands for no account.
   match (designated.owner_account, designated.owner_unit) {
-    (Some(account), _) => Ok(account),
+    (Some(account), _) => Ok(Acts {
+      account,
+      room: designated.bound_room,
+    }),
     (None, Some(unit)) => Err(code(&SupervisorRefusal::UnitsSupervisor {
       supervisor: name,
       unit,
@@ -900,16 +1010,15 @@ pub(super) async fn acting_as(receiver: &Receiver, supervisor: Option<&str>) -> 
 /// call names (docs/room-files.md, 「Tools that take a path」). A call naming no agent acts as no account and
 /// reaches nothing.
 pub(super) async fn reach(receiver: &Receiver, supervisor: Option<&str>) -> Result<Reach, Refusal> {
-  let account = acting_as(receiver, supervisor).await?;
+  let Acts { account, room } = acting_as(receiver, supervisor).await?;
 
-  if super::is_administrator(receiver, &account.to_string()).await? {
+  if room.is_none() && super::is_administrator(receiver, &account.to_string()).await? {
     return Ok(Reach::whole_machine());
   }
 
   Ok(Reach::own(
-    ground::folders(receiver, account)
-      .await
-      .map_err(reached)?
+    own_folders(receiver, account, room)
+      .await?
       .into_iter()
       .map(std::path::PathBuf::from)
       .collect(),
@@ -938,9 +1047,22 @@ pub async fn name_room(State(served): State<Served>, writable: WritableRoom) -> 
     }));
   }
 
+  let bound: Vec<&String> = names
+    .iter()
+    .filter(|name| agents.agents.iter().any(|agent| &agent.name == *name && is_bound(agent)))
+    .collect();
+
+  for agent in agents.agents.iter().filter(|agent| names.contains(&agent.name)) {
+    seatable(&agent.name, bound_room(agent), room)?;
+  }
+
   let before = figures::answerers(receiver.db(), room).await.map_err(store)?;
 
   name_alone(receiver.db(), room, &names).await.map_err(store)?;
+
+  for name in bound {
+    settle(&receiver, name).await?;
+  }
 
   answered(supervisors_set(&receiver, room, &before).await?)
 }
@@ -952,21 +1074,19 @@ pub async fn name_one_in_room(State(served): State<Served>, writable: WritableRo
   let asked = read::<Named>(writable.writer.body())?;
   let receiver: Receiver = (*served.receiver).clone();
   let name = asked.supervisor.trim().to_owned();
-  let agents = receiver.agents().await.map_err(unit)?;
+  // Asked fresh, since a supervisor made a moment ago is not in the kept list yet.
+  let agent = registered(&receiver, &name).await?;
 
-  if !agents.agents.iter().any(|agent| agent.name == name) {
-    return Err(code(&SupervisorRefusal::UnknownSupervisor { supervisor: name }));
-  }
+  seatable(&name, bound_room(&agent), room)?;
 
   let before = figures::answerers(receiver.db(), room).await.map_err(store)?;
 
-  run(
-    receiver.db(),
-    r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-    vec![room.into(), name.into()],
-  )
-  .await
-  .map_err(store)?;
+  rows::add_supervisor(receiver.db(), room, &name).await.map_err(store)?;
+
+  if is_bound(&agent) {
+    settle(&receiver, &name).await?;
+    receiver.forget_agents();
+  }
 
   answered(supervisors_set(&receiver, room, &before).await?)
 }
@@ -1040,6 +1160,32 @@ pub async fn turn_in_room(
     .map_err(store)?;
 
   answered(json!({ "agentName": supervisor, "on": asked.on }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnProgramChoice {
+  own_program: bool,
+}
+
+/// `PUT /rooms/{roomId}/supervisors/{supervisorName}/own-program`: whether one supervisor keeps a program of its
+/// own in the room, over the room's choice, from its next round there; it need not stand in the room yet
+/// (docs/unified-bmo.md, 「A room with a program of its own」).
+pub async fn keep_own_program(
+  State(served): State<Served>,
+  Path((_, supervisor)): Path<(i64, String)>,
+  writable: WritableRoom,
+) -> Answered {
+  let room = writable.room;
+  let asked = read::<OwnProgramChoice>(writable.writer.body())?;
+  let receiver: Receiver = (*served.receiver).clone();
+
+  registered(&receiver, &supervisor).await?;
+  own_program::set_supervisor(receiver.db(), room, &supervisor, asked.own_program, crate::now_ms())
+    .await
+    .map_err(store)?;
+
+  answered(json!({ "agentName": supervisor, "ownProgram": asked.own_program }))
 }
 
 // The supervisors the room names: they stay with the removal, and no longer answer in a room that is gone.

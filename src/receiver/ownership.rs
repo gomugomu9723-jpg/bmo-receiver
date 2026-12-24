@@ -20,6 +20,9 @@ use crate::store::Fault;
 /// and accounts」).
 const ACCOUNT_KEY: &str = "account:";
 
+/// How the record's numbered people from other servers stand under their user ids.
+pub const REMOTE_PERSON: &str = "federation:account:";
+
 /// Whether a line handed over to the receiver is one of the agent's own, in this order:
 ///
 /// - a line that came in on the record road — put in on the console, or by a program, for a person — is that
@@ -54,7 +57,8 @@ pub async fn is_agents_own(
 ) -> Result<bool, NotReceived> {
   // 1. The record's own road carries a person's words and none else: the agent's lines stand in the record from
   //    its own sends and the receiver's own lines, never from a hand-over here.
-  if matches!(Road::of(&inbound.via), Road::Record) {
+  // A federated room hands over its people's words likewise: this server's own lines never come back.
+  if matches!(Road::of(&inbound.via), Road::Record | Road::Federation) {
     return Ok(false);
   }
 
@@ -158,6 +162,18 @@ pub async fn persons_reading(
     return Ok(Some(true));
   }
 
+  // A person of another server of a federated room.
+  let remote = one(
+    db,
+    r#"SELECT 1 AS "one" FROM "provider_users" WHERE "user_id" LIKE $1 AND "sender_id" = $2 LIMIT 1"#,
+    vec![format!("{REMOTE_PERSON}%").into(), number.into()],
+  )
+  .await?;
+
+  if remote.is_some() {
+    return Ok(Some(true));
+  }
+
   Ok(
     web
       .user_of_sender(number)
@@ -168,9 +184,9 @@ pub async fn persons_reading(
 }
 
 /// Which registered agent a road files its words under `number`, where it gave that agent the number
-/// (`docs/store.md`, 「The record」: one number stands under one user id of one chat service, so a person never
-/// wears an agent's number on the road they both speak in). None where the road gave the number to nobody, or to
-/// a person, or to a name the agency no longer registers.
+/// (`docs/store.md`, 「The tables」: one number stands under one user id of one chat service, so a person
+/// never wears an agent's number on the road they both speak in). None where the road gave the number to
+/// nobody, or to a person, or to a name the agency no longer registers.
 pub async fn agent_of_number(receiver: &Receiver, via: &str, number: i64) -> Result<Option<String>, Fault> {
   let held = one(
     receiver.db(),

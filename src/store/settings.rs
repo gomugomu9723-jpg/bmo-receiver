@@ -25,6 +25,20 @@ pub async fn set(db: &impl ConnectionTrait, key: &str, value: &str) -> Result<()
   Ok(())
 }
 
+/// The value the key holds, the given one written first where no row holds it, in one statement.
+pub async fn held_or_set(db: &impl ConnectionTrait, key: &str, value: &str) -> Result<String, Fault> {
+  let row = one(
+    db,
+    r#"INSERT INTO "settings" ("key", "value") VALUES ($1, $2)
+       ON CONFLICT ("key") DO UPDATE SET "value" = "settings"."value" RETURNING "value""#,
+    vec![key.into(), value.into()],
+  )
+  .await?;
+  let row = row.ok_or_else(|| Fault::new("the setting was not read"))?;
+
+  Ok(row.try_get("", "value")?)
+}
+
 /// The key's row gone, where there was one.
 pub async fn forget(db: &impl ConnectionTrait, key: &str) -> Result<(), Fault> {
   run(db, r#"DELETE FROM "settings" WHERE "key" = $1"#, vec![key.into()]).await?;
@@ -38,26 +52,6 @@ pub async fn take(db: &impl ConnectionTrait, key: &str) -> Result<Option<String>
     one(db, r#"DELETE FROM "settings" WHERE "key" = $1 RETURNING "value""#, vec![key.into()]).await?;
 
   Ok(row.map(|row| row.try_get::<String>("", "value")).transpose()?)
-}
-
-/// The numbers after a prefix on every key that carries it, in order: the members a family of keys is
-/// kept for.
-pub async fn numbered(db: &impl ConnectionTrait, prefix: &str) -> Result<Vec<i64>, Fault> {
-  let rows = all(
-    db,
-    r#"SELECT "key" FROM "settings" WHERE "key" LIKE $1 ESCAPE '\'"#,
-    vec![format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")).into()],
-  )
-  .await?;
-  let mut numbers: Vec<i64> = rows
-    .iter()
-    .filter_map(|row| row.try_get::<String>("", "key").ok())
-    .filter_map(|key| key.strip_prefix(prefix).and_then(|rest| rest.parse().ok()))
-    .collect();
-
-  numbers.sort_unstable();
-
-  Ok(numbers)
 }
 
 /// Every key carrying a prefix, each with its value and with what follows the prefix: the members a family of

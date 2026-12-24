@@ -6,12 +6,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// A dialect: the longest one message holds where it bounds one, and what a writer is told its marks become.
+/// A dialect: what a writer is told its marks become.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dialect {
-  #[serde(default)]
-  pub text_limit: Option<usize>,
   pub writing: String,
 }
 
@@ -33,11 +31,20 @@ pub struct Record {
   pub shows: String,
   pub document_kept: String,
   pub voice_kept: String,
-  pub caption_kept: String,
   pub audio_kept: String,
-  pub voice_source: String,
-  pub audio_source: String,
   pub dialect: Dialect,
+}
+
+/// The road of a room shared with other servers.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Federation {
+  pub key: String,
+  pub label: String,
+  pub can: Vec<String>,
+  /// The largest file it takes.
+  pub file_bytes: u64,
+  pub shows: String,
 }
 
 /// The marks the receiver matches on.
@@ -98,15 +105,26 @@ pub struct NameTag {
   pub default: String,
 }
 
+/// How long a line handed over waits for the number of a send on its way (docs/receiver.md, 「A room's chat
+/// providers」).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Echo {
+  pub wait_ms: u64,
+  pub pause_ms: u64,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roads {
   pub record: Record,
+  pub federation: Federation,
   pub marks: Marks,
   pub name_tag: NameTag,
   pub pictures: Pictures,
   pub gathering: Gathering,
   pub filling: Filling,
+  pub echo: Echo,
 }
 
 crate::part!(pub ROADS: Roads = "roads.toml");

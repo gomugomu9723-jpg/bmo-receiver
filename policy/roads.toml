@@ -17,25 +17,27 @@ rooms_to = -9000999999999
 stickers = ["👍", "😂", "😍", "🥲", "😮", "😢", "🙏", "🎉", "🔥", "❤️"]
 shows = "What you say in this round is kept in the room's own record, which no road carries to a platform: every screen that reads the room shows it — a voice message, a voice briefing or a sound file in its own player, any other file with its download, a picture as itself — and a road that carries only what is sent on it does not. Never tell the reader that something the record keeps cannot be seen or heard."
 # What a document, a voice and an audio file an agent sent into the record are kept as, the same words a chat
-# service keeps a received one under: {name} is the file's name, {said} what a voice said, and the caption the
-# room read under it, where it differs from that, follows as caption_kept with {caption}.
+# service keeps a received one under: {name} is the file's name and {said} what a voice said.
 document_kept = "[파일 {name}]"
 voice_kept = "[음성] {said}"
-caption_kept = "\n\n캡션: {caption}"
 audio_kept = "[오디오 {name}]"
-# What a kept copy of a voice and of an audio file an agent made are filed under, marking them the agent's own
-# rather than something a room attached.
-voice_source = "agent:voice"
-audio_source = "agent:audio"
 
-# The record's dialect: the longest one message holds, in characters (a longer answer goes out as consecutive
-# messages, cut at its own markdown's seams), and what a writer is told its marks become.
+# The record's dialect: what a writer is told its marks become.
 [record.dialect]
-text_limit = 4096
 writing = "This room shows your markdown as you wrote it: the marks stand as marks, and nothing converts or escapes them."
 
+# A room shared with other servers (docs/federation.md): its words are kept in the room's record and carried,
+# encrypted, to the room's other servers. The key, the label, the verbs a send answering into it performs, the
+# largest file it takes and what a send is told of who reads it.
+[federation]
+key = "federation"
+label = "a federated room"
+can = ["text", "replyTo", "photo", "album", "document", "audio", "voice", "sticker", "delete"]
+file_bytes = 15000000
+shows = "What you say in this round is kept in the room's record and carried to the other servers of the room, whose people read it."
+
 # The marks the receiver matches on: what a chat service keeps a picture and a voice under where no caption says
-# them, read to find a picture's row to repair and a voice line.
+# them, read to leave a bare picture out of a send's words and to know a voice line.
 [marks]
 picture = "[사진]"
 voice = "[음성]"
@@ -112,3 +114,11 @@ heads = [
 ]
 default_rows = 20
 most_rows = 100
+
+# A line a chat service hands over while a send to it has no number yet waits for that number, so the service's
+# copy of the send is taken for the message already kept (docs/receiver.md, 「A room's chat providers」).
+[echo]
+# How long the send is waited for, and how old a send may be to count as on its way.
+wait_ms = 20000
+# The wait between two looks.
+pause_ms = 100

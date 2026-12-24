@@ -8,16 +8,16 @@
 //! window — is replaced ahead of it.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bmo_chat_client::ChatSend;
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::conversation::Timings;
+use bmo_receiver::chat::cache::owed_replacement;
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
-use bmo_receiver::receiver::{Context, Inbound, Room};
+use bmo_receiver::receiver::Context;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{owner_said as said, owners_room, timings, until};
 use crate::integration::common::session::{StandInSession, session_words};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, StandInChat, Standing, deployment, registration, unrun, woken,
@@ -27,57 +27,6 @@ const ANSWER: &str = "Here is what was asked.";
 
 /// The id the agent's one session goes by, the agent's name alone.
 const SESSION: &str = AGENT;
-
-fn owners_room() -> Room {
-  Room {
-    identity: Some(7),
-    private_to: Some(OWNER),
-    sealed: false,
-  }
-}
-
-fn said(message_id: i64, text: &str) -> Inbound {
-  Inbound {
-    chat_id: OWNER,
-    message_id,
-    sender_id: Some(OWNER),
-    sender_name: "tester".into(),
-    sent_at: 1_760_000_000 + message_id,
-    text: text.into(),
-    image_path: None,
-    image_state: None,
-    transcript: None,
-    voice_seconds: None,
-    voice_state: None,
-    reply_to_message_id: None,
-    quoted_passage: None,
-    via: "road-a".into(),
-    mode: Some("bot-account".into()),
-    via_reader: None,
-    agents_own: None,
-    reader_account: None,
-    album: None,
-  }
-}
-
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
-
-async fn until(what: &str, holds: impl Fn() -> bool) {
-  let waited = tokio::time::timeout(Duration::from_secs(20), async {
-    while !holds() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "{what} never came");
-}
 
 /// The default answerer on its one session across its rooms, in the owner's chat.
 struct Unified {
@@ -129,6 +78,16 @@ impl Unified {
         _ => None,
       })
       .collect()
+  }
+
+  // How many lines of a session handed over the owner's room keeps.
+  async fn handover_lines(&self) -> usize {
+    let sql =
+      format!(r#"SELECT "line" FROM "messages" WHERE "chat_id" = {OWNER} AND "kind" = 'fixed-line'"#);
+
+    let lines = self.scratch.texts(&sql).await;
+
+    lines.iter().filter(|line| line.contains("session-handed-over")).count()
   }
 
   // The notices the owner's chat was queued of a handoff lost.
@@ -208,6 +167,46 @@ async fn a_head_the_agency_says_moved_replaces_the_session_once_the_round_that_f
   unified.round(3, "the third words").await;
   assert_eq!(unified.standing.agency.ended(), ended, "the reason kept moves nothing more");
   assert!(unified.session.prompts().len() > count);
+}
+
+/// What a test does to a session to move it off what its last send stood on.
+type Change = fn(&StandInSession);
+
+#[tokio::test]
+async fn a_replacement_the_agency_owes_or_made_is_left_to_the_agency() {
+  let changes: [(&str, Change); 2] = [
+    ("reload: a prompt document", |session| {
+      session.prefix_changed("reload: a prompt document")
+    }),
+    ("the model moved", |session| session.now_on_model("model-b")),
+  ];
+
+  for (owed, change) in changes {
+    let unified = Unified::on(StandInSession::new(SESSION, ANSWER)).await;
+
+    unified.round(1, "the first words").await;
+    change(&unified.session);
+    unified.session.replacement_owed(owed);
+    unified.round(2, "the second words").await;
+
+    assert_eq!(unified.handover_lines().await, 0, "{owed}: no handover is told");
+    assert!(unified.standing.agency.ended().is_empty(), "{owed}: the agency makes the replacement");
+
+    let prompts = unified.session.prompts();
+
+    assert_eq!(prompts.len(), 2, "{owed}: no handoff is asked: {prompts:?}");
+    assert_eq!(owed_replacement(unified.scratch.db(), AGENT).await.unwrap(), None, "{owed}");
+
+    unified.session.replacement_made();
+    unified.round(3, "the third words").await;
+
+    assert!(
+      unified.standing.agency.ended().is_empty(),
+      "{owed}: what the last send stood on moves nothing"
+    );
+    assert_eq!(unified.session.prompts().len(), 3, "{owed}: {:?}", unified.session.prompts());
+    assert_eq!(owed_replacement(unified.scratch.db(), AGENT).await.unwrap(), None, "{owed}");
+  }
 }
 
 #[tokio::test]
@@ -316,7 +315,7 @@ async fn words_that_arrive_while_the_replacement_is_made_wait_for_the_fresh_sess
       .unwrap();
   }
 
-  tokio::time::sleep(Duration::from_millis(300)).await;
+  until("the two words waiting", || unified.runner.of(AGENT).buffered(OWNER) == [3, 4]).await;
   assert_eq!(unified.session.prompts().len(), 3, "the words wait: {:?}", unified.session.prompts());
   assert!(
     unified.standing.agency.ended().is_empty(),
@@ -411,6 +410,37 @@ async fn a_session_the_agency_opened_without_its_handoff_and_no_transcript_opens
   let told = unified.lost_notices().await;
 
   assert_eq!(told.len(), 1, "{told:?}");
+}
+
+#[tokio::test]
+async fn a_handoff_the_agency_skipped_opens_on_the_transcript_and_tells_the_owner_nothing() {
+  let unified = Unified::on(StandInSession::new(SESSION, ANSWER)).await;
+
+  unified.round(1, "the first words").await;
+  unified.session.handoff_lost(true);
+  unified.session.handoff_skipped(true);
+  unified.round(2, "the second words").await;
+
+  let prompts = unified.session.prompts();
+  let first = prompts.last().unwrap();
+
+  assert_eq!(session_words(first), Some("new session, no handoff"), "{first}");
+  assert!(unified.lost_notices().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_handoff_the_agency_skipped_with_no_transcript_tells_the_owner_nothing() {
+  let unified = Unified::on(StandInSession::new(SESSION, ANSWER)).await;
+
+  unified.session.handoff_lost(true);
+  unified.session.handoff_skipped(true);
+  unified.round(1, "the first words").await;
+
+  let prompts = unified.session.prompts();
+  let first = prompts.last().unwrap();
+
+  assert_eq!(session_words(first), Some("new session, nothing recovered"), "{first}");
+  assert!(unified.lost_notices().await.is_empty());
 }
 
 #[tokio::test]

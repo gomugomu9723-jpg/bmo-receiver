@@ -2,12 +2,9 @@
   "additionalProperties": false,
   "properties": {
     "chat": {
-      "description": "The room, by chat id, where it is not this round's own.",
+      "description": "The room, by chat id: always named, this round's own included.",
       "format": "int64",
-      "type": [
-        "integer",
-        "null"
-      ]
+      "type": "integer"
     },
     "reply": {
       "description": "An answer is wanted back.",
@@ -18,7 +15,7 @@
       "type": "string"
     },
     "via": {
-      "description": "The road to send on, where it is not the one this round answers on.",
+      "description": "The road to send on; by default the round's own in its own room, and that room's own in any other.",
       "type": [
         "string",
         "null"
@@ -28,9 +25,17 @@
       "description": "The message this send replies to, by its number in the room, as a string of digits.",
       "pattern": "^-?[0-9]+$",
       "type": "string"
+    },
+    "asIs": {
+      "description": "Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted\noriginal, each written exactly as the words hold it.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
+    "chat",
     "text"
   ],
   "type": "object"

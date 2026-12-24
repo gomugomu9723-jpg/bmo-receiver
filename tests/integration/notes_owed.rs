@@ -5,6 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::{Body, to_bytes};
+use axum::extract::Request;
 use bmo_receiver::chat::around::Around;
 use bmo_receiver::chat::cache::force_reset;
 use bmo_receiver::chat::conversation::Timings;
@@ -13,8 +15,13 @@ use bmo_receiver::chat::situation::{owe, owed, update_of, written};
 use bmo_receiver::chat::touch::{TouchOutcome, touch};
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::{Context, Inbound, Room};
+use bmo_receiver::routes::routes;
 use receiver_codes::SessionReason;
 use receiver_policy::keepalive::KEEPALIVE;
+use receiver_ports::agency::Said;
+use room_calls::sends::{Act, Asked, Asker, SayInput};
+use serde_json::Value;
+use tower::ServiceExt;
 
 use crate::integration::common::Scratch;
 use crate::integration::common::session::{StandInSession, handoff_path, session_words, writing_handoff};
@@ -51,6 +58,11 @@ fn said(chat_id: i64, sender: i64, message_id: i64, text: &str) -> Inbound {
     reader_account: None,
     album: None,
   }
+}
+
+// Which of the sends the session carried were marked as a handover's.
+fn marked(session: &StandInSession) -> Vec<bool> {
+  session.sends.lock().unwrap().iter().map(|send| send.handoff).collect()
 }
 
 async fn until(what: &str, holds: impl Fn() -> bool) {
@@ -94,6 +106,7 @@ impl Two {
       queue: Duration::from_millis(1),
       window: Some(Duration::from_secs(60)),
       look: Duration::from_millis(5),
+      ..Timings::of_policy()
     };
     let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings, AGENT);
     let mut agent = registration(AGENT, "Agent A", vec![ADDRESS], None);
@@ -148,6 +161,32 @@ impl Two {
     .await;
     // The round's last writes land after its send ends.
     tokio::time::sleep(Duration::from_millis(100)).await;
+  }
+
+  // A `say` into the owner's chat as the agent's session asks it, and what the receiver answered.
+  async fn say(&self, text: &str) -> Value {
+    let asker = Asker {
+      room: Some(OWNER),
+      via: Some("road-a".to_owned()),
+      agent_name: Some(AGENT.to_owned()),
+      by: Some(format!("chat:{OWNER}")),
+      ..Asker::default()
+    };
+    let act = Act::Say(SayInput {
+      chat: None,
+      via: None,
+      text: text.to_owned(),
+      reply: false,
+      reply_to: None,
+      as_is: vec![],
+    });
+    let request = Request::post("/sends")
+      .header("authorization", "Bearer the-token")
+      .body(Body::from(serde_json::to_string(&Asked { asker, act }).unwrap()))
+      .unwrap();
+    let answer = routes(self.standing.receiver.clone(), "the-token").oneshot(request).await.unwrap();
+
+    serde_json::from_slice(&to_bytes(answer.into_body(), usize::MAX).await.unwrap()).unwrap()
   }
 
   async fn note_of(&self, chat_id: i64) -> Vec<String> {
@@ -241,6 +280,11 @@ async fn a_handoff_writes_the_notes_owed_first_and_the_fresh_session_reads_them_
     prompts[2]
   );
   assert!(handoff_path(&prompts[3]).is_some(), "then it is asked for its handoff: {}", prompts[3]);
+  assert_eq!(
+    marked(&two.session),
+    [false, false, true, true],
+    "the note and the handoff are marked as the handover's, the rounds are not"
+  );
   assert_eq!(two.standing.agency.ended(), [SESSION]);
   assert_eq!(two.note_of(OWNER).await, [OWNERS_NOTE]);
 
@@ -307,6 +351,7 @@ async fn a_touch_writes_the_notes_owed_and_the_keepalive_prompt_goes_in_only_whe
     "with no note owed the keepalive prompt goes in: {}",
     prompts[2]
   );
+  assert_eq!(marked(&two.session), [false; 3], "a note written outside a handover is not marked");
 }
 
 #[tokio::test]
@@ -387,4 +432,76 @@ async fn a_note_far_behind_its_room_reads_the_newest_messages_and_moves_its_mark
     update_of(&two.standing.receiver, OWNER).await.unwrap().is_none(),
     "nothing is left to read"
   );
+}
+
+#[tokio::test]
+async fn words_that_come_while_the_touch_works_go_into_it_and_open_no_round() {
+  let two = Two::on(
+    StandInSession::new(SESSION, "unused")
+      .on_provider("claude-code")
+      .answering(&["answer one", OWNERS_NOTE, "nothing"])
+      .holding_send(3),
+  )
+  .await;
+  let receiver = two.standing.receiver.clone();
+
+  two.owner(1, "what does the plan hold", 1).await;
+  touch(&receiver, &two.runner.of(AGENT), AGENT, Some(0)).await;
+  *two.standing.agency.saying.lock().unwrap() = Some(Said::Delivered);
+
+  let conversations = two.runner.of(AGENT);
+  let touching = tokio::spawn({
+    let receiver = receiver.clone();
+    let conversations = conversations.clone();
+
+    async move { touch(&receiver, &conversations, AGENT, Some(0)).await }
+  });
+
+  until("the touch's send", || two.session.prompts().len() == 3 && two.session.working()).await;
+
+  let early = two.say("too early").await;
+
+  assert!(early["refusal"].is_string(), "a quiet send says nothing into its room: {early}");
+
+  let room = Room {
+    identity: Some(IDENTITY),
+    private_to: Some(OWNER),
+    sealed: false,
+  };
+
+  receiver
+    .message(&said(OWNER, OWNER, 2, "said during the touch"), &Context::default(), room)
+    .await
+    .unwrap();
+  until("the words pushed into the touch", || {
+    two
+      .standing
+      .agency
+      .pushes
+      .lock()
+      .unwrap()
+      .iter()
+      .any(|(_, words)| words.contains("said during the touch"))
+      && conversations.buffered(OWNER).is_empty()
+  })
+  .await;
+
+  // The agent's own words go out of the send the person's words went into, once the agency's answer is settled.
+  tokio::time::timeout(Duration::from_secs(20), async {
+    while two.say("answered in the touch").await["refusal"].is_string() {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .expect("the agent's words never went out");
+
+  two.session.let_go();
+
+  assert_eq!(touching.await.unwrap().outcome, TouchOutcome::Warmed);
+  until("the lane at rest", || conversations.idle()).await;
+
+  assert_eq!(two.session.prompts().len(), 3, "the words open no round: {:#?}", two.session.prompts());
+  let read = format!(r#"SELECT "last_read_message_id"::text FROM "chat_reads" WHERE "chat_id" = {OWNER}"#);
+
+  assert_eq!(two.scratch.texts(&read).await, ["2"], "the words the touch took stand read");
 }

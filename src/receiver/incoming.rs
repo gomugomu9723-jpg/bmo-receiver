@@ -12,7 +12,7 @@ use bmo_chat_client::{ChatFileKind, FileBody};
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
-use super::files::Handed;
+use super::files::{Handed, Source, placed};
 use crate::data_root::DataRoot;
 
 /// A file being written as it arrives: what of it has come so far.
@@ -96,6 +96,11 @@ impl Incoming {
     self.size
   }
 
+  /// Its bytes whole, for a reader that takes them in one piece.
+  pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
+    tokio::fs::read(&self.path).await
+  }
+
   /// Its bytes as a chat service is handed them: from where they stand under `incoming/`, read only as the send
   /// carries them, so they go before the request that holds them is answered.
   pub fn body(&self) -> FileBody {
@@ -126,10 +131,6 @@ impl Handed for Incoming {
   }
 
   async fn filed_at(&self, path: &Path, _spool: &Path) -> io::Result<()> {
-    if tokio::fs::hard_link(&self.path, path).await.is_ok() {
-      return Ok(());
-    }
-
-    tokio::fs::copy(&self.path, path).await.map(drop)
+    placed(path, Source::Linked(&self.path)).await
   }
 }

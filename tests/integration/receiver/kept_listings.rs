@@ -19,6 +19,7 @@ use bmo_receiver::roads::{Road, providers};
 use serde_json::json;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::member;
 use crate::integration::common::queue::{Front, get, stood_keeping_for};
 use crate::integration::common::units::{StandInChat, registration};
 
@@ -42,14 +43,6 @@ fn spans() -> Spans {
     first: Duration::from_millis(120),
     failed: Duration::from_millis(80),
     stale: Duration::from_secs(30),
-  }
-}
-
-fn member(person: i64, name: &str) -> ChatMember {
-  ChatMember {
-    person: Some(person),
-    name: name.to_owned(),
-    status_message: None,
   }
 }
 
@@ -82,6 +75,34 @@ async fn front(scratch: &Scratch, chat: Arc<StandInChat>, given: Spans) -> Front
   front.standing.agency.registering(vec![standing]);
 
   front
+}
+
+// Every moment the listings keep, moved that far into the past: what a span or a bound is measured from.
+async fn age(scratch: &Scratch, millis: i64) {
+  scratch
+    .run(
+      r#"UPDATE "chat_listings" SET
+           "listed_at" = CASE WHEN "listed_at" = 0 THEN 0 ELSE "listed_at" - $1 END,
+           "failed_at" = CASE WHEN "failed_at" = 0 THEN 0 ELSE "failed_at" - $1 END,
+           "silent_since" = CASE WHEN "silent_since" = 0 THEN 0 ELSE "silent_since" - $1 END"#,
+      vec![millis.into()],
+    )
+    .await;
+}
+
+// Waits until a failed ask stands written after the last list: an ask is written by a task of its own.
+async fn failure_kept(scratch: &Scratch) {
+  let sql = r#"SELECT COUNT(*) FROM "chat_listings" WHERE "failed_at" > "listed_at""#;
+
+  for _ in 0..500 {
+    if scratch.count(sql, vec![]).await > 0 {
+      return;
+    }
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+  }
+
+  panic!("no failed ask was written");
 }
 
 // The supervisors answering the room, which none of them names: only a listing can call any of them in.
@@ -187,7 +208,7 @@ async fn a_rooms_members_are_listed_once_a_span_however_many_readings_ask() {
     "eight readings of two rooms listed each room once, each its own list"
   );
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   assert!(agents::room_members(&front.receiver(), ROOM, Asked::Wake).await.unwrap().is_some());
 
@@ -249,14 +270,9 @@ fn each_reading_holds_its_own_answer_where_the_listing_does_not_stand_ready() {
     "who hears a round, and who governs the room, are judged off a listing within its span alone"
   );
   assert_eq!(
-    (
-      Asked::By("the route /rooms/{roomId}/leaders").holds(),
-      Asked::Round.holds(),
-      Asked::Matching.holds(),
-    ),
-    (Holds::Kept, Holds::Kept, Holds::Kept),
-    "every other reading answers what stands kept and calls nobody in beyond it, the round reading another room for
-     the words it hands in among them"
+    (Asked::By("the route /rooms/{roomId}/leaders").holds(), Asked::Matching.holds(),),
+    (Holds::Kept, Holds::Kept),
+    "every other reading answers what stands kept and calls nobody in beyond it"
   );
   assert_eq!(
     Asked::Screen("the route /rooms/{roomId}/members").holds(),
@@ -339,7 +355,7 @@ async fn a_member_who_leaves_the_room_stops_answering_it_within_a_span() {
     "within its span the room is still answered off the listing kept, with no wait on the road"
   );
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   // The reading past the span answers off what stands kept and asks again beside itself; the next reading takes
   // the new list, so a member who left keeps the room for no longer than a span and the ask of it.
@@ -376,7 +392,7 @@ async fn a_room_nobody_has_read_for_a_while_answers_off_its_list_while_its_road_
   );
 
   // Longer than the bound, with no reading of the room in between and so no ask that could have failed.
-  tokio::time::sleep(Duration::from_millis(500)).await;
+  age(&scratch, 500).await;
 
   assert_eq!(
     agents::room_members(&front.receiver(), ROOM, Asked::Wake).await.unwrap().unwrap().1,
@@ -416,7 +432,7 @@ async fn one_passing_failure_leaves_a_long_unread_room_answering_off_its_list() 
   // The road fails once, in passing, a reading past the span asking it.
   chat.denying_members(503, bmo_chat_client::ErrorCode::NotReady, "The road is already reading runs.");
 
-  tokio::time::sleep(Duration::from_millis(300)).await;
+  age(&scratch, 300).await;
 
   let asked = chat.members_asked.lock().unwrap().len();
 
@@ -429,11 +445,13 @@ async fn one_passing_failure_leaves_a_long_unread_room_answering_off_its_list() 
     }
   }
 
+  failure_kept(&scratch).await;
+
   // The road is well again, and nothing asks it while nobody reads the room.
   chat.listing_members_again();
 
   // Longer than the bound, with no reading and so no ask in between: no ask went on failing.
-  tokio::time::sleep(Duration::from_millis(500)).await;
+  age(&scratch, 500).await;
 
   let began = Instant::now();
 
@@ -557,7 +575,7 @@ async fn a_listing_taken_back_by_a_quiet_road_stays_taken_back_while_nobody_read
 
   // Nobody reads the room, and so nothing asks the road, for longer than the bound. The failed asks do not grow
   // any less quiet by standing unanswered: the list is still taken back, and answers nobody.
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   let began = Instant::now();
 
@@ -616,7 +634,7 @@ async fn a_room_past_its_span_is_asked_for_once_while_the_road_keeps_failing() {
 
   chat.hush();
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   // Readings of the room past its span, each of which answers off what stands kept while the road fails.
   for _ in 0..8 {
@@ -636,57 +654,6 @@ async fn a_room_past_its_span_is_asked_for_once_while_the_road_keeps_failing() {
   );
 }
 
-// A refusal the service means — its account no longer stands in the room — takes the list it kept with it.
-#[tokio::test]
-async fn a_road_that_turns_away_from_listing_a_room_takes_its_own_kept_list_away() {
-  let scratch = Scratch::new().await;
-  let chat = room_of(vec![member(ACCOUNT, "Person One")], vec![]);
-  let front = front(&scratch, chat.clone(), spans()).await;
-
-  scratch
-    .run(
-      r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "via")
-         VALUES (-910, 1, 7001, 'Person One', 1000, 'Here', 'chat-a')"#,
-      vec![],
-    )
-    .await;
-
-  assert_eq!(
-    answerers(&front).await,
-    vec![ACCOUNTED.to_owned()],
-    "the listing answers while the road lists"
-  );
-
-  chat.denying_members(
-    403,
-    bmo_chat_client::ErrorCode::Forbidden,
-    "The account is no longer in this chat.",
-  );
-
-  tokio::time::sleep(Duration::from_millis(700)).await;
-
-  // The reading that starts the ask still answers off what stands kept, since the refusal has not come in yet.
-  assert_eq!(
-    agents::room_members(&front.receiver(), ROOM, Asked::Wake).await.unwrap().unwrap().1,
-    vec![ACCOUNT]
-  );
-
-  for _ in 0..10 {
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    if agents::room_members(&front.receiver(), ROOM, Asked::Wake).await.unwrap().is_none() {
-      break;
-    }
-  }
-
-  assert_eq!(
-    agents::room_members(&front.receiver(), ROOM, Asked::Wake).await.unwrap(),
-    None,
-    "a road that refuses to list the room answers nobody, whatever it listed before it refused"
-  );
-  assert!(answerers(&front).await.is_empty(), "and it calls no supervisor in");
-}
-
 // A refusal that says only that the road cannot answer right now is the road answering nothing: what stands kept
 // goes on answering within its own bound.
 #[tokio::test]
@@ -702,7 +669,7 @@ async fn a_road_that_cannot_answer_right_now_keeps_its_kept_list_answering() {
 
   chat.denying_members(503, bmo_chat_client::ErrorCode::NotReady, "The road is already reading runs.");
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   assert_eq!(
     agents::room_members(&front.receiver(), ROOM, Asked::Wake).await.unwrap().unwrap().1,
@@ -746,7 +713,7 @@ async fn a_passing_failure_after_a_refusal_the_road_means_leaves_the_refusal_ans
     "The account is no longer in this chat.",
   );
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   for _ in 0..10 {
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -905,7 +872,7 @@ async fn an_audience_is_not_read_off_a_listing_past_its_span() {
   chat.relisting(ROOM, vec![member(9_000, "Person Two")]);
   chat.relisting(OTHER, vec![member(9_000, "Person Two")]);
 
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   assert_eq!(
     listed(ROOM, Asked::Audience).await,
@@ -1063,7 +1030,7 @@ async fn a_road_that_refused_to_list_is_asked_about_again_and_the_room_answers_a
   );
 
   // Past its span a reading asks again beside itself, and the ask brings the refusal back.
-  tokio::time::sleep(Duration::from_millis(700)).await;
+  age(&scratch, 700).await;
 
   let receiver = front.receiver();
 
@@ -1122,7 +1089,7 @@ async fn a_page_nobody_has_read_for_a_while_answers_off_what_was_read() {
   }
 
   // Longer than the bound a quiet road's listing is kept for, with no reading of the page in between.
-  tokio::time::sleep(Duration::from_millis(500)).await;
+  age(&scratch, 500).await;
 
   for path in &pages {
     let began = Instant::now();

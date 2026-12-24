@@ -62,15 +62,18 @@ fn process_environment() -> BTreeMap<String, String> {
   environment(&std::env::vars().collect())
 }
 
-/// The process's environment with its run's own variables in it, as a call reads the owner's mark on its line.
-pub fn variables() -> BTreeMap<String, String> {
-  process_environment()
-}
-
 /// The agent whose round this process works in, or none for a process no agent's round started.
 pub fn agent() -> Option<String> {
   process_environment()
     .get(AGENT_VARIABLE)
+    .map(|named| named.trim().to_owned())
+    .filter(|named| !named.is_empty())
+}
+
+/// The session the round this process works in goes on, or none for a process no agent's round started.
+pub fn session() -> Option<String> {
+  process_environment()
+    .get(room_calls::line::SESSION_VARIABLE)
     .map(|named| named.trim().to_owned())
     .filter(|named| !named.is_empty())
 }

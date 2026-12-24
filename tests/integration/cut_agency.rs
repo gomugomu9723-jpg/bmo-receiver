@@ -11,14 +11,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::conversation::Timings;
+use bmo_receiver::chat::handoff::Asking;
 use bmo_receiver::chat::instructions::{Queued, queue};
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_ports::agency::{Rest, RestKind};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{timings, until};
 use crate::integration::common::served_agency::ServedAgency;
 use crate::integration::common::session::{StandInSession, agent_says};
 use crate::integration::common::units::{
@@ -33,28 +35,6 @@ const SESSION: &str = "agent-a@room";
 
 /// The instruction the round carries.
 const CHECK: &str = "a job's review check";
-
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working send
-// looked at often, and no window or wait running out while a test stands.
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
-
-// Waits, bounded, until `holds` does.
-async fn until(what: &str, holds: impl Fn() -> bool) {
-  let waited = tokio::time::timeout(Duration::from_secs(20), async {
-    while !holds() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "{what} never came");
-}
 
 /// What a row stands as: settled, the session and send that carried it, how often its text reached a send that did
 /// not end answered, how often a failure the agency answered was counted on it, and why it was let go.
@@ -80,6 +60,22 @@ struct Cut {
 
 impl Cut {
   async fn stood() -> Self {
+    Self::stood_answering_within(Duration::from_millis(CHAT_ROUND.attach.answer_ms)).await
+  }
+
+  // Stood with `bound` as how long one call to the agency is waited on.
+  async fn stood_answering_within(bound: Duration) -> Self {
+    let policy = &CHAT_ROUND.conversation;
+    let watch = (
+      Duration::from_secs(policy.stalled_look_seconds),
+      Duration::from_secs(policy.stalled_seconds as u64),
+    );
+
+    Self::stood_with(bound, watch).await
+  }
+
+  // Stood with the stall watch's look and span besides.
+  async fn stood_with(bound: Duration, (look, span): (Duration, Duration)) -> Self {
     let scratch = Scratch::new().await;
 
     crate::integration::common::session::no_stages(scratch.db()).await;
@@ -90,7 +86,12 @@ impl Cut {
     let mut standing =
       woken(unrun(scratch.db(), DataRoot::new(data.path()), vec![chat.clone()], deployment()));
 
-    standing.receiver = standing.receiver.clone().re_attaching_every(Duration::from_millis(2));
+    standing.receiver = standing
+      .receiver
+      .clone()
+      .re_attaching_every(Duration::from_millis(2))
+      .answering_within(bound)
+      .watching_stalls(look, span);
 
     let served = ServedAgency::start().await;
     let receiver = standing.receiver.clone();
@@ -206,6 +207,10 @@ impl Cut {
   // handed to the room's conversation as the pass hands it once the agency answers or the rest lifts; the send it
   // opens ends answered, and its answer reaches the room.
   async fn continued(&self, cause: &str, sends_before: usize) {
+    self.continued_as(&format!(": {cause}"), sends_before).await;
+  }
+
+  async fn continued_as(&self, ending: &str, sends_before: usize) {
     let continuations = self.continuations().await;
 
     assert_eq!(continuations.len(), 1, "one continuation stands: {continuations:?}");
@@ -217,7 +222,8 @@ impl Cut {
       row.starts_with(&opening),
       "the agent's continuation in the room the round ran in: {row}"
     );
-    assert!(row.ends_with(&format!(" by {cause}")), "it names what cut the send: {row}");
+    assert!(row.ends_with(ending), "it names what cut the send: {row}");
+    assert!(!row.contains("restart"), "it asserts no restart: {row}");
     assert_eq!(self.orders().await, 0, "a cut send raises no failure order");
 
     let cut = self.standing.heard.events("run-cut");
@@ -263,6 +269,18 @@ impl Cut {
     })
     .await;
     until("the continuation's round end", || self.runner.idle()).await;
+  }
+
+  // The one continuation standing names `ending` as what cut the send and asserts no restart.
+  async fn names_ending(&self, ending: &str) {
+    let continuations = self.continuations().await;
+
+    assert_eq!(continuations.len(), 1, "one continuation stands: {continuations:?}");
+
+    let row = &continuations[0].1;
+
+    assert!(row.ends_with(ending), "it names what cut the send: {row}");
+    assert!(!row.contains("restart"), "it asserts no restart: {row}");
   }
 
   // Waits, bounded, until the row stands as `row`.
@@ -315,6 +333,104 @@ async fn a_send_the_agency_held_across_its_restart_is_re_attached_to_and_its_row
   assert!(sends[0]["prompt"].as_str().unwrap().contains(CHECK), "the send carried the instruction");
   assert_eq!(sent.len(), 1, "the room is answered once: {sent:?}");
   assert!(sent[0].contains(ANSWER), "the answer is the one the send said: {sent:?}");
+}
+
+#[tokio::test]
+async fn a_round_held_in_an_unanswered_read_across_the_restart_still_settles() {
+  let cut = Cut::stood_answering_within(Duration::from_millis(100)).await;
+
+  cut.served.leaving_the_log_unanswered();
+
+  let id = cut.instruct().await;
+
+  cut.carried(id).await;
+  until("the run's log asked for", || cut.served.log_reads() > 0).await;
+  cut.says().await;
+  cut.served.stop().await;
+  cut.served.end(1, ANSWER);
+  cut.served.restart().await;
+
+  until("the round's end", || cut.runner.idle()).await;
+  cut
+    .row_until(
+      id,
+      &Row {
+        settled: true,
+        session: Some(SESSION.to_owned()),
+        attempts: Some(1),
+        restarts: 0,
+        failures: 0,
+        let_go: None,
+      },
+    )
+    .await;
+  assert_eq!(cut.served.sends().len(), 1, "the send goes once");
+}
+
+#[tokio::test]
+async fn a_round_that_outlives_its_ended_run_is_cut_and_says_why() {
+  let cut = Cut::stood_with(
+    Duration::from_millis(CHAT_ROUND.attach.answer_ms),
+    (Duration::from_millis(5), Duration::from_millis(100)),
+  )
+  .await;
+  let id = cut.instruct().await;
+
+  cut.carried(id).await;
+
+  // The round hears its send's end and then stands for good on a write of its own.
+  let held_back = cut.scratch.db().begin().await.unwrap();
+
+  held_back
+    .execute_unprepared(r#"LOCK TABLE "bmo_session_rooms" IN EXCLUSIVE MODE"#)
+    .await
+    .unwrap();
+  cut.served.end(1, ANSWER);
+  cut
+    .row_until(
+      id,
+      &Row {
+        settled: false,
+        session: None,
+        attempts: None,
+        restarts: 1,
+        failures: 0,
+        let_go: None,
+      },
+    )
+    .await;
+  until("the round's end", || cut.runner.idle()).await;
+
+  let why = cut
+    .scratch
+    .texts(r#"SELECT "detail" FROM "instruction_rounds" WHERE "detail" IS NOT NULL"#)
+    .await;
+
+  assert!(why.iter().any(|why| why.contains("run-1 has read as over")), "{why:?}");
+  assert_eq!(cut.standing.heard.events("run-cut").len(), 1);
+  assert_eq!(cut.served.sends().len(), 1, "the send goes once");
+  held_back.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_round_whose_session_carries_another_run_is_cut_once_no_handoff_is_asked() {
+  let cut = Cut::stood_with(
+    Duration::from_millis(CHAT_ROUND.attach.answer_ms),
+    (Duration::from_millis(5), Duration::from_millis(100)),
+  )
+  .await;
+  let asked = Asking::begin(&cut.standing.receiver, AGENT).await.expect("no handoff send waits");
+  let id = cut.instruct().await;
+
+  cut.carried(id).await;
+  cut.served.reading_another_run();
+
+  // Many spans pass while the session is lent.
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  assert!(cut.standing.heard.events("run-cut").is_empty(), "a lent session's round is not cut");
+  drop(asked);
+  until("the round cut", || cut.standing.heard.events("run-cut").len() == 1).await;
 }
 
 #[tokio::test]
@@ -393,6 +509,8 @@ async fn a_send_the_restarted_agency_lost_fails_the_round_uncounted_and_gives_it
     "no answer went out for a send whose end was never read: {:?}",
     cut.sent()
   );
+
+  cut.names_ending("The session holds no run to read.").await;
 }
 
 #[tokio::test]
@@ -426,6 +544,8 @@ async fn a_send_that_ends_unheard_while_the_stream_listens_is_found_by_the_compa
     "no answer went out for a send whose end was never read: {:?}",
     cut.sent()
   );
+
+  cut.names_ending("ended with no end the agency still keeps").await;
 
   // The row goes round again, handed to its room's conversation as the pass would hand it, on a send of its
   // own this time, whose end is told as ever.
@@ -486,7 +606,7 @@ async fn a_work_send_the_agencys_restart_cut_is_continued_in_its_room_and_never_
   until("the round's end", || cut.runner.idle()).await;
   assert_eq!(cut.standing.heard.events("run-cut")[0]["cut"], "agency");
 
-  cut.continued(&CHAT_ROUND.cut.agency, 1).await;
+  cut.continued("its program was gone when the agency started again", 1).await;
 }
 
 #[tokio::test]
@@ -527,4 +647,53 @@ async fn a_work_send_the_rest_cut_is_continued_in_its_room_once_the_rest_lifts()
     kind: None,
   });
   cut.continued(&CHAT_ROUND.cut.rest, 1).await;
+}
+
+// A send whose request stands open is held by the agency whatever a look reads of its output: the output says the
+// run ended (the agency tells it so in the moment before it publishes the end) or names another run (the session
+// lent to a handoff), the looks pass many times, and then the send ends and is answered whole.
+async fn an_open_send_is_not_cut_by_what_a_look_reads(read: impl Fn(&ServedAgency)) {
+  let cut = Cut::stood().await;
+  let id = cut.instruct().await;
+
+  cut.carried(id).await;
+  read(&cut.served);
+
+  // The looks run every few milliseconds; the round must pass many of them untouched.
+  tokio::time::sleep(Duration::from_millis(250)).await;
+
+  assert!(cut.standing.heard.events("run-cut").is_empty(), "no look cut the open send");
+
+  cut.served.reading_truly();
+  cut.says().await;
+  cut.served.end(1, ANSWER);
+  until("the answer in the room", || !cut.sent().is_empty()).await;
+  until("the round's end", || cut.runner.idle()).await;
+  cut
+    .row_until(
+      id,
+      &Row {
+        settled: true,
+        session: Some(SESSION.to_owned()),
+        attempts: Some(1),
+        restarts: 0,
+        failures: 0,
+        let_go: None,
+      },
+    )
+    .await;
+
+  assert_eq!(cut.served.sends().len(), 1, "the send went once");
+  assert!(cut.standing.heard.events("run-cut").is_empty(), "no run-cut event");
+  assert!(cut.continuations().await.is_empty(), "no continuation stands");
+}
+
+#[tokio::test]
+async fn an_open_send_whose_output_reads_ended_is_not_cut_and_goes_once() {
+  an_open_send_is_not_cut_by_what_a_look_reads(ServedAgency::reading_ended).await;
+}
+
+#[tokio::test]
+async fn an_open_send_whose_output_names_another_run_is_not_cut_and_goes_once() {
+  an_open_send_is_not_cut_by_what_a_look_reads(ServedAgency::reading_another_run).await;
 }

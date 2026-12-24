@@ -13,28 +13,22 @@ use receiver_policy::fill_marks;
 use receiver_policy::roads::ROADS;
 
 use crate::Fault;
+use crate::chat::live;
 use crate::receiver::wake::agents;
 use crate::receiver::{Inbound, Receiver, files, rows};
 use crate::store::settings::get;
 use crate::{all, one};
 
-/// An instant as the room's transcript writes one: ISO 8601 in UTC, with its milliseconds.
-pub fn iso_instant(milliseconds: i64) -> String {
-  DateTime::from_timestamp_millis(milliseconds)
-    .unwrap_or_default()
-    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-    .to_string()
+// An instant in `format`, at the policy's fixed offset from UTC.
+fn written_at(milliseconds: i64, format: &str) -> String {
+  let shifted = milliseconds.saturating_add(CHAT_ROUND.line.utc_offset_minutes.saturating_mul(60_000));
+
+  DateTime::from_timestamp_millis(shifted).unwrap_or_default().format(format).to_string()
 }
 
 /// An instant as a line writes one: the month and day, the hour and minute, at the policy's fixed offset from UTC.
 pub fn clock(milliseconds: i64) -> String {
-  let line = &CHAT_ROUND.line;
-  let shifted = milliseconds.saturating_add(line.utc_offset_minutes.saturating_mul(60_000));
-
-  DateTime::from_timestamp_millis(shifted)
-    .unwrap_or_default()
-    .format(&line.time_format)
-    .to_string()
+  written_at(milliseconds, &CHAT_ROUND.line.time_format)
 }
 
 /// The time field a line carries at the end of its head.
@@ -61,7 +55,11 @@ pub fn indented(words: &str) -> String {
 /// One line as the session reads it: the head's fields, the time, then the colon and the words, the notes
 /// each on a line of its own at the first column.
 pub fn line(fields: &str, sent_at: i64, words: &str, notes: &[String]) -> String {
-  let head = format!("{fields}{}{}", time_field(sent_at), CHAT_ROUND.line.colon);
+  timed_line(fields, &time_field(sent_at), words, notes)
+}
+
+fn timed_line(fields: &str, time: &str, words: &str, notes: &[String]) -> String {
+  let head = format!("{fields}{time}{}", CHAT_ROUND.line.colon);
   let mut written = format!("{head}{}", indented(words)).trim_end().to_owned();
 
   for note in notes {
@@ -121,8 +119,8 @@ pub fn send_words(send: &Send<'_>) -> String {
   if said.is_empty() { send.message.text.clone() } else { said.join("\n") }
 }
 
-/// A quoted message on its way into a one-line note: its line breaks gone, cut at the limit with a mark.
-pub fn clip_quote(text: &str) -> String {
+/// Words on one line: every run of spaces and line breaks one space, none at either end.
+pub fn flatten(text: &str) -> String {
   let mut flat = String::new();
   let mut spaced = false;
 
@@ -139,6 +137,12 @@ pub fn clip_quote(text: &str) -> String {
     }
   }
 
+  flat
+}
+
+/// A quoted message on its way into a one-line note: its line breaks gone, cut at the limit with a mark.
+pub fn clip_quote(text: &str) -> String {
+  let flat = flatten(text);
   let shape = &CHAT_ROUND.shape;
 
   if js::units(&flat) <= shape.quote_limit {
@@ -159,15 +163,19 @@ pub fn album_note(send: &Send<'_>) -> Option<String> {
   })
 }
 
-/// One message's line: when it was said, in which room, its number, who said it, what it replies to, the length
-/// of its voice and its words.
+/// One message's line: when it was said, in which room, its number, who said it, what it replies to, whether
+/// and how long it was said aloud, how it was said in a live talk and its words.
 pub struct ShapeLine<'a> {
   pub sent_at: i64,
   pub chat_id: i64,
   pub message_id: i64,
   pub sender: &'a str,
   pub reply_to: Option<i64>,
+  /// Whether the words were said aloud and written down by machine.
+  pub voice: bool,
   pub audio_seconds: Option<&'a str>,
+  /// How it was said, where it is a part of a live talk.
+  pub live: Option<&'a live::Part>,
   pub text: &'a str,
   pub notes: &'a [String],
 }
@@ -179,6 +187,7 @@ pub fn shape_line(line: &ShapeLine<'_>) -> String {
     &shape.head,
     &[
       ("chat", &line.chat_id.to_string()),
+      ("voice", if line.voice { &shape.voice } else { "" }),
       ("user", sender),
       ("message", &line.message_id.to_string()),
     ],
@@ -192,7 +201,41 @@ pub fn shape_line(line: &ShapeLine<'_>) -> String {
     fields.push_str(&fill_marks(&shape.audio, &[("seconds", seconds)]));
   }
 
-  self::line(&fields, line.sent_at, line.text, line.notes)
+  let Some(part) = line.live else {
+    return self::line(&fields, line.sent_at, line.text, line.notes);
+  };
+
+  fields.push_str(&shape.live);
+
+  if let Some(after) = part.after_ms {
+    let seconds = format!("{:.1}", after as f64 / 1_000.0);
+
+    fields.push_str(&fill_marks(&shape.after, &[("seconds", &seconds)]));
+  }
+
+  if part.more {
+    fields.push_str(&shape.more);
+  }
+
+  let cut = part.cut.as_ref().map(|cut| {
+    fill_marks(
+      &shape.cut,
+      &[("id", &cut.message_id.to_string()), ("seconds", &format!("{:.1}", cut.seconds))],
+    )
+  });
+  let sounds = part.sounds.iter().map(|sound| {
+    fill_marks(
+      &shape.sound_before,
+      &[("names", &sound.names.join(", ")), ("id", &sound.message_id.to_string())],
+    )
+  });
+  let notes: Vec<String> = cut.into_iter().chain(sounds).chain(line.notes.iter().cloned()).collect();
+  let time = fill_marks(
+    &CHAT_ROUND.line.time,
+    &[("at", &written_at(line.sent_at, &CHAT_ROUND.line.live_time_format))],
+  );
+
+  timed_line(&fields, &time, line.text, &notes)
 }
 
 /// Whether the agent looks at the pictures of a room: the room's own switch, the deployment's otherwise.
@@ -225,34 +268,34 @@ fn present(path: &str) -> bool {
   Path::new(path).exists()
 }
 
+/// Who a message's line stands under: its sender's number; where it names none, the agent whose words it keeps,
+/// under the number the room gave that agent, else the number its newest words there are archived under, else its
+/// registration name.
+pub async fn line_sender(receiver: &Receiver, message: &Inbound) -> String {
+  if let Some(sender) = message.sender_id {
+    return sender.to_string();
+  }
+
+  let kept = rows::kept_agent(receiver.db(), message.chat_id, message.message_id)
+    .await
+    .ok()
+    .flatten();
+
+  match kept {
+    Some(agent) => match agents::number_in(receiver, message.chat_id, &agent).await {
+      Ok(Some(number)) => number.to_string(),
+      _ => agent,
+    },
+    None => String::new(),
+  }
+}
+
 /// What reading a room's words needs beyond the archive.
 pub struct Reading<'a> {
   pub receiver: &'a Receiver,
 }
 
 impl Reading<'_> {
-  // Who a message stands under: its sender's number; where it names none, the agent whose words it keeps, under
-  // the number the room gave that agent, else the number its newest words there are archived under, else its
-  // registration name.
-  async fn sender_of(&self, message: &Inbound) -> String {
-    if let Some(sender) = message.sender_id {
-      return sender.to_string();
-    }
-
-    let kept = rows::kept_agent(self.receiver.db(), message.chat_id, message.message_id)
-      .await
-      .ok()
-      .flatten();
-
-    match kept {
-      Some(agent) => match agents::number_in(self.receiver, message.chat_id, &agent).await {
-        Ok(Some(number)) => number.to_string(),
-        _ => agent,
-      },
-      None => String::new(),
-    }
-  }
-
   /// One send as its line.
   pub async fn send_line(&self, send: &Send<'_>) -> Result<String, Fault> {
     let shape = &CHAT_ROUND.shape;
@@ -261,6 +304,9 @@ impl Reading<'_> {
     let look = looks_in(self.receiver, message.chat_id).await?;
     let mut pictures = 0;
     let mut heard: Option<(String, String)> = None;
+    let sent: Vec<Inbound> = std::iter::once(message).chain(send.rest.iter().copied()).cloned().collect();
+    let voices = live::voice_phrases(self.receiver.db(), message.chat_id, &sent).await?;
+    let sounds = live::sound_lines(self.receiver.db(), message.chat_id, &sent).await?;
 
     for one in std::iter::once(message).chain(send.rest.iter().copied()) {
       if let Some(path) = &one.image_path {
@@ -296,6 +342,10 @@ impl Reading<'_> {
         heard.get_or_insert((seconds, transcript));
       }
 
+      if let Some(phrase) = voices.get(&one.message_id) {
+        notes.push(phrase.clone());
+      }
+
       let kept = all(
         self.receiver.db(),
         r#"SELECT "source", "stored_path", "summary", "kind" FROM "collected_items"
@@ -310,7 +360,8 @@ impl Reading<'_> {
         let kind: String = file.try_get("", "kind")?;
 
         // A voice message's sound is its transcript, or the word that none could be made, and has no line of its own.
-        if one.voice_state.is_some() && kind == "audio" {
+        // A live talk's sound is its labels, and has none either.
+        if (one.voice_state.is_some() || sounds.contains(&one.message_id)) && kind == "audio" {
           continue;
         }
 
@@ -352,7 +403,11 @@ impl Reading<'_> {
       None => send_words(send),
     };
     let seconds = heard.as_ref().map(|(seconds, _)| seconds.as_str());
-    let sender = self.sender_of(message).await;
+    let sender = line_sender(self.receiver, message).await;
+    let part = match live::line_of(self.receiver.db(), message.chat_id, message.message_id).await? {
+      Some(live::Line::Part(part)) => Some(part),
+      Some(live::Line::Sound(_)) | None => None,
+    };
 
     Ok(shape_line(&ShapeLine {
       sent_at: message.sent_at,
@@ -360,7 +415,9 @@ impl Reading<'_> {
       message_id: message.message_id,
       sender: &sender,
       reply_to: message.reply_to_message_id,
+      voice: heard.is_some(),
       audio_seconds: seconds,
+      live: part.as_ref(),
       text: &text,
       notes: &notes,
     }))

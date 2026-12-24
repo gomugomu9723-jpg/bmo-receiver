@@ -47,6 +47,21 @@ struct Book {
   failed: HashMap<i64, String>,
   /// Whether a send names its run now; one taken while it does not waits, unnamed, until it is cut.
   silent: bool,
+  /// What the output read answers in place of the truth, while a send's request stands open.
+  read_as: Option<ReadAs>,
+  /// Whether the run's log is never answered.
+  log_unanswered: bool,
+  /// How often the run's log was asked for.
+  log_reads: usize,
+}
+
+/// An output read that is untrue of a run still working.
+#[derive(Clone, Copy)]
+enum ReadAs {
+  /// The run ended, as the agency tells it before its end is published.
+  Ended,
+  /// Another run than the one working.
+  OtherRun,
 }
 
 struct Shared {
@@ -251,6 +266,7 @@ async fn events(
 }
 
 async fn output(State(shared): State<Arc<Shared>>, Path(session): Path<String>) -> Response {
+  let read_as = shared.book.lock().unwrap().read_as;
   let standing = shared
     .book
     .lock()
@@ -269,7 +285,8 @@ async fn output(State(shared): State<Arc<Shared>>, Path(session): Path<String>) 
       .into_response(),
     // The output read names whether the run ended and carries its text, never its end.
     Some((run, answer)) => {
-      let running = answer.is_none();
+      let running = answer.is_none() && !matches!(read_as, Some(ReadAs::Ended));
+      let run = if matches!(read_as, Some(ReadAs::OtherRun)) { run + 100 } else { run };
 
       Json(json!({
         "run": format!("run-{run}"),
@@ -280,6 +297,22 @@ async fn output(State(shared): State<Arc<Shared>>, Path(session): Path<String>) 
       .into_response()
     }
   }
+}
+
+// A run's log, holding no line; unanswered where a test says so, its connection standing until a stop cuts it.
+async fn log_lines(State(shared): State<Arc<Shared>>) -> Response {
+  let unanswered = {
+    let mut book = shared.book.lock().unwrap();
+
+    book.log_reads += 1;
+    book.log_unanswered
+  };
+
+  if unanswered {
+    std::future::pending::<()>().await;
+  }
+
+  Json(json!({ "items": [] })).into_response()
 }
 
 impl ServedAgency {
@@ -307,6 +340,7 @@ impl ServedAgency {
       .route("/sessions/{session}/messages", post(send))
       .route("/sessions/{session}/output", get(output))
       .route("/events", get(events))
+      .route("/log-lines", get(log_lines))
       .with_state(self.shared.clone());
     let held = Arc::new(Mutex::new(Vec::new()));
     let listener = Severable {
@@ -361,6 +395,16 @@ impl ServedAgency {
     let listener = TcpListener::bind(self.addr).await.unwrap();
 
     self.serve(listener);
+  }
+
+  /// Every read of a run's log goes unanswered from now on.
+  pub fn leaving_the_log_unanswered(&self) {
+    self.shared.book.lock().unwrap().log_unanswered = true;
+  }
+
+  /// How often a run's log was asked for.
+  pub fn log_reads(&self) -> usize {
+    self.shared.book.lock().unwrap().log_reads
   }
 
   /// Whether a send names its run from now on.
@@ -439,6 +483,22 @@ impl ServedAgency {
     standing.1 = Some(answer.to_owned());
     drop(book);
     self.shared.ends.send_modify(|ends| *ends += 1);
+  }
+
+  /// The output read says the working run ended, though its send is not answered and its end not published, as
+  /// the agency's does in the moment before it publishes the end.
+  pub fn reading_ended(&self) {
+    self.shared.book.lock().unwrap().read_as = Some(ReadAs::Ended);
+  }
+
+  /// The output read names another run than the working one, as it does while the session is lent to a handoff.
+  pub fn reading_another_run(&self) {
+    self.shared.book.lock().unwrap().read_as = Some(ReadAs::OtherRun);
+  }
+
+  /// The output read tells the truth again.
+  pub fn reading_truly(&self) {
+    self.shared.book.lock().unwrap().read_as = None;
   }
 
   /// All it kept forgotten, as an agency whose store was lost.

@@ -104,26 +104,31 @@ pub fn person(account: impl std::fmt::Display) -> String {
 /// Whether the store says the account governs an object, holding `admin` on it by the store's own rules. An account
 /// named by nothing governs nothing, and the store is not asked; in standalone mode every one governs everything.
 pub async fn governs(receiver: &Receiver, account: &str, object: &str) -> Result<bool, PortFailure> {
-  let account = account.trim();
-
-  if judged(receiver) && account.is_empty() {
-    return Ok(false);
-  }
-
-  allowed(receiver, &tuple(user(account), ADMIN, object)).await
+  holds_on(receiver, account, ADMIN, object).await
 }
 
 /// Whether the store says the account may change an object, holding `editor` on it by the store's own rules: an
 /// owner, an editor, or whoever governs it. An account named by nothing edits nothing, and the store is not asked; in
 /// standalone mode every one edits everything.
 pub async fn edits(receiver: &Receiver, account: &str, object: &str) -> Result<bool, PortFailure> {
+  holds_on(receiver, account, EDITOR, object).await
+}
+
+// Whether the account holds the relation on the object. An account named by nothing holds none, and the store is not
+// asked; in standalone mode every one holds every relation.
+async fn holds_on(
+  receiver: &Receiver,
+  account: &str,
+  held: &str,
+  object: &str,
+) -> Result<bool, PortFailure> {
   let account = account.trim();
 
   if judged(receiver) && account.is_empty() {
     return Ok(false);
   }
 
-  allowed(receiver, &tuple(user(account), EDITOR, object)).await
+  allowed(receiver, &tuple(user(account), held, object)).await
 }
 
 /// The person's own `owner` tuple written where the store does not hold it: an account owns the person it is, so
@@ -154,15 +159,6 @@ pub fn unit(id: impl std::fmt::Display) -> String {
 /// (docs/receiver.md, 「Who may do what」).
 pub async fn owns_room(receiver: &Receiver, account: i64, chat: i64) -> Result<bool, PortFailure> {
   on_room(receiver, account, OWNER, chat).await
-}
-
-/// The subjects the receiver's own data names a room's owners now: the accounts and units that lead the
-/// supervisors it names, the account it is private to, and the account that added it from a chat service. A room whose supervisors the agency does not answer is a
-/// call that did not reach, never a room no one owns.
-pub async fn room_owners(receiver: &Receiver, chat: i64) -> Result<Vec<String>, String> {
-  let named = room_answerers(receiver, chat).await?;
-
-  owners_among(receiver, chat, &named).await
 }
 
 /// The agents the room names as its answerers, awake and not turned off there, as the agency answers them now.
@@ -202,7 +198,7 @@ async fn owners_among(
   Ok(owners)
 }
 
-/// A room's `owner` and `member` tuples brought to what the receiver's data names now ([`room_owners`], the room's
+/// A room's `owner` and `member` tuples brought to what the receiver's data names now (the room's owners, its
 /// member accounts and the agents that answer in it, each as `agency/agent:<name>`). Written where a registration, a room's lead, its privacy or its members change, and by the
 /// pass at start, never on a read; in standalone mode never.
 pub async fn room_synced(receiver: &Receiver, chat: i64) -> Result<(), String> {
@@ -236,9 +232,13 @@ pub async fn room_synced(receiver: &Receiver, chat: i64) -> Result<(), String> {
 /// [`room_synced`] where a write already stood on the record: a failure is logged, and the pass at the next start
 /// writes the room again.
 pub async fn room_changed(receiver: &Receiver, chat: i64) {
+  let withdrawn = crate::chat::loops::withdraw(receiver, chat);
+
   if let Err(why) = room_synced(receiver, chat).await {
     println!("chat {chat}: the room's relations were not written, so the next start writes them: {why}");
   }
+
+  withdrawn.judge_again(receiver);
 }
 
 /// The relation's tuples on an object brought to the subjects given: each one missing written, each one held that is

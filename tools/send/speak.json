@@ -1,14 +1,11 @@
 {
-  "description": "The agent's own words said aloud as a voice note in its own voice: the words it says, the emotion it says them\nwith, the room it says them in where that is not its round's own, and the message it answers where it names one.",
+  "description": "The agent's own words said aloud as a voice note in its own voice: the words it says, the emotion it says them\nwith, the room it says them in, and the message it answers where it names one.",
   "additionalProperties": false,
   "properties": {
     "chat": {
-      "description": "The room, by chat id, where it is not this round's own.",
+      "description": "The room, by chat id: always named, this round's own included.",
       "format": "int64",
-      "type": [
-        "integer",
-        "null"
-      ]
+      "type": "integer"
     },
     "emotion": {
       "description": "The one emotion the words are said with, of those the voice lists; said plainly where absent.",
@@ -17,12 +14,19 @@
         "null"
       ]
     },
+    "spoken": {
+      "description": "The spoken words the voice says in their place, where the caller refined the mechanical conversion's reading;\nsaid as the conversion made them where absent. Required, in the voice language, where `text` is not in the\nlanguage the voice messages are held to.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "text": {
-      "description": "The words the voice says.",
+      "description": "The written words: what the room reads of the note.",
       "type": "string"
     },
     "via": {
-      "description": "The road to send on, where it is not the one this round answers on.",
+      "description": "The road to send on; by default the round's own in its own room, and that room's own in any other.",
       "type": [
         "string",
         "null"
@@ -32,9 +36,17 @@
       "description": "The message this send replies to, by its number in the room, as a string of digits.",
       "pattern": "^-?[0-9]+$",
       "type": "string"
+    },
+    "asIs": {
+      "description": "Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted\noriginal, each written exactly as the words hold it.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
+    "chat",
     "text"
   ],
   "type": "object"

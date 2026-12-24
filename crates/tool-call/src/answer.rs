@@ -38,17 +38,6 @@ impl Answer {
     }
   }
 
-  /// An object as a tool with an output schema answers it: the object, and the same object as its text.
-  pub fn structured(object: Value) -> Self {
-    Self {
-      content: vec![Content::Text {
-        text: object.to_string(),
-      }],
-      is_error: false,
-      structured: Some(object),
-    }
-  }
-
   /// A tool that could not reach what it answers out of: the reason, marked as an error.
   pub fn failure(reason: impl std::fmt::Display) -> Self {
     Self::refusal(format!("ERROR: {reason}"))
@@ -63,4 +52,10 @@ impl Answer {
       .collect::<Vec<_>>()
       .join("\n")
   }
+}
+
+/// The arguments of the entry `name` as its input type, or the failure saying why they do not read.
+pub fn arguments<T: serde::de::DeserializeOwned>(name: &str, arguments: Value) -> Result<T, Answer> {
+  serde_json::from_value(arguments)
+    .map_err(|why| Answer::failure(format!("invalid arguments: {name}: {why}")))
 }

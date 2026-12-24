@@ -11,17 +11,23 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::conversation::Timings;
+use bmo_receiver::chat::cache::{
+  CacheState, Route, force_key, force_reset, owe_replacement, owed_replacement, set_active_route, state_key,
+};
+use bmo_receiver::chat::conversation::{Asking as RoundAsking, Held, Timings, Touching};
 use bmo_receiver::chat::handoff::{Asking, pending_key};
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
-use bmo_receiver::receiver::{Context, Inbound, Room};
+use bmo_receiver::receiver::{Context, Inbound};
 use bmo_receiver::routes::routes;
 use bmo_receiver::store::settings;
+use receiver_codes::SessionReason;
 use receiver_ports::agency::SendAsk;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::json;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{owners_room, timings, until_sends, waiting_on_lock, worded};
 use crate::integration::common::queue::{TOKEN, post, posted_to, stood};
 use crate::integration::common::session::{StandInSession, handoff_path, writing_handoff};
 use crate::integration::common::units::{
@@ -200,6 +206,7 @@ async fn a_handoff_send_that_meets_the_session_in_a_send_waits_for_it_to_end() {
           round: None,
           files: vec![],
           key: None,
+          handoff: false,
         })
         .await
     })
@@ -264,14 +271,6 @@ async fn a_handoff_asked_again_within_the_span_does_not_reach_the_session_and_an
   assert_eq!(session.prompts().len(), asked, "the standing session was asked once");
 }
 
-fn owners_room() -> Room {
-  Room {
-    identity: Some(7),
-    private_to: Some(OWNER),
-    sealed: false,
-  }
-}
-
 #[tokio::test]
 async fn the_next_fresh_sessions_first_send_opens_on_the_kept_handoff_then_the_rooms_words() {
   const MISSED: &str = "words said while the handoff was under way";
@@ -291,6 +290,7 @@ async fn the_next_fresh_sessions_first_send_opens_on_the_kept_handoff_then_the_r
     queue: Duration::from_millis(1),
     window: Some(Duration::from_secs(60)),
     look: Duration::from_millis(5),
+    ..Timings::of_policy()
   };
   let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings, AGENT);
   let mut agent = registration(AGENT, "Agent A", vec![ADDRESS], None);
@@ -355,52 +355,6 @@ async fn the_next_fresh_sessions_first_send_opens_on_the_kept_handoff_then_the_r
     None,
     "the handoff is taken once"
   );
-}
-
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working send looked
-// at often, and no window or wait running out while a test stands.
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
-
-// Waits, bounded, until the session has carried `wanted` sends and the round that carried them has ended.
-async fn until_sends(runner: &Runner, session: &StandInSession, wanted: usize) {
-  let waited = tokio::time::timeout(Duration::from_secs(20), async {
-    while session.prompts().len() < wanted || !runner.idle() || session.working() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "the round never ended");
-}
-
-fn worded(message_id: i64, text: &str) -> Inbound {
-  Inbound {
-    chat_id: OWNER,
-    message_id,
-    sender_id: Some(OWNER),
-    sender_name: "tester".into(),
-    sent_at: 1_760_000_000_000 + message_id,
-    text: text.into(),
-    image_path: None,
-    image_state: None,
-    transcript: None,
-    voice_seconds: None,
-    voice_state: None,
-    reply_to_message_id: None,
-    quoted_passage: None,
-    via: "road-a".into(),
-    mode: Some("bot-account".into()),
-    via_reader: None,
-    agents_own: None,
-    reader_account: None,
-    album: None,
-  }
 }
 
 // A receiver whose default answerer keeps one session across its rooms, stood with documents, a chat service
@@ -496,6 +450,97 @@ async fn a_handoff_asked_while_the_round_waits_on_the_agency_is_asked_without_wa
 
   session.let_go();
   until_sends(&runner, &session, 2).await;
+}
+
+// A quiet round's asking in the owner's room, as a handoff's note asks one.
+fn quiet_asking() -> (RoundAsking, Held) {
+  let asking = RoundAsking {
+    chat_id: OWNER,
+    session: String::new(),
+    prompt: "a note".to_owned(),
+    via: None,
+    answers: vec![],
+    began: 0,
+    context: vec![],
+    standing: true,
+    once: false,
+    handoff: false,
+  };
+  let held = Held {
+    lane: AGENT.to_owned(),
+    chat_id: OWNER,
+    session: None,
+    account: None,
+    context_tokens: None,
+    replaced: vec![],
+    last_consumed_id: None,
+  };
+
+  (asking, held)
+}
+
+fn carried_quietly(runner: &Runner) -> tokio::task::JoinHandle<()> {
+  let conversations = runner.of(AGENT);
+
+  tokio::spawn(async move {
+    let (asking, held) = quiet_asking();
+
+    conversations.carry_quietly(&asking, &held).await.unwrap();
+  })
+}
+
+#[tokio::test]
+async fn a_quiet_round_opened_as_a_round_ends_leaves_no_round_standing_behind_it() {
+  let session = Arc::new(StandInSession::new("agent-a@agent", "the answer").holding_send(2));
+  let (scratch, _data, standing, runner) = stood_handing(session.clone()).await;
+  let held_back = scratch.db().begin().await.unwrap();
+
+  held_back
+    .execute_unprepared(r#"LOCK TABLE "instruction_rounds" IN EXCLUSIVE MODE"#)
+    .await
+    .unwrap();
+  standing
+    .receiver
+    .message(&worded(1, "what is new"), &Context::default(), owners_room())
+    .await
+    .unwrap();
+  waiting_on_lock(&scratch, "instruction_rounds").await;
+
+  let quiet = carried_quietly(&runner);
+
+  until_that("the quiet round's send", || session.prompts().len() == 2 && session.working()).await;
+  assert!(runner.of(AGENT).in_quiet_round(OWNER));
+  held_back.rollback().await.unwrap();
+  until_that("the first round's end", || runner.of(AGENT).answering().is_none()).await;
+  session.let_go();
+  quiet.await.unwrap();
+
+  assert!(!runner.of(AGENT).in_round(OWNER), "a round stands with nothing working");
+
+  standing
+    .receiver
+    .message(&worded(2, "and now"), &Context::default(), owners_room())
+    .await
+    .unwrap();
+  until_sends(&runner, &session, 3).await;
+}
+
+#[tokio::test]
+async fn words_after_an_abandoned_quiet_round_open_a_round() {
+  let session = Arc::new(StandInSession::new("agent-a@agent", "the answer").holding_send(1));
+  let (_scratch, _data, standing, runner) = stood_handing(session.clone()).await;
+  let quiet = carried_quietly(&runner);
+
+  until_that("the quiet round's send", || session.working()).await;
+  quiet.abort();
+  assert!(quiet.await.unwrap_err().is_cancelled());
+
+  standing
+    .receiver
+    .message(&worded(1, "what is new"), &Context::default(), owners_room())
+    .await
+    .unwrap();
+  until_that("the message's send", || session.prompts().len() == 2).await;
 }
 
 #[tokio::test]
@@ -615,6 +660,7 @@ async fn a_round_refused_because_the_session_is_in_another_send_waits_for_it_and
           round: None,
           files: vec![],
           key: None,
+          handoff: false,
         })
         .await
     })
@@ -664,4 +710,102 @@ async fn a_supervisor_no_handoff_was_asked_for_keeps_the_session_its_next_send_r
     None,
     "no handoff was asked for or kept"
   );
+}
+
+// A replacement of the agent's one session owed, with the owner's word to start it afresh.
+async fn owing(scratch: &Scratch) {
+  owe_replacement(scratch.db(), AGENT, SessionReason::Prefix).await.unwrap();
+  force_reset(scratch.db(), AGENT, SessionReason::Asked).await.unwrap();
+}
+
+// How many lines of a session handed over the owner's room keeps.
+async fn handover_lines(scratch: &Scratch) -> usize {
+  let sql = format!(r#"SELECT "line" FROM "messages" WHERE "chat_id" = {OWNER} AND "kind" = 'fixed-line'"#);
+
+  scratch
+    .texts(&sql)
+    .await
+    .iter()
+    .filter(|line| line.contains("session-handed-over"))
+    .count()
+}
+
+async fn assert_nothing_owed(scratch: &Scratch) {
+  assert_eq!(owed_replacement(scratch.db(), AGENT).await.unwrap(), None);
+  assert_eq!(settings::get(scratch.db(), &force_key(AGENT)).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_agencys_asking_stands_in_for_the_replacement_the_receiver_owes() {
+  let session = Arc::new(StandInSession::new("agent-a@agent", "unused").acting(writing_handoff(NOTE)));
+  let (scratch, _data, standing, runner) = stood_handing(session.clone()).await;
+  let route = Route {
+    session: Some("agent-a@agent".to_owned()),
+    ..Route::default()
+  };
+
+  set_active_route(scratch.db(), AGENT, &route).await.unwrap();
+  owing(&scratch).await;
+
+  let (status, body) = asked_handoff(&standing).await.unwrap();
+
+  assert_eq!(status, StatusCode::OK, "{body}");
+  assert!(!runner.settle_owed(&standing.receiver, AGENT).await, "nothing is left to replace");
+  assert_eq!(session.prompts().len(), 1, "one handoff: {:#?}", session.prompts());
+  assert_eq!(handover_lines(&scratch).await, 1, "one line in the room");
+  assert_nothing_owed(&scratch).await;
+}
+
+#[tokio::test]
+async fn a_handover_the_agency_only_tells_settles_the_replacement_owed() {
+  let scratch = Scratch::new().await;
+  let front = stood(&scratch, OWNER).await;
+
+  front
+    .standing
+    .agency
+    .registering(vec![registration(AGENT, "Agent A", vec![ADDRESS], None)]);
+  owing(&scratch).await;
+
+  let (status, body) =
+    post(&front, "/handoffs/agent-a", json!({ "reason": "a fresh session", "ask": false })).await;
+
+  assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+  assert_nothing_owed(&scratch).await;
+}
+
+#[tokio::test]
+async fn the_fresh_session_the_agency_opens_is_not_judged_against_the_head_the_old_one_stood_on() {
+  let session = Arc::new(StandInSession::new("agent-a@agent", "the answer").acting(writing_handoff(NOTE)));
+  let (scratch, _data, standing, runner) = stood_handing(session.clone()).await;
+  let route = Route {
+    provider: "provider-a".to_owned(),
+    model: "model-a".to_owned(),
+    session: Some("agent-a@agent".to_owned()),
+    transcript: None,
+  };
+  let held = CacheState {
+    head: "the head of an earlier deployment".to_owned(),
+    ..CacheState::default()
+  };
+  let key = state_key(AGENT, "agent-a@agent");
+
+  set_active_route(scratch.db(), AGENT, &route).await.unwrap();
+  settings::set(scratch.db(), &key, &serde_json::to_string(&held).unwrap()).await.unwrap();
+
+  let (status, body) = asked_handoff(&standing).await.unwrap();
+
+  assert_eq!(status, StatusCode::OK, "{body}");
+
+  standing
+    .receiver
+    .message(&worded(1, "what is new"), &Context::default(), owners_room())
+    .await
+    .unwrap();
+  until_sends(&runner, &session, 2).await;
+
+  assert!(!runner.settle_owed(&standing.receiver, AGENT).await, "nothing is left to replace");
+  assert_eq!(session.prompts().len(), 2, "one handoff, one round: {:#?}", session.prompts());
+  assert_eq!(handover_lines(&scratch).await, 1, "one line in the room");
+  assert_eq!(owed_replacement(scratch.db(), AGENT).await.unwrap(), None);
 }

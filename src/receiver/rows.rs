@@ -7,7 +7,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, QueryResult};
 
 use super::Inbound;
 use crate::room_record::{As, RoomHolding, Rows};
-use crate::{Fault, all, one, run};
+use crate::{Fault, all, chat_ids, one, run};
 
 // A room's picture is a row of the pictures naming the room as its subject, and its file.
 crate::room_holding!(RoomHolding::Goes {
@@ -123,22 +123,14 @@ pub async fn deny_chat(db: &DatabaseConnection, chat_id: i64) -> Result<(), Faul
 
 /// The rooms the owner denied and has not allowed since.
 pub async fn denied<C: ConnectionTrait>(db: &C) -> Result<BTreeSet<i64>, Fault> {
-  all(db, r#"SELECT "chat_id" FROM "denied_chats""#, vec![])
-    .await?
-    .iter()
-    .map(|row| row.try_get::<i64>("", "chat_id").map_err(Fault::from))
-    .collect()
+  chat_ids(db, r#"SELECT "chat_id" FROM "denied_chats""#, vec![]).await
 }
 
 /// The listen list: the rooms the owner allowed with his allow command and has not denied since (docs/store.md,
 /// 「The tables」). It gates no message; the console reads it to tell a room he uses from one a chat service
 /// merely numbered.
 pub async fn listen_list<C: ConnectionTrait>(db: &C) -> Result<BTreeSet<i64>, Fault> {
-  all(db, r#"SELECT "chat_id" FROM "allowed_chats""#, vec![])
-    .await?
-    .iter()
-    .map(|row| row.try_get::<i64>("", "chat_id").map_err(Fault::from))
-    .collect()
+  chat_ids(db, r#"SELECT "chat_id" FROM "allowed_chats""#, vec![]).await
 }
 
 pub async fn set_chat_title<C: ConnectionTrait>(db: &C, chat_id: i64, title: &str) -> Result<(), Fault> {
@@ -178,7 +170,9 @@ pub async fn retitle<C: ConnectionTrait>(db: &C, chat_id: i64, title: &str) -> R
 /// pin, the hearing and a stored picture the message brings none of, and, where the message names no agent, the
 /// kept agent's name and voice. The agent whose words these are and the voice they went out in are set on a send
 /// the receiver archives itself and on a provider's line under the room's own number, and none on any other message
-/// a provider handed over (docs/store.md, 「The tables」). Its words and transcript are written as they came.
+/// a provider handed over (docs/store.md, 「The tables」). Its words and transcript are written as they came. A
+/// message written for the first time is a `spoken` signal for the brain, in the same write (docs/receiver.md,
+/// 「What the brain is told happened」).
 pub async fn save_message(
   db: &DatabaseConnection,
   message: &Inbound,
@@ -187,7 +181,8 @@ pub async fn save_message(
 ) -> Result<(), Fault> {
   run(
     db,
-    r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "image_path", "image_state", "transcript", "voice_seconds", "voice_state", "reply_to_message_id", "quoted_passage", "via", "album", "agent_name", "voice", "reader_account")
+    r#"WITH "kept" AS (
+       INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "image_path", "image_state", "transcript", "voice_seconds", "voice_state", "reply_to_message_id", "quoted_passage", "via", "album", "agent_name", "voice", "reader_account")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
        ON CONFLICT ("chat_id", "message_id") DO UPDATE SET "sender_id" = excluded."sender_id",
          "sender_name" = CASE WHEN excluded."agent_name" IS NULL AND "messages"."agent_name" IS NOT NULL
@@ -204,7 +199,14 @@ pub async fn save_message(
          "via" = excluded."via", "album" = excluded."album",
          "agent_name" = COALESCE(excluded."agent_name", "messages"."agent_name"),
          "voice" = CASE WHEN excluded."agent_name" IS NULL THEN "messages"."voice" ELSE excluded."voice" END,
-         "reader_account" = COALESCE(excluded."reader_account", "messages"."reader_account")"#,
+         "reader_account" = COALESCE(excluded."reader_account", "messages"."reader_account")
+       RETURNING "chat_id", "message_id", "sender_id", "sent_at", "agent_name", (xmax = 0) AS "new"
+       )
+       INSERT INTO "brain_signals" ("id", "event", "chat_id", "sender_id", "agent", "at")
+       SELECT 'spoken:' || "chat_id" || ':' || "message_id" || ':' || "sent_at", 'spoken', "chat_id", "sender_id",
+         "agent_name", "sent_at"
+       FROM "kept" WHERE "new" AND ("sender_id" IS NOT NULL OR "agent_name" IS NOT NULL)
+       ON CONFLICT ("id") DO NOTHING"#,
     vec![
       message.chat_id.into(),
       message.message_id.into(),
@@ -370,6 +372,39 @@ pub async fn message(
 // is shown and no round is handed (docs/messages.md, 「A working round's thinking」).
 const SPOKEN: &str = r#""kind" IS DISTINCT FROM 'thinking'"#;
 
+/// Whether the room's record holds the message.
+pub async fn holds_message<C: ConnectionTrait>(
+  db: &C,
+  chat_id: i64,
+  message_id: i64,
+) -> Result<bool, Fault> {
+  let sql = r#"SELECT 1 AS "one" FROM "messages" WHERE "chat_id" = $1 AND "message_id" = $2"#;
+
+  Ok(one(db, sql, vec![chat_id.into(), message_id.into()]).await?.is_some())
+}
+
+/// Whether a session has seen the room.
+pub async fn session_saw<C: ConnectionTrait>(db: &C, session: &str, chat_id: i64) -> Result<bool, Fault> {
+  let sql = r#"SELECT 1 AS "one" FROM "bmo_session_rooms" WHERE "session_id" = $1 AND "chat_id" = $2"#;
+
+  Ok(one(db, sql, vec![session.into(), chat_id.into()]).await?.is_some())
+}
+
+/// A supervisor added to those the room names; one it names already stays as it is.
+pub async fn add_supervisor<C: ConnectionTrait>(
+  db: &C,
+  chat_id: i64,
+  supervisor: &str,
+) -> Result<(), Fault> {
+  run(
+    db,
+    r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+    vec![chat_id.into(), supervisor.into()],
+  )
+  .await
+  .map(drop)
+}
+
 /// The room's latest messages, oldest first in the room's line: by when each was sent, and then by when it was
 /// written down, with the row of the room's record each stands at. A thinking message is none of them.
 pub async fn recent_rows(
@@ -444,17 +479,13 @@ pub async fn recent_messages(
   count: u64,
   via: &str,
 ) -> Result<Vec<Inbound>, Fault> {
-  let rows = all(
-    db,
-    &format!(
-      r#"SELECT * FROM (SELECT * FROM "messages" WHERE "chat_id" = $1 AND {SPOKEN} ORDER BY "sent_at" DESC, "rowid" DESC LIMIT $2) "m"
-         ORDER BY "sent_at", "rowid""#
-    ),
-    vec![chat_id.into(), i64::try_from(count).unwrap_or(i64::MAX).into()],
+  Ok(
+    recent_rows(db, chat_id, count, via)
+      .await?
+      .into_iter()
+      .map(|(_, message)| message)
+      .collect(),
   )
-  .await?;
-
-  Ok(rows.iter().map(|row| inbound_of(row, via)).collect::<Result<_, _>>()?)
 }
 
 /// The room's messages after one, in the room's line: after where that message stands by when it was sent and then

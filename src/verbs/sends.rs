@@ -7,6 +7,10 @@
 //! goes through bmo-chat-client to the chat service the room's road names, or is kept in the room's own record
 //! where the road is that one.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use bmo_chat_client::{
   AlbumItem, ChatCapability, ChatSend, ChatSendRequest, ChatSent, ChatSticker, ChatVoice, ClientFailure,
   FileBody, MessageFile, MissedPicture,
@@ -75,7 +79,11 @@ pub struct Sends {
   receiver: Receiver,
   round_agent: Option<String>,
   via: Option<String>,
+  held: Option<Held>,
 }
+
+/// What is asked right before a send goes, answering why it is held where it is.
+pub type Held = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
 impl Sends {
   pub fn new(receiver: Receiver, round_agent: Option<String>, via: Option<String>) -> Self {
@@ -83,6 +91,24 @@ impl Sends {
       receiver,
       round_agent,
       via,
+      held: None,
+    }
+  }
+
+  /// The same sends, which `held` is asked before anything of them goes.
+  pub fn held_by(self, held: Held) -> Self {
+    Self {
+      held: Some(held),
+      ..self
+    }
+  }
+
+  /// Asked right before a send goes, once all of it is made ready: the refusal of what holds it, where something
+  /// does.
+  pub async fn cleared(&self) -> Result<(), VerbError> {
+    match &self.held {
+      Some(held) => held().await.map_err(VerbError::Refused),
+      None => Ok(()),
     }
   }
 
@@ -131,26 +157,6 @@ impl Sends {
     })
   }
 
-  /// The room's own road for a send of a verb in the road's own voice, whatever road the caller named: where a
-  /// line the room's record could not take must still reach the room.
-  pub async fn room_road(&self, chat_id: i64, verb: &str) -> Result<Going, VerbError> {
-    self.writable(chat_id).await?;
-
-    let Some(road) = self.receiver.roads().answering(chat_id, None).await? else {
-      return Err(VerbError::Refused(no_road(chat_id)));
-    };
-    let facts = self.receiver.roads().facts(&road).await;
-
-    if !facts.can(verb) {
-      return Err(VerbError::Refused(verb_refusal(&facts.label, verb)));
-    }
-
-    Ok(Going {
-      road,
-      speaker: None,
-    })
-  }
-
   /// The verbs the road that answers in a room performs, which says what a document read there may teach.
   pub async fn answering_can(&self, chat_id: i64) -> Result<Vec<String>, VerbError> {
     let Some(road) = self.receiver.roads().sending(chat_id, self.via.as_deref()).await? else {
@@ -164,7 +170,7 @@ impl Sends {
   /// message in the room on a chat service's road is kept in the record too, once the road has answered.
   pub async fn send(&self, going: &Going, request: &ChatSendRequest) -> Result<Sent, NotSent> {
     match going.road {
-      Road::Record => self.kept(going, request).await,
+      Road::Record | Road::Federation => self.kept(going, request).await,
       Road::Service(ref key) => {
         let sent = self.carried(key, going, request).await?;
 
@@ -211,6 +217,7 @@ impl Sends {
       agent: Some(&agent),
       voice,
       line: None,
+      files_follow: !sent_files(&request.send, &sent.missed).is_empty(),
     };
     let kept = self.receiver.speech().kept_carrying(&line, Carried::Send(request.send.clone())).await;
 
@@ -327,13 +334,14 @@ impl Sends {
       .as_ref()
       .map(|speaker| speaker.agent.clone())
       .unwrap_or_else(|| self.receiver.default_answerer());
+    let resends = self.receiver.data_root().resends();
     let acted = match &request.send {
       ChatSend::Reaction { message_id, emoji } => {
         Some((*message_id, record::Act::Reaction { by: &by, emoji }))
       }
       ChatSend::Pin { message_id, on, .. } => Some((*message_id, record::Act::Pin { on: *on })),
       ChatSend::Edit { message_id, text } => Some((*message_id, record::Act::Edit { text })),
-      ChatSend::Delete { message_id } => Some((*message_id, record::Act::Delete)),
+      ChatSend::Delete { message_id } => Some((*message_id, record::Act::Delete { resends: &resends })),
       _ => None,
     };
 
@@ -401,6 +409,7 @@ impl Sends {
       agent: Some(&agent),
       voice: None,
       line: None,
+      files_follow: !sent_files(&request.send, &[]).is_empty(),
     };
     let message_id =
       record::keep(self.receiver.db(), self.receiver.news(), &People::of(&self.receiver), line)
@@ -418,7 +427,7 @@ impl Sends {
     }
 
     // The line reaches the room's other agents as every message filed in it does: a call by name or a reply to
-    // one of their words wakes them there (docs/wake.md, 「Who is woken」).
+    // one of their words wakes them there (docs/wake.md, 「Who reaches the session」).
     if let Err(why) = self.receiver.filed(request.room_id, message_id, Road::Record.key(), room).await {
       eprintln!("chat {}: a send was not handed to the receiver: {why}", request.room_id);
     }
@@ -560,28 +569,6 @@ impl Sends {
   }
 }
 
-/// Whether an agent answers in a room: a room that names it among its awake answerers; for a room that names
-/// nobody, the supervisor its private person owns where one stands, and otherwise the default answerer.
-pub async fn answers(receiver: &Receiver, agent: &str, chat_id: i64) -> bool {
-  let default = wake::agents::default_designated(receiver).await.ok();
-  let named = wake::agents::named_designated(receiver, chat_id, crate::listings::Asked::Send)
-    .await
-    .ok();
-
-  match named.as_deref() {
-    Some([]) => {
-      wake::agents::private_answerer(receiver, chat_id)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|owner| owner.name == agent)
-        || default.as_ref().is_some_and(|default| default.name == agent)
-    }
-    Some(named) => named.iter().any(|one| one.name == agent),
-    None => default.as_ref().is_some_and(|default| default.name == agent),
-  }
-}
-
 /// The one sentence a road refuses a verb with, naming both what was asked and the road.
 pub fn verb_refusal(label: &str, verb: &str) -> String {
   SendRefusal::VerbRefused {
@@ -609,7 +596,8 @@ fn puts_message(send: &ChatSend) -> bool {
 }
 
 /// The files a send handed over as bytes, kept under the record row its message stands as on the road `via`
-/// (docs/room-files.md, 「Message files」), a file the road said did not go left out.
+/// (docs/room-files.md, 「Message files」), a file the road said did not go left out. The line's file state is
+/// settled with them: none once they are kept, `failed` where they could not be.
 pub async fn keep_sent_files(
   receiver: &Receiver,
   via: &str,
@@ -624,11 +612,16 @@ pub async fn keep_sent_files(
   }
 
   let db = receiver.db();
-  let Some(kept) = rows::message(db, request.room_id, message_id, via).await? else {
-    return Ok(());
+  let outcome = match rows::message(db, request.room_id, message_id, via).await {
+    Ok(Some(kept)) => files::keep(db, receiver.data_root(), &kept, &files).await,
+    Ok(None) => return Ok(()),
+    Err(why) => Err(why),
   };
 
-  files::keep(db, receiver.data_root(), &kept, &files).await
+  rows::set_file_state(db, request.room_id, message_id, outcome.is_err().then_some("failed")).await?;
+  receiver.news().publish(&crate::events::message_changed(request.room_id, message_id));
+
+  outcome
 }
 
 /// A send's words as the room's record keeps them, without the name tag its prefix carries where the words the agent

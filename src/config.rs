@@ -23,6 +23,7 @@ use sea_orm::DatabaseConnection;
 use serde::Deserialize;
 
 use crate::data_root::DataRoot;
+use crate::federation::Federation;
 use crate::platform_mode::PlatformMode;
 use crate::receiver::{Deployment, Receiver, Units};
 use crate::roads::Roads;
@@ -73,10 +74,6 @@ pub struct Config {
   /// anyone's is, so a file that still names `owner_room` loads, and the value is read by nothing.
   #[serde(default)]
   pub owner_room: Option<serde::de::IgnoredAny>,
-  /// No room is configured for the owner's notices: a notice goes to the private room of the person it concerns,
-  /// so a file that still names `notices_room` loads, and the value is read by nothing.
-  #[serde(default)]
-  pub notices_room: Option<serde::de::IgnoredAny>,
   pub language: String,
   /// No room tone layer stands any more (docs/boundary-api.md, 「Configuration」): a file that still names `tones`
   /// loads, and the value is read by nothing.
@@ -110,7 +107,8 @@ pub struct Config {
   #[serde(default)]
   pub roads: BTreeMap<String, Peer>,
   /// The console relay's own credential, apart from the receiver's token: the one token the routes that file a
-  /// person's words take (docs/api.md, 「Auth」). Without it no token reaches those routes.
+  /// person's words take (docs/receiver.md, 「Who may call the receiver」). Without it no token reaches those
+  /// routes.
   #[serde(default)]
   pub console: Option<Console>,
   /// The units the receiver calls under its own key as the bearer in place of the token the file gives them, each
@@ -118,6 +116,9 @@ pub struct Config {
   /// `roads.<key>` for a chat service's road. A unit not named is called under its token as before.
   #[serde(default)]
   pub keyed: Vec<String>,
+  /// Where other servers reach this one for a federated room; without it none is joined.
+  #[serde(default)]
+  pub federation: Option<crate::federation::Settings>,
 }
 
 /// The console relay's section of the configuration.
@@ -152,7 +153,20 @@ impl Config {
   pub fn read(path: &Path) -> Result<Self, String> {
     let text = std::fs::read_to_string(path).map_err(|why| format!("{}: {why}", path.display()))?;
 
-    toml::from_str(&text).map_err(|why| format!("{}: {why}", path.display()))
+    let config: Self = toml::from_str(&text).map_err(|why| format!("{}: {why}", path.display()))?;
+    config
+      .server_name()
+      .map_err(|why| format!("{}: federation.address: {why}", path.display()))?;
+
+    Ok(config)
+  }
+
+  /// The name this server goes by among others, where the configuration gives an address for it.
+  pub fn server_name(&self) -> Result<Option<federation::ids::ServerName>, federation::Error> {
+    match &self.federation {
+      Some(settings) => settings.server_name(),
+      None => Ok(None),
+    }
   }
 
   /// The receiver's database, connected.
@@ -366,6 +380,14 @@ impl Config {
 
     receiver.hold_place(place);
 
-    receiver
+    // The address was read once already, as the file was.
+    match (self.server_name(), &self.federation) {
+      (Ok(Some(name)), Some(settings)) => {
+        let folder = self.roots().federation();
+
+        receiver.in_federation(Federation::new(name, settings.private_peers, folder))
+      }
+      _ => receiver,
+    }
   }
 }

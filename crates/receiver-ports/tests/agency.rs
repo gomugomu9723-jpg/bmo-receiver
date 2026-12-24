@@ -4,7 +4,7 @@ use futures_util::StreamExt;
 
 use receiver_ports::agency::{
   Agency, Delivery, Event, FieldRefusal, Forgotten, HttpAgency, Load, NewSupervisor, Output, Removal,
-  RestKind, Run, Said, Scope, SendAsk, SendRoom, Switches, TypedLine,
+  RestKind, Said, Scope, SendAsk, SendRoom, TypedLine,
 };
 use serde_json::json;
 
@@ -23,6 +23,8 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
     "model": "m",
     "place": null,
     "generation": 2,
+    "handoffLost": true,
+    "handoffSkipped": true,
     "context": { "carried": 90_000, "window": 1_000_000 },
     "foldRatio": 0.15,
     "supervisor": "agent-a",
@@ -78,7 +80,6 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
     200,
     json!({ "items": [{ "id": 4, "text": "a line" }], "more": false }),
   );
-  unit.answer("GET /runs/7", 200, json!({ "id": 7, "startedAt": 1_700_000 }));
   unit.answer(
     "GET /runs",
     200,
@@ -114,12 +115,20 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
     round: Some("round:-7:1:1".to_owned()),
     key: Some("round:-7:1:1:-7:1000".to_owned()),
     files: vec!["/data/collected/-7/plan.xlsx".to_owned()],
+    handoff: false,
   };
 
   assert_eq!(agency.send(&send).await.unwrap(), Delivery::Blocked);
+  let closing = SendAsk {
+    handoff: true,
+    ..send.clone()
+  };
+
+  assert_eq!(agency.send(&closing).await.unwrap(), Delivery::Blocked);
   let state = agency.state("agent-a@-7").await.unwrap();
 
   assert_eq!(state.provider.as_deref(), Some("claude-code"));
+  assert!(state.handoff_lost && state.handoff_skipped);
   assert_eq!((state.supervisor.as_deref(), state.role.as_deref()), (Some("agent-a"), None));
   assert_eq!(
     (state.context["carried"].as_i64(), state.context["window"].as_i64(), state.fold_ratio),
@@ -145,12 +154,6 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
     .unwrap();
   assert_eq!(agency.run_log("run-1", Some(3)).await.unwrap()[0]["id"], 4);
   assert_eq!(
-    agency.run(7).await.unwrap(),
-    Some(Run {
-      started_at: 1_700_000
-    })
-  );
-  assert_eq!(
     agency.round_runs("round:-7:1:1").await.unwrap(),
     [9, 8],
     "newest first, as the agency answers"
@@ -160,7 +163,7 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
   assert_eq!(
     unit.took(),
     [
-      call("GET /supervisors", "", None),
+      call("GET /supervisors", "bound=all", None),
       call("GET /roles", "", None),
       call("GET /repositories", "", None),
       call("GET /supervisors/agent-a/road", "", None),
@@ -182,6 +185,20 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
           "files": ["/data/collected/-7/plan.xlsx"],
         }))
       ),
+      call(
+        "POST /sessions/agent-a@-7/messages",
+        "",
+        Some(json!({
+          "prompt": "words",
+          "room": { "chatId": -7 },
+          "answers": [11],
+          "began": 1000,
+          "round": "round:-7:1:1",
+          "key": "round:-7:1:1:-7:1000",
+          "files": ["/data/collected/-7/plan.xlsx"],
+          "handoff": true,
+        }))
+      ),
       call("GET /sessions/agent-a@-7", "", None),
       call("POST /sessions/agent-a@-7/folds", "", Some(json!({}))),
       call("GET /sessions", "", None),
@@ -193,7 +210,6 @@ async fn every_agency_call_goes_out_as_its_document_states_and_its_answer_reads(
         Some(json!({ "url": "http://receiver/agency/hooks/room-title", "token": "t" }))
       ),
       call("GET /log-lines", "run=run-1&after=3", None),
-      call("GET /runs/7", "", None),
       call("GET /runs", "round=round%3A-7%3A1%3A1", None),
       call("PATCH /runs/9", "", Some(json!({ "messageId": 12 }))),
     ]
@@ -347,6 +363,16 @@ async fn a_supervisor_is_added_removed_and_reset_on_the_routes_the_agency_serves
 }
 
 #[tokio::test]
+async fn the_unread_pushed_words_are_read_by_their_numbers() {
+  let unit = StandIn::start().await;
+  let agency = HttpAgency::new(&unit.peer("t"));
+
+  unit.answer("GET /sessions/agent-a@-7/words", 200, json!({ "run": "r-1", "unread": [41, 43] }));
+
+  assert_eq!(agency.unread("agent-a@-7").await.unwrap(), [41, 43]);
+}
+
+#[tokio::test]
 async fn words_pushed_into_a_working_send_read_each_answer_the_agency_gives() {
   let unit = StandIn::start().await;
   let agency = HttpAgency::new(&unit.peer("t"));
@@ -357,7 +383,7 @@ async fn words_pushed_into_a_working_send_read_each_answer_the_agency_gives() {
   {
     unit.answer("POST /sessions/agent-a@-7/words", 201, json!({ "words": "more words", "said": said }));
 
-    assert_eq!(agency.push("agent-a@-7", "more words", &files).await.unwrap(), read);
+    assert_eq!(agency.push("agent-a@-7", "more words", &files, &[41, 43], true).await.unwrap(), read);
   }
 
   unit.answer(
@@ -367,7 +393,7 @@ async fn words_pushed_into_a_working_send_read_each_answer_the_agency_gives() {
   );
 
   assert_eq!(
-    agency.push("agent-a@-7", "more words", &[]).await.unwrap_err().code(),
+    agency.push("agent-a@-7", "more words", &[], &[], false).await.unwrap_err().code(),
     Some("unknown-session")
   );
   assert_eq!(
@@ -375,7 +401,9 @@ async fn words_pushed_into_a_working_send_read_each_answer_the_agency_gives() {
     call(
       "POST /sessions/agent-a@-7/words",
       "",
-      Some(json!({ "words": "more words", "files": ["/data/collected/-7/plan.xlsx"] }))
+      Some(
+        json!({ "words": "more words", "files": ["/data/collected/-7/plan.xlsx"], "answers": [41, 43], "now": true })
+      )
     )
   );
 }
@@ -421,25 +449,7 @@ async fn a_passed_rest_reads_its_empty_answer_and_a_road_for_no_supervisor_is_re
 }
 
 #[tokio::test]
-async fn a_run_reads_the_moment_it_began_and_one_the_agency_holds_none_of_reads_as_none() {
-  let unit = StandIn::start().await;
-  let agency = HttpAgency::new(&unit.peer("t"));
-
-  unit.answer("GET /runs/7", 200, json!({ "id": 7, "agentName": "agent-a", "startedAt": 1_700_000 }));
-  unit.answer("GET /runs/8", 404, json!({ "error": "No run is numbered 8." }));
-
-  assert_eq!(
-    agency.run(7).await.unwrap(),
-    Some(Run {
-      started_at: 1_700_000
-    })
-  );
-  assert_eq!(agency.run(8).await.unwrap(), None);
-  assert_eq!(unit.took(), [call("GET /runs/7", "", None), call("GET /runs/8", "", None)]);
-}
-
-#[tokio::test]
-async fn a_sessions_loads_are_read_kept_whole_and_forgotten_by_its_id() {
+async fn a_sessions_loads_are_read_whole_and_forgotten_by_its_id() {
   let unit = StandIn::start().await;
   let agency = HttpAgency::new(&unit.peer("t"));
   let load = |path: &str, version: &str| Load {
@@ -450,23 +460,17 @@ async fn a_sessions_loads_are_read_kept_whole_and_forgotten_by_its_id() {
     json!([{ "path": "docs/a.md", "version": "v1" }, { "path": "room-context/-7", "version": "f" }]);
 
   unit.answer("GET /session-loads/s-1", 200, json!({ "sessionId": "s-1", "documents": documents }));
-  unit.answer("PUT /session-loads/s-1", 200, json!({ "sessionId": "s-1", "documents": documents }));
   unit.answer_empty("DELETE /session-loads/s-1", 204);
 
   let loads = agency.loads("s-1").await.unwrap();
 
   assert_eq!(loads, [load("docs/a.md", "v1"), load("room-context/-7", "f")]);
 
-  agency.keep_loads("s-1", &loads).await.unwrap();
   agency.forget_loads("s-1").await.unwrap();
 
   assert_eq!(
     unit.took(),
-    [
-      call("GET /session-loads/s-1", "", None),
-      call("PUT /session-loads/s-1", "", Some(json!({ "documents": documents }))),
-      call("DELETE /session-loads/s-1", "", None),
-    ]
+    [call("GET /session-loads/s-1", "", None), call("DELETE /session-loads/s-1", "", None),]
   );
 }
 
@@ -520,6 +524,7 @@ async fn the_runs_open_and_the_jobs_running_are_read_off_the_live_lists_newest_f
     [
       RunningJob {
         id: 906_425,
+        holder_name: None,
         role_name: Some("worker".to_owned()),
         repository_name: Some("repo-a".to_owned()),
         worker_name: Some("repo-a-w2".to_owned()),
@@ -528,6 +533,7 @@ async fn the_runs_open_and_the_jobs_running_are_read_off_the_live_lists_newest_f
       },
       RunningJob {
         id: 906_426,
+        holder_name: None,
         role_name: Some("builder".to_owned()),
         repository_name: None,
         worker_name: Some("gone-w1".to_owned()),
@@ -777,58 +783,6 @@ async fn the_sessions_listed_read_each_scope_the_agency_names() {
     ["agent", "room", "own-room", "role", "conversation"]
   );
   assert_eq!(Scope::OwnRoom { room: -5 }.room(), Some(-5), "an own room's scope names its room");
-}
-
-// "a switch its settings do not say, a supervisor the agency does not know ... reads as on"
-#[tokio::test]
-async fn a_supervisor_s_switches_are_read_off_its_settings_each_on_where_they_do_not_say_it() {
-  let unit = StandIn::start().await;
-  let agency = HttpAgency::new(&unit.peer("t"));
-  let on = Switches {
-    brain_on: true,
-    reference_on: true,
-  };
-
-  unit.answer(
-    "GET /supervisors/agent-a/settings",
-    200,
-    json!({ "name": "agent-a", "settings": { "brainOn": true, "referenceOn": false } }),
-  );
-  unit.answer(
-    "GET /supervisors/agent-b/settings",
-    200,
-    json!({ "name": "agent-b", "settings": { "brainOn": false } }),
-  );
-  unit.answer("GET /supervisors/agent-c/settings", 200, json!({ "name": "agent-c", "settings": {} }));
-  unit.answer(
-    "GET /supervisors/no-agent/settings",
-    404,
-    json!({ "code": "not-found", "error": "No supervisor is named no-agent." }),
-  );
-
-  let reference_off = agency.switches("agent-a").await.unwrap();
-
-  assert_eq!(
-    reference_off,
-    Switches {
-      brain_on: true,
-      reference_on: false
-    }
-  );
-  assert!(
-    !reference_off.brain_reaches(),
-    "the reference off closes the brain as the brain off does"
-  );
-  assert_eq!(
-    agency.switches("agent-b").await.unwrap(),
-    Switches {
-      brain_on: false,
-      reference_on: true
-    }
-  );
-  assert_eq!(agency.switches("agent-c").await.unwrap(), on, "a field not answered reads as on");
-  assert_eq!(agency.switches("no-agent").await.unwrap(), on, "a supervisor not known reads as on");
-  assert!(on.brain_reaches());
 }
 
 #[tokio::test]

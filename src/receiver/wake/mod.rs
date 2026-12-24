@@ -10,11 +10,16 @@ pub mod question;
 pub mod rest;
 pub mod standing;
 
+use std::cmp::Reverse;
+
 use futures_util::future::BoxFuture;
 
+use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::wake::WAKE;
 
 use super::{How, Inbound, NotReceived, Receiver, Room, Wake, rows};
+use crate::answer_watches;
+use crate::chat::shape::line_sender;
 use crate::roads::{Road, providers};
 use agents::{Designated, group_room, holds_own, owned_by, room_designated, window_until};
 use rest::{resting, road_answers};
@@ -26,13 +31,16 @@ pub struct Basis<'a> {
   by_agent: bool,
 }
 
-/// Why a message wakes one designated agent: it is called, answered, alone in the room, or inside its window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why a message wakes one designated agent: it is called, answered, alone in the room, inside its window, or
+/// from a sender it keeps an answer watch on.
+// Declared in the order one ground outranks another where one agent alone takes a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Ground {
   Called,
   Answered,
   Alone,
   Window,
+  Watched,
 }
 
 impl Ground {
@@ -141,12 +149,20 @@ pub async fn woken_on(
   }
 
   // The owner's private chat is gated like any room: his words wait for the rest to lift rather than going into a
-  // round that could only fail (docs/receiver.md, 「What it carries」).
+  // round that could only fail (docs/receiver.md, 「Where it stands」).
   let rest_gated = resting(receiver).await?;
   let (agents, alone) = room_designated(receiver, chat_id, room, crate::listings::Asked::Wake).await?;
   let mut kept_out = KeptOut::default();
+  let own = called_own(receiver, inbound, room, &agents, basis).await?;
+  let taker = sole_taker(receiver, inbound, &agents, own.as_ref(), alone, basis, now).await?;
+  let passed_over = |name: &str| taker.as_deref().is_some_and(|taker| taker != name);
 
   for agent in &agents {
+    if passed_over(&agent.name) {
+      kept_out.say(&agent.name, "another agent takes the message");
+      continue;
+    }
+
     let ground = match weigh(receiver, agent, inbound, alone, basis, now).await? {
       Weighed::Woken(ground) => ground,
       Weighed::Own => {
@@ -154,7 +170,10 @@ pub async fn woken_on(
         continue;
       }
       Weighed::Unwoken => {
-        kept_out.say(&agent.name, "no call, no reply to its words and its window closed");
+        kept_out.say(
+          &agent.name,
+          "no call, no reply to its words, its window closed and no answer watch on its sender",
+        );
         continue;
       }
       Weighed::Barred(why) => {
@@ -184,7 +203,7 @@ pub async fn woken_on(
     kept_out.handed(&agent.name, handed);
   }
 
-  if let Some(own) = called_own(receiver, inbound, room, &agents, basis).await? {
+  if let Some(own) = own.filter(|own| !passed_over(&own.name)) {
     if let Some(why) = barred(receiver, &own, inbound).await {
       kept_out.say(&own.name, &why);
     } else {
@@ -199,6 +218,65 @@ pub async fn woken_on(
   }
 
   Ok(())
+}
+
+/// The one agent that takes a message in a room a supervisor of one room answers, so two never answer the same
+/// words: of those a ground holds for, the first called, then the one replied to, then the one whose window opened
+/// last, then one watching its sender. An agent's line is weighed with its writer among them, and where the writer
+/// comes first it wakes nobody. None where the room is no such room, so every agent is weighed on its own, and
+/// where no ground holds for any.
+async fn sole_taker(
+  receiver: &Receiver,
+  inbound: &Inbound,
+  agents: &[Designated],
+  own: Option<&Designated>,
+  alone: bool,
+  basis: &Basis<'_>,
+  now: i64,
+) -> Result<Option<String>, NotReceived> {
+  if !agents.iter().any(|agent| agent.bound_room.is_some()) {
+    return Ok(None);
+  }
+
+  let writer = rows::kept_agent(receiver.db(), inbound.chat_id, inbound.message_id).await?;
+  let mut ranked = Vec::new();
+
+  for agent in agents.iter().chain(own) {
+    // The writer's own name in its own line calls nobody.
+    let words = if writer.as_deref() == Some(&agent.name) { "" } else { basis.text };
+    let heard = Basis {
+      text: words,
+      by_agent: basis.by_agent,
+    };
+    // A person's own supervisor called into the room is here by that call alone.
+    let ground = if own.is_some_and(|own| own.name == agent.name) {
+      Some(Ground::Called)
+    } else {
+      ground_of(receiver, agent, inbound, alone, &heard, now).await?
+    };
+    let Some(ground) = ground else { continue };
+
+    if barred(receiver, agent, inbound).await.is_some() {
+      continue;
+    }
+
+    let called = match ground {
+      Ground::Called => agent.called_at(words).map(|(at, length)| (at, Reverse(length))),
+      _ => None,
+    };
+    let opened = match ground {
+      Ground::Window => {
+        let length = agent.window_seconds.unwrap_or(CHAT_ROUND.conversation.window_seconds);
+
+        window_until(receiver.db(), inbound.chat_id, &agent.name).await? - length * 1_000
+      }
+      _ => 0,
+    };
+
+    ranked.push((ground, called, Reverse(opened), agent.name.clone()));
+  }
+
+  Ok(ranked.into_iter().min().map(|(.., name)| name))
 }
 
 /// Whether a message is a word owed an answer, so its waking nobody is said: not one an agent filed, nor
@@ -342,18 +420,19 @@ pub async fn wakes(
   };
 
   let words = rows::wake_words(receiver.db(), inbound.chat_id, inbound.message_id, &inbound.text).await?;
-  let weighed = weigh(
-    receiver,
-    agent,
-    inbound,
-    alone,
-    &Basis {
-      text: &words,
-      by_agent: false,
-    },
-    crate::now_ms(),
-  )
-  .await?;
+  let basis = Basis {
+    text: &words,
+    by_agent: false,
+  };
+  let now = crate::now_ms();
+  let own = called_own(receiver, inbound, room, &agents, &basis).await?;
+  let taker = sole_taker(receiver, inbound, &agents, own.as_ref(), alone, &basis, now).await?;
+
+  if taker.is_some_and(|taker| taker != agent.name) {
+    return Ok(false);
+  }
+
+  let weighed = weigh(receiver, agent, inbound, alone, &basis, now).await?;
 
   Ok(matches!(weighed, Weighed::Woken(_)))
 }
@@ -445,37 +524,63 @@ async fn grounded(
   basis: &Basis<'_>,
   now: i64,
 ) -> Result<Weighed, NotReceived> {
-  let archive = receiver.db();
-
   // Its own words are those the record keeps as its: whose a kept line is, the row's agent says, and in a room
   // read through a person's account the person's words and the agent's stand under one and the same number
   // (docs/wake.md, 「Who reaches the session」).
-  if holds_own(archive, inbound.chat_id, inbound.message_id, &agent.name).await? {
+  if holds_own(receiver.db(), inbound.chat_id, inbound.message_id, &agent.name).await? {
     return Ok(Weighed::Own);
   }
 
+  Ok(
+    ground_of(receiver, agent, inbound, alone, basis, now)
+      .await?
+      .map_or(Weighed::Unwoken, Weighed::Woken),
+  )
+}
+
+// The first ground that holds for a message to wake an agent, whoever wrote it.
+async fn ground_of(
+  receiver: &Receiver,
+  agent: &Designated,
+  inbound: &Inbound,
+  alone: bool,
+  basis: &Basis<'_>,
+  now: i64,
+) -> Result<Option<Ground>, NotReceived> {
+  let archive = receiver.db();
+
   if agent.called_by(basis.text) {
-    return Ok(Weighed::Woken(Ground::Called));
+    return Ok(Some(Ground::Called));
   }
 
   // A reply reaches the agent whose words the row it answers holds, never whoever its number says.
   if let Some(replied) = inbound.reply_to_message_id
     && holds_own(archive, inbound.chat_id, replied, &agent.name).await?
   {
-    return Ok(Weighed::Woken(Ground::Answered));
+    return Ok(Some(Ground::Answered));
   }
 
   // A private chat needs no name for a person's words alone, so two agents answering it do not wake each other on
   // every answer.
   if alone && !basis.by_agent {
-    return Ok(Weighed::Woken(Ground::Alone));
+    return Ok(Some(Ground::Alone));
   }
 
   if window_until(archive, inbound.chat_id, &agent.name).await? > now {
-    return Ok(Weighed::Woken(Ground::Window));
+    return Ok(Some(Ground::Window));
   }
 
-  Ok(Weighed::Unwoken)
+  let watches = answer_watches::on(archive, inbound.chat_id, &agent.name).await?;
+
+  if !watches.is_empty() {
+    let sender = line_sender(receiver, inbound).await;
+
+    if watches.iter().any(|watch| watch.person == sender) {
+      return Ok(Some(Ground::Watched));
+    }
+  }
+
+  Ok(None)
 }
 
 /// The files a person posted just before words of theirs that woke the default answerer, which woke nobody
@@ -498,9 +603,12 @@ async fn files_leading_up(
     .position(|one| one.message_id == inbound.message_id)
     .map_or(&earlier[..], |at| &earlier[..at]);
   let mut files = Vec::new();
+  // The sound of a part said in a live talk is its own words, handed once, so it leads up to no later words.
+  let spoken = crate::chat::live::live_lines(archive, inbound.chat_id, before).await?;
 
   for one in before {
-    let leads = one.sender_id == Some(sender)
+    let leads = !spoken.contains(&one.message_id)
+      && one.sender_id == Some(sender)
       && one.message_id != inbound.message_id
       && (inbound.sent_at - WAKE.file_lead_seconds * 1_000..=inbound.sent_at).contains(&one.sent_at);
 

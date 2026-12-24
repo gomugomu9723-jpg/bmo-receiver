@@ -1,25 +1,19 @@
 //! Words handed to the room's supervisor (docs/messages.md, 「Words handed to the room's supervisor」): a send
-//! holding words asked in its agent's own round goes straight into the room its round works in only; words for any
-//! other room — even one the same agent answers — are handed to that room's supervisor, and a send holding no
-//! words goes out in the round; every other — a command at a shell outside any round, an agent outside its round,
-//! a job, a spoken talk — is queued as an order for the room's supervisor, and nothing reaches the room on that
-//! call.
+//! holding words asked in its agent's own round goes straight into the room its round works in or any other room
+//! the agent answers, and a send holding no words goes out in the round; every other — words for another
+//! supervisor's room, a command at a shell outside any round, an agent outside its round, a job, a spoken talk —
+//! is queued as an order for the room's supervisor, and nothing reaches the room on that call.
 
 use std::sync::Arc;
 
-use axum::{
-  Router,
-  body::{Body, to_bytes},
-  extract::Request,
-  http::StatusCode,
-};
+use axum::{Router, http::StatusCode};
 use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tower::ServiceExt;
 
 use crate::integration::common::Scratch;
 use crate::integration::common::alone::alone;
+use crate::integration::common::helpers::asked;
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, SENDER, StandInChat, Standing, registration, standing,
 };
@@ -60,18 +54,6 @@ async fn stood_answering(also_answered: &[i64]) -> (Scratch, Router, Arc<StandIn
   let port = routes(standing.receiver.clone(), TOKEN);
 
   (scratch, port, road, standing, data)
-}
-
-async fn asked(port: &Router, path: &str, body: Value) -> (StatusCode, Value) {
-  let request = Request::post(path)
-    .header("authorization", format!("Bearer {TOKEN}"))
-    .body(Body::from(body.to_string()))
-    .unwrap();
-  let answer = port.clone().oneshot(request).await.unwrap();
-  let status = answer.status();
-  let written = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-
-  (status, serde_json::from_slice(&written).unwrap_or(Value::Null))
 }
 
 fn say(asker: Value, text: &str) -> Value {
@@ -131,6 +113,7 @@ async fn a_say_a_command_asks_outside_any_round_becomes_an_order_for_the_rooms_s
       text: "The build is green.".to_owned(),
       reply: false,
       reply_to: None,
+      as_is: vec![],
     }),
   })
   .unwrap();
@@ -201,33 +184,22 @@ async fn words_asked_in_a_round_into_another_room_are_handed_to_that_rooms_super
 }
 
 #[tokio::test]
-async fn words_asked_in_a_round_for_another_room_the_same_agent_answers_are_handed_to_its_own_session() {
-  let (scratch, port, road, standing, _data) = stood_answering(&[OTHER]).await;
+async fn words_asked_in_a_round_for_another_room_the_same_agent_answers_go_straight_there() {
+  let (scratch, port, _road, standing, _data) = stood_answering(&[OTHER]).await;
   let round = json!({ "room": OTHER, "agentName": AGENT, "by": format!("chat:{ROOM}") });
 
-  let (status, answer) = asked(&port, "/sends", say(round, "Take the Saturday plan and tell him.")).await;
+  let (status, answer) = asked(&port, "/sends", say(round, "The plan for Saturday stands.")).await;
 
   assert_eq!(status, StatusCode::OK, "{answer:?}");
+  assert_eq!(answer["handed"], Value::Null, "{answer:?}");
   assert_eq!(answer["refusal"], Value::Null, "{answer:?}");
-  assert!(
-    answer["handed"].as_i64().is_some(),
-    "the same agent answering both rooms sends nothing straight: {answer:?}"
-  );
-  assert!(road.sent().is_empty(), "nothing went out on the road");
-  assert!(standing.taken.says().is_empty(), "the words did not go straight into the other room");
+  assert!(orders(&scratch).await.is_empty(), "nothing was handed");
 
-  let orders = orders(&scratch).await;
+  let says = standing.taken.says();
 
-  assert_eq!(orders.len(), 1, "{orders:?}");
-
-  let (agent, room, sort, text) = &orders[0];
-
-  assert_eq!((agent.as_str(), *room, sort.as_str()), (AGENT, OTHER, "handed"), "{orders:?}");
-  assert!(
-    text.contains(&format!("{AGENT}, from its round in chat {ROOM}")),
-    "the order names the room the round worked in: {text}"
-  );
-  assert!(text.contains("a line: Take the Saturday plan and tell him."), "{text}");
+  assert_eq!(says.len(), 1, "{says:?}");
+  assert_eq!((says[0].agent.as_str(), says[0].round_chat, says[0].chat_id), (AGENT, ROOM, OTHER));
+  assert_eq!(says[0].words, "The plan for Saturday stands.", "{says:?}");
 }
 
 #[tokio::test]

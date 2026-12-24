@@ -43,7 +43,7 @@ flowchart TD
     its room's conversation on the tick and at once where a row was queued, cold wakes paced, the rows that ride
     a round handed to it as it starts, and, as the receiver starts, every row a stopped round left handed and
     unsettled made pending again;
-  - the restart (`docs/voiced-notices.md`, 「Deploy and restart」): a rest lifted past its end, the words it held
+  - the restart (`docs/voiced-notices.md`, 「What each path says」): a rest lifted past its end, the words it held
     in every room, the owner's private chat among them, answered after it as a backlog (`docs/messages.md`,
     「Backlog」), and the owner told where it was a limit's rest; and, as the receiver
     starts, the owner's back notice with the deployment's unit, commit, subject, item and what it cut, then the
@@ -203,6 +203,11 @@ flowchart TD
     kept: it is answered as held, kept no second time and wakes nobody. A send the provider answered no number for
     stands from its tagged echo on under the number the echo carries, so an edit, a deletion, a pin or a reaction of
     that message reaches it there.
+  - A provider may hand an echo over before the send has answered with its number. A line that could be such an
+    echo, one of the agent's own or one holding the words of a send still on its way, waits for the number
+    (`roads.toml`, `[echo]`); any other line is taken at once. A copy kept because the send outlasted the wait is
+    folded into the message once both stand: what names the copy names the message, the copy goes, and nothing is
+    asked of the provider.
   - A message a provider hands over that answers its copy of a message kept under another number, by the number
     the provider gave the copy, answers the kept message: it is kept naming the number the room keeps that message
     under, and is read, woken on and carried on as a reply to it.
@@ -211,7 +216,7 @@ flowchart TD
     `message-changed`, and the message is answered with it (`docs/api.md`, 「Messages」), so whoever wrote it reads
     that it did not go and why. So is a message of a room no road of which carries words. A message a chat service
     handed over went where its writer wrote it, so a further service that does not take it is said in the journal
-    alone.
+    alone. A console account's message that did not go is sent again (「Sending again」).
 - **A chosen list rules both directions.** A message a chat service hands over for a room whose chosen list does
   not name that service is not taken: it is not kept, wakes nobody and is not answered, and the journal says so
   once for the room and the service. Nothing of the room goes out on a chat service the list does not name: no
@@ -235,6 +240,33 @@ flowchart TD
 - **A list set on a room never added rules from then on:** a messenger taken off it has its messages for the room
   no longer taken and is sent nothing of it, and one put back has its messages taken again and every message kept
   from then on carried to it. Nothing else of the room changes, its record and its registration among them.
+
+## Sending again
+
+A console account's message said on this side is sent again where a chat service does not take it. Nothing else
+is: not an agent's words, a federated room's copy or a message a chat service handed over.
+
+- **Kept before it goes.** Before the first try each chat service of the room has a row on the message
+  (`message_undelivered`) holding what is to go, its files linked or copied under `resends/`, since a form's files
+  go with the request. The row goes where the message went, and no reader is told of a first try still out.
+- **What a try came to** is one of three. *Certainly not sent*: the service could not be connected to, answered
+  `not-ready`, or what the receiver needed before sending could not be read. *Refused*: any other refusal. *Unknown*:
+  `failed`, `upstream-failed`, an answer with no code or one that does not read, or a connection that broke.
+- **Only what certainly did not go is tried by itself**, after each of the waits of `policy/resends.toml` in turn;
+  after the last, and on a refusal or an unknown, the row is `held` for its writer. `account-unavailable` is a
+  refusal: a try on an account signed out would have the service ask for its login again.
+- **In order.** The messages of one account waiting for one messenger of one room go in the order they were said,
+  a new one stands behind them, and a try that certainly did not go stops the rest. The waits are each message's own.
+- **The same send.** A try uses the delivery row, and so the tag, of the first, and a part that went is not sent
+  again. A later try says the words the message was edited to; a deleted message is not sent, and an archived
+  room's is held. Where the room's chosen list no longer names the messenger, the row goes.
+- **Heard back.** A send that comes back under its tag went: with nothing left to send the row goes, and of files
+  any part never started is sent.
+- **Asked for.** `POST /rooms/{roomId}/messages/{messageId}/resends` tries the writer's held rows again. Where the
+  try before got no answer, only a service that knows a send again by its tag keeps it from arriving twice.
+- **Over a stop.** A stopping service takes up no new try and waits for those under way. At the next start, before
+  it answers, a row left `sending` is held where one of its sends may have gone and waits otherwise, and a folder no
+  row names is removed.
 
 ## A person's messenger account
 
@@ -373,8 +405,7 @@ flowchart TD
   receiver configured with none lets no request in under it, on its own routes, the chat services' hand-over
   routes and the warmer's hook alike.
 - **The calls:** `POST /relations/check {subject, relation, object}` answering `{allowed}`, `POST
-  /relations/checks {checks}` answering `{allowed}` in the same order, `POST /relations/subjects {relation,
-  object}` answering the `{subjects}` holding that relation, and `PUT` or `DELETE /relations` with one tuple. A
+  /relations/subjects {relation, object}` answering the `{subjects}` holding that relation, and `PUT` or `DELETE /relations` with one tuple. A
   subject is `user:<account>` or `unit:<unit>`.
 - **The objects asked about:** `receiver/room:<chat>` for a room, `agency/supervisor:<name>` and
   `agency/agent:<name>` for what the agency registers, and `receiver/person:<account>` for a person. An act on one
@@ -522,8 +553,8 @@ flowchart TD
   with its contacts,** and the receiver holds the room from then on (`docs/api.md`, 「Rooms」). Each choice is
   offered by what the service declares, asked afresh each time:
   - the rooms offered are the list of a service that declares `roomList`, relayed page by page as it answers it,
-    each marked `held` where the receiver already holds it: its own, one it keeps a title or a message of, or one
-    added. Whether a room is held is the receiver's own record, never the service's (bmo-chat's
+    each marked `held` where the receiver already holds it: one added, one it keeps a message of, or one kept as
+    an account's private room; a title alone is not held. Whether a room is held is the receiver's own record, never the service's (bmo-chat's
     `docs/contract.md`, 「The rooms of the account」);
   - the contacts offered are the list of a service that declares `contactList`, relayed the same way, each with
     the one-to-one the service's account already has with it, marked held as a room is. A one-to-one is started
@@ -547,8 +578,13 @@ flowchart TD
   read through where it names none.
 - **Adding keeps the room on the service and the record:** the room's title and its list of providers set to the
   service it was chosen on and the room's record (「A room's chat providers」 above), so every message said in it
-  stands in the archive. A room the service does not say is its own, and a room already added, are refused, and
-  nothing is written.
+  stands in the archive. A room the service does not say is its own, and a room already added that the adding account is a member of, are
+  refused, and nothing is written.
+- **A room already added is added again by an account that is no member of it,** where the room is shared and the
+  account owns it, or the room stands on the account's own messenger account: a conversation started with
+  `accountId` the adding account's own, or a room the service lists in that account's rooms. Otherwise it is refused
+  `room-added`. The adding account is let in as any addition lets it in, and the room's title, providers and
+  adder stay as they were.
 - **An added room is answered by the one rule every room is:** it stands on the console's room list, so its words
   wake its agents on the grounds `docs/wake.md` gives, and each agent answers in its own account where that is in
   the room and in the owner's account where it is not (「A room's chat providers」). A room that is to be kept
@@ -640,8 +676,9 @@ flowchart TD
     says why — `partly` where the message went without some of them, the service's own code where it took nothing —
     and the service's sentence is kept for the log beside them, never shown. A screen words the names and sizes in
     its own language. A send that failed
-    among several is never made again behind the answer it was given: what went stands, and only the refusal is
-    written.
+    among several of an agent's message is never made again behind the answer it was given: what went stands, and
+    only the refusal is written. Of a console account's message the sends that did not go are sent again, and those
+    alone (「Sending again」).
   - A voice note is the same form with `voice`: one sound file, kept as a message under the voice word and the
     caption beside it, and handed to the room's other providers as a voice message with that caption. The
     console records it; no reading of it is made, so what it says stands only in the recording. A call with
@@ -651,7 +688,7 @@ flowchart TD
 
 The console comes first and a provider only supplies chat and connects it; in the console a person is their
 account (`STRUCTURE.md`, 「Accounts, companies and units」). The console server acts for the accounts and calls the
-receiver under the console's own token, the one that alone files a person's words (`docs/api.md`, 「Auth」); the
+receiver under the console's own token, the one that alone files a person's words (`docs/receiver.md`, 「Who may call the receiver」); the
 receiver judges no right of an account, which the console asks the web unit before it calls, but it holds the rules
 below whoever calls.
 
@@ -690,13 +727,14 @@ flowchart TD
 - **A room's members are accounts.** In a room on the record alone they are the accounts let into it; in a room a
   chat service carries they are those beside the people the service lists, whom the console links to accounts
   itself. An account is let in by another (`by`), and goes out by itself or is taken out; each of those writes a
-  line into the room saying who did what to whom, a fixed line the room's members all read (`docs/voiced-notices.md`,
-  「Lines that stay fixed」). Several accounts let in by one call write one line naming them all, and so do the
+  line into the room's record saying who did what to whom, a fixed line the room's members all read and no chat
+  service is sent (`docs/voiced-notices.md`, 「Lines that stay fixed」). Several accounts let in by one call write one line naming them all, and so do the
   members of an organisation unit let in together: the unit's members are read from the web unit's organisation
   as they stand at that moment, each is let in as an account is, and the room keeps no link to the unit, so a
   person who joins the unit later is not let in by it and one who leaves it stays a member. A member taken out is no longer listed and no longer reads the room through its
   membership. An agent room opened by an account (`POST /rooms`, `openedBy`) has that account as its first member,
-  let in by itself and with no line.
+  let in by itself and with no line, and so is the account that adds a room on a chat service where the room is
+  shared: it stands in the room's list at once, goes out as any member does, and is let in again by adding the room.
 - **A member's rights over the room's people stand beside its membership** (`room_grants`, `docs/store.md`): whether
   it may let a person in and take a member out, each a switch a manager sets. Being a member grants neither; a room
   is let into and cleared of members by the rule the web unit's entry check applies, and these rights are the
@@ -839,6 +877,7 @@ and `external` otherwise.
   - the typing marks that stand and the presence known in the rooms (「Typing and presence」 below), after the
     replay, the picture and the rounds that work, each as `event: bot` with no id, so a screen opened late shows
     who is writing now and who is reachable;
+  - the loops that run, as the present typing marks are;
   - `: ping` every fifteen seconds;
   - `event: stopping` with no id when the receiver stops on purpose, after which the stream ends. The signal
     tells every stream at once and the serve lets go only after them, so a stop never waits out a stream that
@@ -857,6 +896,18 @@ and `external` otherwise.
 - **A typing mark and a presence are told and never replayed.** They go to every listener as they come, with no
   id and outside the ring, so a burst of them never pushes a room's messages out of what a screen picks up again,
   and a mark that ended is never handed again as news; what stands of them is handed on opening instead.
+- **A supervisor's loop is told to every room it answers, as `loop`.** Each send of a lane's session, a handoff's
+  and a typed line's among them, holds the lane's loop, told on as the first begins and off as the last ends, again
+  at once where what it does changes, and at most once a gap where its tokens alone moved. The main lane tells the
+  rooms its supervisor answers that keep no program of their own, an own room's lane that room alone. Every room
+  hears the state and the tokens written; outside `work`, no room hears another room's number. `here` turns false in a room while
+  the lane works elsewhere or another room's words went into its send, as a handoff's send always reads.
+- **The work itself, `work`, goes to a room that may see it:** its progress line and the calls it is at, sent while
+  `here` is true or `alone` is. `alone` says the room holds the person the supervisor serves and the supervisor,
+  no one else: that account's private room, or a room the record holds alone with that account its one member, one
+  supervisor at most and no other person's words. It starts false, is read for each loop, and is withdrawn as soon
+  as the room's people or providers change, until read again; what cannot be read leaves it false. A typed line's
+  loop is read off its open blocks alone and has no work.
 - **The picture (`GET /live`) is drawn of what the receiver runs itself:** the chat rounds of every agent's conversations,
   the rooms whose session it is folding and the message each room queued for a round, the picture going
   out again as each of them begins, moves or ends. A round names the messages of its own room it read and, as
@@ -891,7 +942,7 @@ and `external` otherwise.
     record is filed as lines of a kind — a thinking block, words, a call, a call's result — each holding its words,
     and beside them, in its metadata, the request its message answers: that request's id and the usage the
     provider stated for it (the agency's `docs/api.md`, 「log-lines」). A thinking line puts the round at thinking and words at writing; a call puts it at the tool the
-    line names and stands in the picture's actions, the words held before it becoming progress lines; a result
+    line names and stands in the picture's actions, the words held before it becoming the progress line; a result
     settles the call it answers. What the round thought and wrote is counted by estimate, from those lines'
     length, and reaches at least what the requests the lines name measured as their output. How full the
     session stands is the latest request's input, read and written cache together, and what
@@ -911,26 +962,32 @@ and `external` otherwise.
   The log is read as each of the round's events comes and once every look the pushing policy sets
   (`chat-round.toml`, `[pushing]`), so what the run writes reaches the picture within that look.
 - **A round's picture goes out only where it changed.** One whose drawn part changed (its phase, its tool, its
-  actions and how many were dropped, its progress lines and its thinking) goes out at once; one whose counts
+  actions and how many were dropped, its progress line and its thinking) goes out at once; one whose counts
   alone moved (the tokens, the request and its spend) goes out at most once the progress gap
   (`chat-round.toml`, `[progress]`) after the last that went out; one the screens were told already is never told
   again, however long the round works or waits. A screen that connects later is handed the round's present picture
   on connect, as the stream's frames above say. A look whose read fails leaves the picture as it stands until the next; a read an
   event called for that fails ends the round as a fault.
-- **A round's progress lines are the words it writes and then goes on working,** shown in the room while the round
-  works and no part of its message. A text block the round writes is held until a call of the same round follows it,
-  which makes it a progress line: in an agent's own road a `tool_use` block after the text block, in the same line
-  or a later one, and in a rollout a `function_call` or `custom_tool_call` item after an assistant `message` item.
-  What the round writes last, with no call after it, is its answer and never a progress line, and so is what a round
-  of the program wrote before words handed over opened the next — the round's next instruction, words pushed
-  in — since those words close the round before them. A failed request's text is none, and thinking never is one; a
-  pane program's record carries no text, so its rounds have none. The
-  picture carries the last three as `said`, oldest first, each `{text, before}`: `text` is the line as it was
-  written, its whitespace run together into one line and cut at 240 characters with an ellipsis; `before` is how
-  many actions the round had made when the call
-  it led to was made, those dropped off the front of `actions` counted, so the line stands just before the action
-  of that number, the kept action at place `i` being number `droppedActions + i`. The picture keeps nothing after
-  the round; the run's lines stay in the agency's log under the runs a message names, where they are read again.
+- **A round's progress line is the words it writes and then goes on working,** shown in the room while the round
+  works and no part of its message: the line of the step the round is on, and only that one. A text block the round
+  writes is held until a call of the same round follows it, which makes it the progress line: in an agent's own road
+  a `tool_use` block after the text block, in the same line or a later one, and in a rollout a `function_call` or
+  `custom_tool_call` item after an assistant `message` item. What the round writes last, with no call after it, is
+  its answer and never a progress line, and so is what a round of the program wrote before words handed over
+  opened the next — the round's next instruction, words pushed in — since those words close the round before them.
+  A failed request's text is none, and thinking never is one; a pane program's record carries no text, so its
+  rounds have none. The picture carries it as `said`, one `{text, before}` while the round stands at a step and an
+  empty array where it stands at none: `text` is the line as it was written, its whitespace run together into one
+  line and cut at 240 characters with an ellipsis; `before` is how many actions the round had made when the call it
+  led to was made, those dropped off the front of `actions` counted, so the line stands just before the action of
+  that number, the kept action at place `i` being number `droppedActions + i`. The picture keeps nothing after the
+  round; the run's lines stay in the agency's log under the runs a message names, where they are read again.
+  - **The line ends with the step it led, and nothing of an older step is ever shown beside it.** A newer line
+    takes its place as soon as the call it led is made. A thinking or a text line, a thinking or a text block the
+    round is still writing, counted thinking and words handed over all take it back, and so does a call of the next
+    request that wrote no line of its own, once the call the line led has ended. The calls of the one request that
+    wrote the line stand together under it, and a call's result takes nothing back: while the call the line led
+    runs, the line stands.
 - **The picture of a round working in the owner's private chat carries the run's last thinking block,** as
   `thinking`: the block as it stands and in its own language, cut at the
   policy's ceiling with an ellipsis marking the cut (`chat-round.toml`, `[thinking]`). A newer block takes its
@@ -1089,7 +1146,7 @@ flowchart TD
   room's number as one of its parts is listed in the confirmation as undeclared and kept: a private chat's number
   may be its person's number too.
 - **Some rooms are refused,** with the reason and nothing written: a room the agent room seeds declare, which the
-  next start would make again; the infrastructure room the configuration names; and a supervisor's default one-to-one room (`own-room`), the room the supervisor's addition stood on the record road under the supervisor's own name, while the agency lists the supervisor. The room goes with the supervisor: once the agency no longer lists it, the room is removed like any. Which room it is, is read of the record's own road and the agency alone, never of a room's `privateOf`, which a person's messenger one-to-one carries too; an agency that does not answer refuses the removal rather than guessing. No messenger room is refused
+  next start would make again; the infrastructure room the configuration names; and a supervisor's default one-to-one room (`own-room`), the room the supervisor's addition stood on the record road under the supervisor's own name, while the agency lists the supervisor. The room goes with the supervisor: once the agency no longer lists it, the room is removed like any. Which room it is, is read of the record's own road and the agency alone, never of a room's `privateOf`, which a person's messenger one-to-one carries too; an agency that does not answer refuses the removal rather than guessing. A room a unit holds is refused (`held-room`) to everyone but that unit, which removes it as itself (`docs/api.md`, 「Rooms」). No messenger room is refused
   for being anyone's private chat: its removal takes the console's registration
   and the record and never the chat service's room, and the room is listed as removed (the `removed_rooms`
   setting), so a notice never takes a chat service's one-to-one up again as a person's private room on the
@@ -1270,6 +1327,23 @@ every person and the senders the web unit links to each, and posts one join for 
 owner's own number first among his. A link or a brain made since is covered by the next pass, and a call that fails
 is said in the journal and made again then. With no brain configured nothing is told.
 
+## What the brain is told happened
+
+The brain wakes an agent for a promise that waits on something happening (the brain's `docs/design.md`,
+「Schedules」), and the receiver tells it what happens (`docs/boundary-api.md`, 「The brain」). Each signal is written
+with what it comes from and waits in `brain_signals`, so one that happens while the brain is down is told later:
+
+| Event | Written | Subjects | `agent` |
+|---|---|---|---|
+| `spoken` | with a message's first writing, never when it is read again | `room`, and `person` where the message names a sender | the agent whose words they are |
+| `job-ended` | with an instruction whose events name `job-ended:#<item>`, once for each item and run | `item` | |
+| `use-ended` | with an instruction of the sort `use-ended` | | the agent it is queued for |
+| `deployed` | from the units' deployment records (`docs/boundary-api.md`, 「The deployments」) | `repository`: the deploy root's folder name | |
+
+Every span `policy/brain-signals.toml` sets, the queue is told oldest first and each signal is let go once the brain
+has taken it; the first it does not take ends the pass, it and every later one kept. With no brain configured nothing
+is kept.
+
 ## A room's title
 
 - **A room's title is what its chat service calls the room now,** kept on the receiver's record so every screen,
@@ -1281,6 +1355,9 @@ is said in the journal and made again then. With no brain configured nothing is 
   room's facts.
 - **The answer that titles a room is the room's own service's:** the first chat service its chosen list names,
   where the list was chosen; any service that holds the room, where it was not.
+- **A service's answer replaces the title only of a room whose registration stands:** a room removed, or one never
+  added, takes no title from an answer, so a removed room does not come back through it. A message handed over
+  still titles a room it sees for the first time.
 - **A title the service does not give changes nothing:** an answer or a message with no title, or an empty one,
   leaves the kept title as it stands, and a title equal to the kept one writes nothing.
 - **A room added** takes the title the addition names, else the one its service answers then (「Adding a room」),
@@ -1294,9 +1371,9 @@ is said in the journal and made again then. With no brain configured nothing is 
 
 - **A room's situation note is the receiver's own row** (`room_situations`, `docs/store.md`), one a room, replaced
   when it changes. It is the room's live state, not the agent's long-term memory: the brain's `situation` rows are
-  rules for a situation, and what the agent remembers beyond the room is the brain's. The note is written when
-  the session leaves the room, before a handoff and on a keepalive touch; the update send carries it whole where the
-  session has not read that version (`docs/instruction.md`, 「The situation note」).
+  rules for a situation, and what the agent remembers beyond the room is the brain's. The note is written before a
+  handoff, on a keepalive touch and, where live talks are told of the work, after a working round
+  (`docs/instruction.md`, 「The situation note」).
 
 ## What is kept for a moment
 

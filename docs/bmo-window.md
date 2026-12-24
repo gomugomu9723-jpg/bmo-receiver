@@ -50,7 +50,7 @@ flowchart TB
 - **A room's words** reach the conversation from the chat services through the room queue, from the start-up
   backlog, and from the web console's own chat service.
 - **A room's words do not wait for the round that is working.** Words the room queue hands over while a send of
-  the lane's round works go into that send at its next look, from the working room or any other room of the same
+  the lane's round works go into that send as they arrive, from the working room or any other room of the same
   lane, each line keeping its own room tag, in one paragraph with any quiet instruction pushed with them from the
   working room alone (「The openings」, `push`), and the agent judges each itself; what no push puts in waits for
   its own room's next round (`docs/instruction.md`, 「What came in meanwhile」).
@@ -70,27 +70,32 @@ is written.
 | A room's words arriving while a round's send works, its own room's or another room's of the same lane | room queue | room queue | `push` | joins the working one, each line keeping its room tag and the agent judging each message | — |
 | A room's words no push put in: refused by the send, or for a send that takes no words while it works | room queue | room queue | `round` | opens its own room's next round (`docs/instruction.md`, 「What came in meanwhile」) | — |
 | A job's end and its report, a dead pane's among them | the agency's `POST /instructions` | instruction table | `round` | opens | `job-ended` |
-| A change of an item or a job told to the supervisor that ordered it: an item awaiting a launch or an approval, an item its paused queue holds or one no checkout takes, an item moved under its running job or closed by another, a job waiting for a road or a slot, an ended job's item left unclosed, an idle agent, a job's question past its due time or settled on its recommendation because the owner did not answer in time, a job that failed in another room, told in the orderer's owner account's private room as well | the agency's `POST /instructions` | instruction table | `round` | opens | the item's own, named by its kind (the agency's `docs/agent-control.md`, 「An item's change is told to its orderer」) |
+| A change of an item or a job told to the supervisor that ordered it, where the change asks something of it: an item awaiting a launch or an approval, an item its paused queue holds or one no checkout takes, a job waiting for a road or a slot, an ended job's item left unclosed, an idle agent, a job's question past its due time or settled on its recommendation because the owner did not answer in time, a job that failed in another room, told in the orderer's owner account's private room as well | the agency's `POST /instructions` | instruction table | `round` | opens | the item's own, named by its kind (the agency's `docs/agent-control.md`, 「An item's change is told to its orderer」) |
+| The same change where nothing is asked of the orderer by it: an item opened or its lease moved by somebody else, and an item closed by another with nothing kept to do after that close (the orderer's own close rides too where a job worked the item); a lease that ran out, which the orderer must take up again, opens | the agency's `POST /instructions` | instruction table | `round` | rides, for good | the item's own, named by its kind |
+| A job's start, naming its agent and model | the agency's `POST /instructions` | instruction table | `round` | rides, for good | `job-started` |
+| An item's queue that stopped giving leases giving them again | the agency's `POST /instructions` | instruction table | `round` | rides, for good | `item-queue-resumed` |
+| The machine's room free again after a shortage was told to the owner | the agency's `POST /instructions` | instruction table | `round` | rides, for good | `machine-room-returned` |
 | A job's question for the supervisor to judge — settle it itself, talk it over with the job or put it to the owner — withdrawn once it is settled or put to the owner | `POST /instructions`, from `bmo job ask` in the job's own process | instruction table | `round` | opens | `question-for-supervisor` |
 | A question put to the owner that he has not been told of, for the supervisor to put to him, withdrawn once a reply settles it | `POST /instructions`, from `bmo job ask` for a question whose notice to the supervisor was let go untaken, or from the agency for one asked any other way | instruction table | `round` | opens | `question-awaits-answer` |
 | A fact a unit tells a person as a code and its parameters, with no words of its own: a chat service's road standing down, an event of the testbed's | that unit's `POST /instructions` in the private room `GET /accounts/{account}/private-room` names | instruction table | `round` | opens | the unit's own, named by its kind |
 | A failure order for a broken chat round, the default answerer's: in the room the round broke in where it answers that room and a chat service speaks there with its own account, else in the private room of the account owning the agent, naming the agent and the room, and nowhere where that is the room itself (`docs/voiced-notices.md`, 「What each path says」) | the conversation's failure check | instruction table | `round` | opens | `failure-order`, and `failure-order:<room>` in that private room for another room's |
-| The back-up line after a deployment | start-up | instruction table | `round` | rides, for the restart's while | — |
+| The back-up line after a deployment | start-up | instruction table | `round` | rides, for good | — |
 | The back-up line after a restart no deployment announced | start-up | instruction table | `round` | opens | — |
-| The deployment briefing: the deployments since the owner was last briefed, asking the agent to brief him (`docs/wake.md`, 「Quiet instructions」) | the round's start | instruction table | `round` | rides, the owner's next round | — |
+| The deployment briefing: the deployments since the owner was last briefed, asking the agent to brief him (`docs/wake.md`, 「Quiet instructions」) | the start of a round of the owner's private room | instruction table | `round` | rides, for good, the owner's rounds | — |
 | Rest, outage, recovery, downgrade and fallback notices | the agency's events | instruction table | `round` | opens | — |
-| A continuation of a round whose send the agency's restart or the rest cut (「Quiet instruction」) | the round's failure | instruction table | `round` | opens, once the agency answers or the rest lifts | — |
+| A continuation of a round whose send the agency's loss of it or the rest cut (「Quiet instruction」) | the round's failure | instruction table | `round` | opens, once the agency answers or the rest lifts | — |
 | A document reload | the agency's `document-move.created` | instruction table | `round` | rides, for good | — |
-| A deployment gone live, and every way one stops short | the testbed's deployment | instruction table | `round` | opens | `deployed` |
+| A deployment gone live whose items still wait on a commit of another repository — a part of one item's work is live, and the orderer has nothing to put live yet | the testbed's deployment | instruction table | `round` | rides, for good | `deployed` |
+| A deployment gone live that completes an item it carries, and every way one stops short | the testbed's deployment | instruction table | `round` | opens | `deployed` |
 | A tool call `bmo use` ran on its own come to its end: a reminder's moment, a watch's check holding, a long draw (`docs/reminders.md`) | bmo-cli's `use` unit | instruction table | `round` | opens | — |
 | A search's, a browse's and a remote browser's result | bmo-artifact's instructions | instruction table | `round` | opens | — |
 | An answer relayed back to the room that asked | the receiver's sends, the conversation | instruction table | `round` | opens | — |
-| Words handed to the room's supervisor: a send asked outside its own round, or words asked in it for another room (`docs/messages.md`, 「Words handed to the room's supervisor」) | `POST /sends` | instruction table | `round` | opens | — |
+| Words handed to the room's supervisor: a send asked outside its own round, or words asked in it for another supervisor's room (`docs/messages.md`, 「Words handed to the room's supervisor」) | `POST /sends` | instruction table | `round` | opens | — |
 | Voice and digest notices | the units that run them | instruction table | `round` | opens | — |
 | A run past its clock | the agency's events | instruction table | `round` | opens | — |
 | A talk from the console about an item or a document | `POST /talks` | — | `talk` | opens | — |
 | The keepalive touch | the cache warmer's ping | — | `keepalive` | opens | — |
-| The consolidation before a fold: the session asked, tools on, to consolidate its brain and say nothing (`docs/unified-bmo.md`, 「The brain's consolidation」) | the conversation's fold | — | none: the handover policy's `CONSOLIDATE.` marker, composed by no window | opens, waited on before the fold | — |
+| The consolidation before a fold: the session asked, tools on, to consolidate its brain and say nothing (`docs/unified-bmo.md`, 「The brain's consolidation」) | the conversation's fold | — | none: the handover policy's `consolidate` line, composed by no window | opens, waited on before the fold | — |
 | A line a person types into the agent's program | the agency's `typed-line` hook | — | none: composed, never asked | the person's own line in the program | — |
 
 - **The session handover** is not a round. The note a replaced session leaves rides at the head of whichever
@@ -207,11 +212,11 @@ that session without the room hearing it.
 - **A round whose send was cut is continued, never ordered.** A send is cut, not broken, where the agency went
   away under it — the agency unreachable past the re-attachment's while, holding no record of the send or no end
   of it, or the send's connection or stream cut while it worked and the send then ending failed, as a restart or a
-  deployment of the agency leaves it, the one the agent started itself among them — or where it failed while the
+  deployment of the agency leaves it among other causes, the one the agent started itself among them — or where it failed while the
   rest closes its agent's road. Such a round counts nothing on its rows or its words, raises no failure order, and
   gives back what it took as every failed round does; the receiver then queues a continuation for its agent in the
-  room the round ran in (`policy/chat-round.toml`, `[cut]`): one line under the tag `session`, naming the moment the send was cut and what cut
-  it. It is a room
+  room the round ran in (`policy/chat-round.toml`, `[cut]`): one line under the tag `session`, naming the moment the send was cut and the cause: the reason the send
+  ended with, folded to one line, or the rest's words where the rest cut it. It is a room
   reply under the kind `round-cut`, so a later cut in the same room replaces one not yet handed, and the pass hands
   it once the agency answers again or the rest lifts, the words and rows the cut round gave back opening the same
   round with it. The round's end is told as `run-cut`, naming what cut it (`docs/api.md`, 「Events and the live board」).
@@ -229,18 +234,34 @@ that session without the room hearing it.
   so no end the stream loses stands unlearned past one look: an output read as running is followed on, and one
   read as ended with nothing carrying its end, or answered with no record of the run, cuts the following; a send
   answered whose run was never named at all, so no read has a run to name, is cut at the next look likewise, since
-  only the kept events or the run itself can still say what stands.
+  only the kept events or the run itself can still say what stands. Such a look cuts the following only once the
+  send's own request has answered or been lost: while that request is open the agency holds the round, and its
+  answer or its loss is what ends the wait.
   A cut — the stream ending or failing, the send's connection closing, the agency answering words offered to the
-  working run that no such run is going, or such a read finding the run gone — is no end of the send:
+  working run that no such run is going, or such a read finding the run gone — is no end of the send, and one
+  told while the round is re-attaching is heard once that re-attachment is done, never cutting it short:
   the round opens the
   stream again and reads the events the agency kept since the last one heard before the send went out, where the
   send's end, once it came, stands. Where none does it reads the output: one still running is followed on; one
-  ended with no end anywhere the round can read, and one the agency holds no record of, fail the round, uncounted,
+  read as ended, or as another run, has its kept events read once more, since the agency tells a run ended only
+  once its end is published; one ended with no end in that second reading either, and one the agency holds no
+  record of, fail the round, uncounted,
   so the round runs again rather than settle its rows on an answer it never read. A run the round never heard named,
   and which no kept event names, is sent again under the same key, which the agency attaches to the send
   standing under it. While
   the agency answers nothing the round keeps asking, and only after the round policy's `reattach_ms` without an
   answer does it fail, uncounted.
+- **A round does not outlive its run.** Beside a send being carried, the output of its named run is read every
+  `stalled_look_seconds`. A round whose run has read as over for `stalled_seconds` and still goes on is cut as a
+  lost send is, uncounted, with the session, the run and the time said in the journal and the round log. A read
+  the agency did not answer says nothing either way. A read that finds another run going counts as over, except
+  while the agent's handoff is asked, when the session is lent to the handoff's sends and the round's run waits.
+- **An unanswered read holds no round.** The reads that follow and re-attach to a send, the run's log and open block
+  read for its picture, the session's state read and the reads the round ends on are each waited on for the round
+  policy's `answer_ms` and then read as no answer: a re-attachment asks again as above, a picture waits for its next
+  look, and a read at the end counts as unread. Once the run has ended, words still being offered and a send still
+  unanswered are waited on that long too: the words go back to wait, and what was delivered is read off the send's
+  end. Words offered while the run works are not bounded.
 - **Acted on as the owner's word in that chat.** The session may say nothing of an instruction in any chat, the
   owner's private chat included, when acting on it needs nothing said. The permission covers the instruction and not
   the round it rides in, so where the same round also read the owner's own words in the owner's own chat those words
@@ -302,9 +323,8 @@ round.
     session's next send, which is when it is first needed; a session that never speaks again never needs it. A
     reload still waiting is folded into the next one for its room, so a quiet room carries one row, naming
     every document changed since the last round.
-  - The back-up line after a deployment rides for the restart's while, three minutes, so the deployment's own
-    outcome fact, which follows within seconds, opens the one round and the line goes in with it. A deployment
-    that tells no outcome leaves the line to open its own round when the while is up.
+  - The back-up line after a deployment rides for good, so it opens no round of its own: the deployment's own
+    outcome fact, which follows within seconds, opens the one round and the line goes in with it.
   - A change of the tool host's tools rides for good, in a round of any room the default answerer's session answers
     (`docs/wake.md`, 「Quiet instructions」).
   - A fact of a person's supply the agency tells their own supervisor — a run moved to another source, a key the
@@ -313,15 +333,29 @@ round.
     goes out. No source left is not left to that round: its instruction carries the `supply-closed` fixed line,
     which the room hears at once as the service's own, saying why (`docs/voiced-notices.md`, 「Lines that stay
     fixed」).
+  - A job's start rides for good: the orderer is asked nothing by a job having begun, and reads its first word
+    when the next round goes out.
+  - An item opened or its lease moved by somebody else rides for good — the orderer is asked nothing by the move.
+    A lease that ran out opens: only that wake tells the orderer to take the item up again.
+  - An item closed by somebody else with nothing kept to do after the close rides for good, as does the orderer's
+    own close where a job worked the item, since the orderer knows it went on. A close that leaves the orderer
+    something to do, where no job worked the item, opens.
+  - An item's queue that stopped giving leases and gives them again rides for good: the orderer was already waiting
+    on it and is asked nothing new by its resuming.
+  - A deployment that went live rides for good where every item it carries still waits on a commit of another
+    repository: the orderer has nothing to put live yet, and the run that completes the item opens the round. Where
+    one of its items has nothing left waiting, or the items could not be read, the line opens, since closing the
+    item is asked there.
+  - The machine's room free again after a shortage was told to the owner rides for good: the owner is asked nothing
+    by the return, and each free seat asks for its item on its own. The shortage itself opens, once it has lasted.
   - The deployment briefing rides the owner's next round, written just before that round asks for its riders, for
-    the restart's while. A round of another room that finds deployments since the last briefing writes the row for
-    the private room of the account owning the agent and does not carry it. Only an agent that answers that room, as the wake reads who
-    answers a room (`docs/wake.md`, 「Who reaches the session」), writes the briefing; a round of an agent that does not,
-    a person's own supervisor in their room among them, writes none.
+    good, so it never opens a round of its own. A round of another room writes no row. Only an agent
+    that answers that room, as the wake reads who answers a room (`docs/wake.md`, 「Who reaches the session」), writes
+    the briefing; a round of an agent that does not, a person's own supervisor in their room among them, writes none.
 - **What never rides:** anything the owner must not hear late (a job's ending, a failure, a road that moved or
-  closed, a question or a stop, a deployment's outcome, a result somebody asked for) and anything that is the machine's only wake for work to
-  move: an item awaiting its launch or its approval, a job waiting for a road or a slot. Those rounds often do their work in tool
-  calls and say nothing, so a skip there is not an idle round.
+  closed, a question or a stop, a deployment's outcome that completes an item it carries, a result somebody asked for) and anything that is the machine's only wake for work to
+  move: an item awaiting its launch or its approval, a job waiting for a road or a slot, an item's lease that ran
+  out. Those rounds often do their work in tool calls and say nothing, so a skip there is not an idle round.
 - **How a rider gets in.** The instruction pass hands a rider over at the start of a round that may carry it
   (the round asks the pass for its riders before it takes anything) and never on its own tick while the rider
   still rides. A rider past its while is handed like any other row.
@@ -340,9 +374,15 @@ no block with a count or an end line, no room block, no reference, no queue line
 composes it from what the room brought and hands the gate nothing: what the brain holds of the room and its people is the agent's to
 read from the brain itself.
 
+- **The room's brief, where its session does not hold it.** A room with a brief (`docs/api.md`, 「Rooms」) opens
+  the send with a `[room-brief]` line, after a `[language]` one, once to a session and generation, and again when
+  the brief changes or the session folds (`docs/messages.md`, 「The line grammar」).
 - **The words, in the order they arrived.** One chat line to each message of the batch and one system line to each
   quiet instruction, by the time each carries (`chat-round.toml`, `[line]`); a round of two messages and one
   instruction is three lines.
+- **A watched sender's words bring the watch with them.** Where a message of the batch is from a sender the agent
+  keeps an answer watch on in that room, the watch's `[answer-watch]` line follows the batch's lines, one to a watch,
+  whatever woke the agent: the watch, an open window or a reply.
 - **A round that opens or returns is preceded by what the agent missed.** The room's window opening again, a session
   that holds nothing (a handover, whether the session was replaced or the agency opened it fresh) and the first round
   in a room the agent's one session has not answered in carry every message after the room's read marker, the agent's
@@ -355,7 +395,7 @@ read from the brain itself.
   policy sets (`archived_messages`, 100 by default). Older ones stand in the room's archive, where the agent's own
   tools read them; no line counts them.
 - **A job's report is not among them.** It is no message of any room: the agent is handed it with the job's
-  ending and tells the requester in its own words (`docs/voiced-notices.md`, 「A job's end」).
+  ending and tells the requester in its own words (`docs/voiced-notices.md`, 「What each path says」).
 - **The room's situation note** is the receiver's own note, one row a room (`docs/instruction.md`, 「The situation
   note」), written when the session leaves the room, before a handoff and on a touch. No round carries it: the agent
   keeps what it knows of a room in the brain, and the note send writes it there.
@@ -363,12 +403,13 @@ read from the brain itself.
 ## The openings
 
 - **`round`**: a room's words, its quiet instructions, or both, as lines in the order they arrived.
-- **`push`**: what came for the lane's rooms while a send of its round works, put into that send at its next look,
+- **`push`**: what came for the lane's rooms while a send of its round works, put into that send as it arrives,
   where the agent's program takes it between tool calls.
   - **What it carries.** The waiting words of every room on the lane the room queue handed over since the send
     went out, the working room's first, and the quiet instructions delivered meanwhile for the working room, in one
     paragraph: the lines a round's own send is made of, chat lines and system lines in the order they arrived, with
-    no marker, count or scope line of their own. Each chat line keeps its own room's tag, and a stored file the words
+    no marker, count or scope line of their own, then the `[answer-watch]` lines of the watched senders among them
+    (「What every round carries」). Each chat line keeps its own room's tag, and a stored file the words
     name is looked up in every room they came from.
   - **Every room of the lane's words, and the working room's instructions alone.** The push takes its messages from
     every conversation of the lane, the working room's own and the other rooms' buffers alike, and its quiet
@@ -376,10 +417,18 @@ read from the brain itself.
     its words wait for its own round. A word the send is shown leaves its own conversation's buffer; its read mark,
     window and batch stay its own room's.
   - **Which sends take it.** The round's own send takes the lane's waiting words and the working room's quiet
-    instructions; the sends of the session's own work take no push, and words that come while they work wait
-    (`docs/instruction.md`, 「What came in meanwhile」).
-  - **Only while the send works.** The round looks at its working send every `look_ms` (`chat-round.toml`,
-    `[pushing]`), and offers nothing for `refused_gap_ms` after the agency refused a push. The agency decides
+    instructions, and so do the keepalive touch, the situation note's send and the consolidation before a fold,
+    each carried as a quiet round of its room: until a push puts words in, nothing goes into the room and a `say`
+    into it is refused (「Quiet instruction」); from then on the agent's `say` calls are answered, and what the send
+    took is settled as a round's is. A send of a room whose round is
+    already pushing into a run opens nothing of its own (`docs/instruction.md`, 「What came in meanwhile」).
+  - **Put in is not read.** A program queues what was pushed and reads it between tool calls, so a word that went
+    in can still be unread while a call of the round runs; the round's sends into its room are judged on that
+    (`docs/messages.md`, 「Words handed to the room's supervisor」).
+  - **Only while the send works.** Words and quiet instructions are pushed as they arrive, and the round looks at
+    its working send every `look_ms` (`chat-round.toml`, `[pushing]`) besides, offering again what the send did not
+    take. A push awaiting its answer stops neither the send's events nor the look, and the round settles only once
+    it is answered. A `waiting` or `refused` answer is written to the journal when it changes. The agency decides
     twice whether the send still works and puts the words in only where the send's provider declares that it
     takes words mid-send; a provider that does not answers every push refused, and its words wait for the next
     round. A push that went in is waited on, bounded, until the session's record holds it.
@@ -390,14 +439,15 @@ read from the brain itself.
     says it was delivered. When the working send ends successfully, the working room's own messages join its batch
     and move its read mark past them; each other room's messages are consumed in that room's own conversation,
     advancing its read mark, marking it answered and clearing its queued mark, and that room opens no round for
-    them. The agent answers each or leaves it unanswered as it judges, with its own sends. A send whose run failed,
-    a round that is stopped, or a push the agency refused gives each pushed message back to its own room's buffer,
-    and that room's round opens next.
+    them. The agent answers each or leaves it unanswered as it judges, with its own sends. A send whose run failed
+    or a round that is stopped gives each pushed message back to its own room's buffer, and that room's round
+    opens next.
   - **How the round settles each pushed instruction.** An instruction pushed into the round's own send joins the
     rows the round took and is settled with the round, under its name.
   - **What the agency answers.** Words it answers `delivered` are the round's from then on; words it answers
-    `waiting` or `refused` go back to the front of what waits in their own rooms, and a `waiting` send is offered
-    nothing more (`docs/boundary-api.md`, 「The agency」). Until the agency answers, the words a push took stand with the
+    `waiting` or `refused` go back to the front of what waits in their own rooms and are offered to the send again
+    at the next look, and what it has not taken by its end waits for the next round (`docs/boundary-api.md`,
+    「The agency」). Until the agency answers, the words a push took stand with the
     working send rather than with the push alone, so an agent's reset reaches them: a cut-off heard meanwhile
     lets them go unread with everything else waiting for the agent (`docs/wake.md`, 「An agent's reset」), a push
     it overtook before it went out does not go out, and whatever the agency answers one already sent, nothing
@@ -421,7 +471,6 @@ read from the brain itself.
   goes in only where no room is owed a note. The touch answers `warmed` where a send of either kind went in.
 - **It is never beside another send:** while any room is in a conversation or a compaction it answers `busy`;
   while the default answerer keeps a session per room, or its provider is off, resting or down, it answers `skipped`.
-- **Every send of the session reports its use** to the warmer, so a session in use is never pinged.
 - **A session past its cache lifetime is not touched:** once its last send is older than the lifetime its provider
   declares (`providers.toml`, `cache_minutes`, else `keepalive_idle_minutes`), waking it would pay its whole prefix again for nothing, so
   the touch answers `skipped` with `expired`, no fold is started for it, and no housekeeping instruction opens a

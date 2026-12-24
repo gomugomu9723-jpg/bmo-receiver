@@ -15,8 +15,9 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Map, Value, json};
 
 use super::default_answerer::DefaultAnswerer;
-use super::{Deployment, News, Units};
+use super::{Deployment, News, Units, resends};
 use crate::Fault;
+use crate::data_root::DataRoot;
 use crate::roads::providers::{self, Carried, Delivery, SaidBy};
 use crate::roads::{Road, added, record};
 
@@ -65,7 +66,8 @@ impl NotSaid {
 
 /// A line the room's record keeps as an agent's: its room and words, the message it answers, the road it was
 /// already sent on with the number that road gave it, the agent whose words it holds, the voice it went out in, and
-/// the fixed line it was said from, its code and fields, where it is one.
+/// the fixed line it was said from, its code and fields, where it is one. Where `files_follow`, its asker keeps its
+/// files after it (`record::Kept`).
 #[derive(Clone, Copy)]
 pub struct KeptLine<'a> {
   pub chat_id: i64,
@@ -75,6 +77,7 @@ pub struct KeptLine<'a> {
   pub agent: Option<&'a str>,
   pub voice: Option<ChatVoice>,
   pub line: Option<&'a Value>,
+  pub files_follow: bool,
 }
 
 /// What saying a line stands on: the database a record keeps it in, the deployment it speaks for, the units its
@@ -86,6 +89,8 @@ pub struct Speech {
   default_answerer: DefaultAnswerer,
   units: Units,
   news: Arc<dyn News>,
+  data_root: DataRoot,
+  sends: resends::InFlight,
 }
 
 impl Speech {
@@ -95,6 +100,8 @@ impl Speech {
     default_answerer: DefaultAnswerer,
     units: Units,
     news: Arc<dyn News>,
+    data_root: DataRoot,
+    sends: resends::InFlight,
   ) -> Self {
     Self {
       db,
@@ -102,6 +109,8 @@ impl Speech {
       default_answerer,
       units,
       news,
+      data_root,
+      sends,
     }
   }
 
@@ -114,13 +123,9 @@ impl Speech {
   /// A fixed line said in a room as `say` says a line, in the rooms' language, and kept as the line it was said from
   /// (docs/voiced-notices.md, 「Lines that stay fixed」); nothing where no sentence can be made of it.
   pub async fn say_line(&self, chat_id: i64, line: &FixedLine) -> Result<Option<i64>, NotSaid> {
-    let Some((code, fields)) = code_and_fields(line) else {
+    let Some((text, kept)) = self.sentence(line).await else {
       return Ok(None);
     };
-    let Some(text) = self.rendered_code(&code, fields.clone()).await else {
-      return Ok(None);
-    };
-    let kept = json!({ "code": code, "fields": fields });
 
     self.said_as(chat_id, &text, Some(&kept)).await
   }
@@ -139,13 +144,9 @@ impl Speech {
       return Err(NotSaid::NoRoad { chat_id });
     }
 
-    let Some((code, fields)) = code_and_fields(line) else {
+    let Some((text, kept)) = self.sentence(line).await else {
       return Ok(None);
     };
-    let Some(text) = self.rendered_code(&code, fields.clone()).await else {
-      return Ok(None);
-    };
-    let kept = json!({ "code": code, "fields": fields });
     // Kept in the road's own voice, under the number the room's road gave it where it gave one, as a line nobody
     // asked for is.
     let default = self.default_answerer.name();
@@ -171,12 +172,21 @@ impl Speech {
       agent: Some(&default),
       voice: None,
       line: Some(&kept),
+      files_follow: false,
     };
 
     record::keep(&self.db, self.news.as_ref(), &self.people(), kept)
       .await
       .map(Some)
       .map_err(NotSaid::from)
+  }
+
+  // A fixed line's sentence in the rooms' language, and the line it was said from as the record keeps it.
+  async fn sentence(&self, line: &FixedLine) -> Option<(String, Value)> {
+    let (code, fields) = code_and_fields(line)?;
+    let text = self.rendered_code(&code, fields.clone()).await?;
+
+    Some((text, json!({ "code": code, "fields": fields })))
   }
 
   // A line in a room as `say` says it, kept as the fixed line `line` names where it names one.
@@ -191,7 +201,7 @@ impl Speech {
 
     let road = self.units.roads.unasked(chat_id).await?.ok_or(NotSaid::NoRoad { chat_id })?;
     match road {
-      Road::Record => self.kept_as(chat_id, text, None, line).await.map(Some),
+      Road::Record | Road::Federation => self.kept_as(chat_id, text, None, line).await.map(Some),
       Road::Service(key) => self.sent(&key, chat_id, text, line).await,
     }
   }
@@ -276,6 +286,7 @@ impl Speech {
       agent,
       voice,
       line: None,
+      files_follow: false,
     };
 
     self.kept_carrying(&said, Carried::words(text)).await
@@ -298,6 +309,7 @@ impl Speech {
       agent: None,
       voice: None,
       line,
+      files_follow: false,
     };
 
     self.kept_carrying(&said, Carried::words(text)).await
@@ -307,6 +319,16 @@ impl Speech {
   /// send itself, where a send that is more than words put it in the room (docs/messages.md, 「What an agent can
   /// send back」).
   pub async fn kept_carrying(&self, said: &KeptLine<'_>, carried: Carried) -> Result<i64, NotSaid> {
+    let delivery = self.kept_uncarried(said, carried).await?;
+
+    self.deliver(&delivery).await;
+
+    Ok(delivery.message_id)
+  }
+
+  /// The line kept in the room's record and not yet carried on: the delivery that carries it when its asker hands
+  /// it to `deliver`.
+  pub async fn kept_uncarried(&self, said: &KeptLine<'_>, carried: Carried) -> Result<Delivery, NotSaid> {
     let KeptLine {
       chat_id,
       text,
@@ -315,6 +337,7 @@ impl Speech {
       agent,
       voice,
       line,
+      files_follow,
     } = *said;
     let roads = &self.units.roads;
     // The words are the speaking agent's: under its own number in the room, the room's road's or else the
@@ -361,6 +384,7 @@ impl Speech {
       agent: Some(speaker),
       voice: voice.as_deref(),
       line,
+      files_follow,
     };
 
     let message_id = record::keep(&self.db, self.news.as_ref(), &self.people(), kept).await?;
@@ -385,17 +409,40 @@ impl Speech {
       carried,
     };
 
-    self.deliver(&delivery).await;
-
-    Ok(message_id)
+    Ok(delivery)
   }
 
   /// A kept message carried to its room's chat services. Where it was said on this side, each that did not take it is
   /// kept beside it and the room's screens are told, so whoever wrote it reads why (docs/receiver.md, 「A room's chat
   /// providers」).
+  /// A console account's message is kept before it goes, to be sent again where it does not (`resends`), and is
+  /// sent to the end though the request that brought it is given up.
   pub async fn deliver(&self, delivery: &Delivery) {
+    if !delivery.resendable() {
+      self.handed_on(delivery, delivery.said_here()).await;
+
+      return;
+    }
+
+    let speech = self.clone();
+    let delivery = delivery.clone();
+    let going = speech.sends.going();
+    let sent = tokio::spawn(async move {
+      let _going = going;
+      let rest =
+        resends::first(&speech.db, &speech.units.roads, speech.news.as_ref(), &speech.data_root, delivery)
+          .await;
+
+      speech.handed_on(&rest, true).await;
+    });
+
+    if let Err(why) = sent.await {
+      eprintln!("bmo-receiver: a message's sends broke off: {why}");
+    }
+  }
+
+  async fn handed_on(&self, delivery: &Delivery, said_here: bool) {
     let held_back = providers::deliver(&self.db, &self.units.roads, delivery).await;
-    let said_here = delivery.standing.iter().all(|key| key == Road::Record.key());
 
     if held_back.is_empty() || !said_here {
       return;

@@ -15,7 +15,7 @@ use bmo_chat_client::{
   AccountRoomsQuery, ChatCapability, ChatContactKind, ChatDeclaration, ChatMessengerAccount, ChatStart,
   ChatStartRequest, ClientFailure, ContactsQuery, ErrorCode, PeopleQuery, ProviderRoom,
 };
-use receiver_codes::{RoomAdditionRefusal, RoomMembersRefusal};
+use receiver_codes::{RoomAdditionRefusal, RoomMembersRefusal, SupervisorRefusal};
 use receiver_policy::kept::KEPT;
 use receiver_ports::chat::Chat;
 use serde::Deserialize;
@@ -30,7 +30,7 @@ use crate::listings::Read;
 use crate::receiver::wake::agents;
 use crate::receiver::{NotReceived, Receiver, reads, rows};
 use crate::roads::{Road, providers};
-use crate::roads::{added, avatar, brief, keeping, listed, own_program};
+use crate::roads::{added, avatar, brief, held, keeping, listed, own_program};
 use crate::routes::say::known;
 use crate::routes::writable::{WritableRoom, queried_account};
 
@@ -39,6 +39,7 @@ const ANSWERERS: &str = "the route /rooms/{roomId}/answerers";
 const LEADERS: &str = "the route /rooms/{roomId}/leaders";
 const MEMBERS: &str = "the route /rooms/{roomId}/members";
 const ROOM_PAGES: &str = "the route /providers/{key}/rooms";
+const ROOM_PAGE: u32 = 100;
 const CONTACT_PAGES: &str = "the route /providers/{key}/contacts";
 
 // A read of the room that could not be made because a unit it reaches did not answer.
@@ -99,41 +100,76 @@ pub async fn room(State(served): State<Served>, Path(room): Path<i64>) -> Answer
 // A room as `GET /rooms/{roomId}` answers it.
 async fn room_read(receiver: &Receiver, room: i64) -> Result<Value, Refusal> {
   let db = receiver.db();
-  let registered = rows::is_registered(db, room).await.map_err(store)?;
   let listened = receiver.listens(room).await.map_err(store)?;
-  let work = rows::KeptWorkRoom::of(room, None, registered);
-  let shown = reads::shown(db).await.map_err(store)?;
-  let line = shown.iter().find(|line| line.chat_id == room);
+  let line = reads::line(db, room).await.map_err(store)?;
   let pinned = crate::receiver::pinned::pinned(db).await.map_err(store)?;
   let supervisors = crate::receiver::figures::answerers(db, room).await.map_err(store)?;
-  let senders = reads::senders(db, room).await.map_err(store)?;
   let added = added::is_added(db, room).await.map_err(store)?;
   let privacy = accounts::privacy(receiver, room).await.map_err(reached)?;
+  let known = Known {
+    title: line.title,
+    message_count: line.message_count,
+    last_message_at: line.last_message_at,
+    pinned: pinned.contains(&room),
+    supervisors,
+    listened,
+    added,
+    privacy,
+  };
+
+  room_view(receiver, room, known).await
+}
+
+// What a caller of `room_view` has already read of a room.
+pub(super) struct Known {
+  pub title: Option<String>,
+  pub message_count: i64,
+  pub last_message_at: Option<i64>,
+  pub pinned: bool,
+  pub supervisors: Vec<String>,
+  pub listened: bool,
+  pub added: bool,
+  pub privacy: accounts::Privacy,
+}
+
+// A room in the shape the room list and `GET /rooms/{roomId}` answer it.
+pub(super) async fn room_view(receiver: &Receiver, room: i64, known: Known) -> Result<Value, Refusal> {
+  let db = receiver.db();
+  let registered = rows::is_registered(db, room).await.map_err(store)?;
+  let work = rows::KeptWorkRoom::of(room, None, registered);
+  let senders = reads::senders(db, room).await.map_err(store)?;
+  let person_and_supervisor =
+    accounts::person_and_supervisor(receiver, room, known.privacy).await.map_err(store)?;
   let own_program = own_program::own_program(db, room).await.map_err(store)?;
   let on_list = listed::listed(db, room).await.map_err(store)?;
+  let holder = held::holder(db, room).await.map_err(store)?;
   let avatar_mode = receiver.roads().avatar_on(room).await;
   let brief = brief::brief(db, room).await.map_err(store)?;
+  let federated = receiver.roads().federated(room).await.map_err(room_unread)?;
   let pair = crate::receiver::wake::agents::kept_pair(receiver, room).await.map_err(room_unread)?;
 
   Ok(json!({
     "id": room,
-    "title": line.and_then(|line| line.title.clone()),
-    "messageCount": line.map_or(0, |line| line.message_count),
-    "lastMessageAt": line.and_then(|line| line.last_message_at),
-    "pinned": pinned.contains(&room),
+    "title": known.title,
+    "messageCount": known.message_count,
+    "lastMessageAt": known.last_message_at,
+    "pinned": known.pinned,
     "senders": senders,
-    "supervisors": supervisors,
+    "supervisors": known.supervisors,
     "registered": registered,
-    "listened": listened,
+    "listened": known.listened,
     "workRoom": work.chat_id,
-    "added": added,
-    "privateOf": privacy.account(),
-    "sealed": privacy.sealed(),
+    "added": known.added,
+    "privateOf": known.privacy.account(),
+    "sealed": known.privacy.sealed(),
+    "personAndSupervisor": person_and_supervisor,
     "ownProgram": own_program,
     "listed": on_list,
     "avatarMode": avatar_mode,
     "brief": brief,
     "pair": pair,
+    "federated": federated,
+    "holder": holder,
   }))
 }
 
@@ -203,6 +239,10 @@ async fn answerers_json(receiver: &Receiver, room: i64) -> Result<Value, Refusal
       _ => None,
     };
 
+    let own_program = own_program::supervisor_own_program(receiver.db(), &agent.name, room)
+      .await
+      .map_err(store)?;
+
     listed.push(json!({
       "agentName": agent.name,
       "defaultAnswerer": agent.default_answerer,
@@ -211,6 +251,7 @@ async fn answerers_json(receiver: &Receiver, room: i64) -> Result<Value, Refusal
       "on": !off.contains(&agent.name),
       "voice": voice,
       "voiceless": voiceless,
+      "ownProgram": own_program,
     }));
   }
 
@@ -311,10 +352,17 @@ async fn declared_now(receiver: &Receiver, key: &str) -> Result<ChatDeclaration,
     .ok_or_else(|| unanswered(key, "its declaration"))
 }
 
-// Whether the receiver holds a room: its own, one it keeps a title or a message of, or one added. The receiver's
-// own record answers it, never the provider.
+// Whether the receiver holds a room: one added, one the record keeps a message of, or one kept as an account's
+// private room. A title alone is not held: a service's answer can leave one for a room never added or since
+// removed. The receiver's own record answers it, never the provider.
 async fn holds(receiver: &Receiver, room: i64, added: &BTreeSet<i64>) -> Result<bool, Refusal> {
-  Ok(added.contains(&room) || known(receiver, room).await?)
+  if added.contains(&room) || reads::spoken(receiver.db(), room).await.map_err(store)? {
+    return Ok(true);
+  }
+
+  let kept = accounts::kept_privacy(receiver.db(), room).await.map_err(store)?;
+
+  Ok(matches!(kept, Some(accounts::Privacy::Of(_))))
 }
 
 // A screen's list that stands kept nowhere and is being read now: the plain sentence that says so, while the
@@ -329,6 +377,26 @@ fn unread(key: &str, span: std::time::Duration) -> Refusal {
       span.as_secs()
     ),
   )
+}
+
+// The page a listing brought, or the refusal of a reading that brought none: `unlisted` where the service says it
+// lists no such thing.
+fn listed_page<T>(
+  receiver: &Receiver,
+  key: &str,
+  listed: Read<T>,
+  unlisted: impl FnOnce() -> Refusal,
+) -> Result<(T, i64), Refusal> {
+  match listed {
+    Read::Listed(page, listed_at) => Ok((page, listed_at)),
+    Read::Failed(denial)
+      if matches!(denial.coded(), Some(ErrorCode::UnsupportedCapability | ErrorCode::NoRoute)) =>
+    {
+      Err(unlisted())
+    }
+    Read::Failed(denial) => Err(unanswered(key, &denial.said)),
+    Read::Pending | Read::Aged => Err(unread(key, receiver.listings().spans().wait)),
+  }
 }
 
 // What the road a room stands on calls itself, the chat service's own label.
@@ -407,18 +475,11 @@ pub async fn account_rooms(
       move |service| Box::pin(async move { service.account_rooms(&asked).await }),
     )
     .await;
-  let (page, listed_at) = match listed {
-    Read::Listed(page, listed_at) => (page, listed_at),
-    Read::Failed(denial)
-      if matches!(denial.coded(), Some(ErrorCode::UnsupportedCapability | ErrorCode::NoRoute)) =>
-    {
-      return Err(code(&RoomAdditionRefusal::RoomsUnlisted {
-        label: declared.label,
-      }));
-    }
-    Read::Failed(denial) => return Err(unanswered(&key, &denial.said)),
-    Read::Pending | Read::Aged => return Err(unread(&key, receiver.listings().spans().wait)),
-  };
+  let (page, listed_at) = listed_page(&receiver, &key, listed, || {
+    code(&RoomAdditionRefusal::RoomsUnlisted {
+      label: declared.label,
+    })
+  })?;
   let added = added::every(receiver.db()).await.map_err(store)?;
   let choices = keeping::room_choices(receiver.db()).await.map_err(store)?;
   let mut items: Vec<Value> = Vec::with_capacity(page.items.len());
@@ -485,18 +546,11 @@ pub async fn contacts(State(served): State<Served>, Path(key): Path<String>, raw
       move |service| Box::pin(async move { service.contacts(&asked).await }),
     )
     .await;
-  let (page, listed_at) = match listed {
-    Read::Listed(page, listed_at) => (page, listed_at),
-    Read::Failed(denial)
-      if matches!(denial.coded(), Some(ErrorCode::UnsupportedCapability | ErrorCode::NoRoute)) =>
-    {
-      return Err(code(&RoomAdditionRefusal::ContactsUnlisted {
-        label: declared.label,
-      }));
-    }
-    Read::Failed(denial) => return Err(unanswered(&key, &denial.said)),
-    Read::Pending | Read::Aged => return Err(unread(&key, receiver.listings().spans().wait)),
-  };
+  let (page, listed_at) = listed_page(&receiver, &key, listed, || {
+    code(&RoomAdditionRefusal::ContactsUnlisted {
+      label: declared.label,
+    })
+  })?;
   let added = added::every(receiver.db()).await.map_err(store)?;
   let mut items: Vec<Value> = Vec::with_capacity(page.items.len());
 
@@ -633,6 +687,9 @@ struct Adding {
   /// Whether an agent room stands on the console's room list; unnamed, it does.
   #[serde(default)]
   listed: Option<bool>,
+  /// The supervisors of an agent room that keep a program of their own there from its start.
+  #[serde(default)]
+  own_programs: Option<Vec<String>>,
 }
 
 /// What a room to add is chosen as: a room of the account, or a conversation to start.
@@ -738,6 +795,14 @@ pub async fn add_room(State(served): State<Served>, headers: HeaderMap, body: By
     ));
   }
 
+  if asked.own_programs.is_some() {
+    return Err(refused(
+      StatusCode::BAD_REQUEST,
+      "bad-request",
+      "Only an agent room is added with `ownPrograms`.",
+    ));
+  }
+
   let chosen = asked.chosen()?;
   // The account adding it, which the relation store holds as an owner of the room; a room no one is named as adding
   // would stand owned by no one, so it is not added.
@@ -760,6 +825,7 @@ pub async fn add_room(State(served): State<Served>, headers: HeaderMap, body: By
 
   if let Chosen::Room(room) = chosen
     && added::is_added(receiver.db(), room).await.map_err(store)?
+    && accounts::member(receiver.db(), room, adder).await.map_err(store)?.is_some()
   {
     return Err(code(&RoomAdditionRefusal::RoomAdded { room }));
   }
@@ -798,8 +864,15 @@ pub async fn add_room(State(served): State<Served>, headers: HeaderMap, body: By
     .await
     .map_err(store)?;
 
-  if !made {
+  let shared = accounts::privacy(&receiver, room).await.map_err(reached)? == accounts::Privacy::Shared;
+
+  if !made && !(shared && may_rejoin(&receiver, service.as_ref(), key, &chosen, room, adder).await?) {
     return Err(code(&RoomAdditionRefusal::RoomAdded { room }));
+  }
+
+  // The account that added it is a member of it, let in by itself, and no line is said of it.
+  if shared {
+    accounts::let_in(receiver.db(), room, adder, adder).await.map_err(store)?;
   }
 
   // The service has just said what it holds; what was kept of the room before is read again.
@@ -807,6 +880,59 @@ pub async fn add_room(State(served): State<Served>, headers: HeaderMap, body: By
   crate::relations::room_changed(&receiver, room).await;
 
   Ok((StatusCode::CREATED, axum::Json(room_read(&receiver, room).await?)))
+}
+
+// Whether an account that is no member of a room already added may add it again: its owner, or the account whose own
+// messenger account the room stands on, which is asked of the service and never taken from the body.
+async fn may_rejoin(
+  receiver: &Receiver,
+  service: &dyn Chat,
+  key: &str,
+  chosen: &Chosen,
+  room: i64,
+  adder: i64,
+) -> Result<bool, Refusal> {
+  if accounts::member(receiver.db(), room, adder).await.map_err(store)?.is_some() {
+    return Ok(false);
+  }
+
+  if crate::relations::owns_room(receiver, adder, room)
+    .await
+    .map_err(|why| unanswered(key, why))?
+  {
+    return Ok(true);
+  }
+
+  let Some(messenger) = messenger_of(receiver, Some(adder), key).await? else {
+    return Ok(false);
+  };
+
+  match chosen {
+    Chosen::Start(start) => Ok(start.account_id == Some(adder)),
+    Chosen::Room(_) => {
+      let mut after = None;
+
+      loop {
+        let asked = AccountRoomsQuery {
+          after,
+          limit: Some(ROOM_PAGE),
+          account_id: Some(adder),
+          ..AccountRoomsQuery::default()
+        }
+        .through(Some(&messenger));
+        let page = service.account_rooms(&asked).await.map_err(|why| unanswered(key, why))?;
+
+        if page.items.iter().any(|listed| listed.id == room) {
+          return Ok(true);
+        }
+
+        match page.items.last() {
+          Some(last) if page.more && after.is_none_or(|before| last.id > before) => after = Some(last.id),
+          _ => return Ok(false),
+        }
+      }
+    }
+  }
 }
 
 /// A room on the record alone: an agent room with its answering agents, and no chat service behind it, its first
@@ -833,10 +959,24 @@ async fn agent_room(served: Served, asked: Adding) -> Accepted {
     return Err(bad("An agent room names the agents that answer it."));
   }
 
+  let own_programs = asked.own_programs.unwrap_or_default();
+
+  if own_programs.iter().any(|name| !members.contains(name)) {
+    return Err(bad("`ownPrograms` names only agents of `supervisors`."));
+  }
+
   let receiver: Receiver = (*served.receiver).clone();
 
   for name in &members {
-    super::supervisors::registered(&receiver, name).await?;
+    let agent = super::supervisors::registered(&receiver, name).await?;
+
+    // The room being made is nobody's own yet, so a supervisor of one room stands in none of them.
+    if let Some(own) = agents::Designated::of(&agent, "").bound_room {
+      return Err(code(&SupervisorRefusal::RoomBound {
+        supervisor: name.clone(),
+        room: own,
+      }));
+    }
   }
 
   let room = crate::roads::record::next_room(receiver.db()).await.map_err(store)?;
@@ -860,14 +1000,15 @@ async fn agent_room(served: Served, asked: Adding) -> Accepted {
   .await
   .map_err(store)?;
 
+  // Kept before the room names anyone, so its first round goes on the session chosen.
+  for name in &own_programs {
+    own_program::set_supervisor(receiver.db(), room, name, true, crate::now_ms())
+      .await
+      .map_err(store)?;
+  }
+
   for name in members {
-    crate::run(
-      receiver.db(),
-      r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-      vec![room.into(), name.into()],
-    )
-    .await
-    .map_err(store)?;
+    rows::add_supervisor(receiver.db(), room, &name).await.map_err(store)?;
   }
 
   // The account that opened it is its first member, let in by itself, and no line is said of it.
@@ -1066,6 +1207,13 @@ pub async fn choose_providers(State(served): State<Served>, writable: WritableRo
 
   held(&receiver, room).await?;
 
+  // A federated room's road is its own, and no other room is put on it.
+  let federation = Road::Federation.key();
+  let chosen = receiver.roads().chosen(room).await.map_err(room_unread)?;
+  if chosen.iter().flatten().chain(&asked.providers).any(|key| key == federation) {
+    return Err(code(&RoomAdditionRefusal::ProvidersFixed { room }));
+  }
+
   // An added room's chat service was chosen as it was added, and stays (docs/receiver.md, 「A room's chat
   // providers」).
   if added::is_added(receiver.db(), room).await.map_err(store)? {
@@ -1091,6 +1239,7 @@ pub async fn choose_providers(State(served): State<Served>, writable: WritableRo
   }
 
   providers::choose(receiver.db(), room, &asked.providers).await.map_err(store)?;
+  crate::chat::loops::withdraw(&receiver, room).judge_again(&receiver);
   standing(&receiver, room).await
 }
 
@@ -1224,6 +1373,12 @@ struct ListedBody {
   listed: bool,
 }
 
+/// The unit that holds a room, as a write carries it.
+#[derive(Deserialize)]
+struct HolderBody {
+  holder: String,
+}
+
 /// A room's avatar switch as a write carries it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1323,6 +1478,32 @@ pub async fn set_listed(State(served): State<Served>, writable: WritableRoom) ->
   listed::set(receiver.db(), room, asked.listed, crate::now_ms()).await.map_err(store)?;
 
   answered(json!({ "listed": asked.listed }))
+}
+
+/// `PUT /rooms/{roomId}/holder`: the unit that holds the room, which alone removes it from then on (docs/api.md,
+/// 「Rooms」). A unit's own call: one that names an account is refused.
+pub async fn set_holder(State(served): State<Served>, writable: WritableRoom) -> Answered {
+  let room = writable.room;
+
+  if writable.writer.account().is_some() {
+    return Err(refused(
+      StatusCode::BAD_REQUEST,
+      "bad-request",
+      "a unit holds a room as itself, for no account",
+    ));
+  }
+
+  let asked = read::<HolderBody>(writable.writer.body())?;
+  let holder = asked.holder.trim();
+  let receiver: Receiver = (*served.receiver).clone();
+
+  if holder.is_empty() {
+    return Err(refused(StatusCode::BAD_REQUEST, "bad-request", "a holder is named"));
+  }
+
+  held::set(receiver.db(), room, holder, crate::now_ms()).await.map_err(store)?;
+
+  answered(json!({ "holder": holder }))
 }
 
 /// `PUT /rooms/{roomId}/avatar-mode?by=`: a room's avatar switch, whether an agent's words may go out in a

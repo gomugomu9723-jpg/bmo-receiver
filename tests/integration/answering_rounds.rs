@@ -3,15 +3,16 @@
 //! all, what its working round took in since it began, and that nothing of the record stands once the round has
 //! ended, however it ended. The route naming the account an agent's verbs act as reads this record; what it makes
 //! of it is `tests/integration/acting_accounts.rs`. A send the receiver carries outside a round and outside a
-//! console talk writes no record at all, which is why a handoff, a consolidation, a touch and a note answer false.
+//! console talk writes no record of its own, which is why a handoff answers false, and a consolidation, a touch
+//! and a note do until words are pushed into them.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bmo_receiver::Fault;
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::conversation::{Answering, Conversations, Lines, Timings};
+use bmo_receiver::chat::conversation::{Answering, Conversations, HeardMessage, Lines};
 use bmo_receiver::chat::instructions::{Queued, queue};
+use bmo_receiver::chat::owner_order;
 use bmo_receiver::chat::relays::RELAY_SORT;
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::chat::talk::TalkRequest;
@@ -20,10 +21,12 @@ use bmo_receiver::receiver::{Inbound, Room};
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::fill_marks;
 use receiver_ports::agency::Said;
+use room_calls::sends::Asker;
 use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{timings, unnamed_owners_room as owners_room, until};
 use crate::integration::common::session::{StandInSession, no_stages};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, OWNERS_ACCOUNT, StandInChat, Standing, deployment, owned_by, registration, unrun,
@@ -46,18 +49,6 @@ const SAID_FROM: i64 = 1_760_000_000;
 const GROUP: i64 = -700;
 const MEMBER: i64 = 77;
 const SECOND: i64 = 88;
-
-/// How long a wait on what the rounds do stands before the test fails: what each waits on comes within
-/// milliseconds even on a loaded machine, so a condition that never comes fails the test fast.
-const BOUND: Duration = Duration::from_secs(3);
-
-fn owners_room() -> Room {
-  Room {
-    identity: None,
-    private_to: Some(OWNER),
-    sealed: false,
-  }
-}
 
 fn group_room() -> Room {
   Room {
@@ -91,26 +82,22 @@ fn said(room: i64, message_id: i64, sender: i64, text: &str) -> Inbound {
   }
 }
 
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working round
-// looked at often, and no window or wait running out while a test stands.
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
+fn heard(room: i64, message_id: i64, sender: i64) -> HeardMessage {
+  HeardMessage {
+    room,
+    message_id,
+    sender,
   }
 }
 
-// Waits, bounded, until `holds` does.
-async fn until(what: &str, holds: impl Fn() -> bool) {
-  let waited = tokio::time::timeout(BOUND, async {
-    while !holds() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "{what} never came");
+// A call the added agent's own round in `round` makes into `room`.
+fn asker(round: i64, room: i64) -> Asker {
+  Asker {
+    agent_name: Some(ADDED.into()),
+    by: Some(format!("chat:{round}")),
+    room: Some(room),
+    ..Asker::default()
+  }
 }
 
 /// A supervisor's conversations on the receiver's own parts, over the stand-in units, every round going on
@@ -222,6 +209,15 @@ impl Rounds {
   /// The round the supervisor carries now.
   fn answering(&self) -> Option<Answering> {
     self.added.answering()
+  }
+
+  /// The people's messages recorded for the supervisor's round answering in `room`.
+  fn heard(&self, room: i64) -> Vec<HeardMessage> {
+    bmo_receiver::receiver::Runner::heard(&self.runner, ADDED, None, room)
+  }
+
+  async fn owners_word(&self, asker: &Asker, message: Option<i64>) -> bool {
+    owner_order::owners(&self.standing.receiver, asker, message).await
   }
 
   /// The round is working: the session holds it, so the test can read what the round recorded.
@@ -370,31 +366,6 @@ async fn a_round_holding_a_word_no_sender_names_is_recorded_as_somebody_elses() 
   rounds.session.let_go();
 }
 
-#[tokio::test]
-async fn a_word_taken_into_the_working_round_with_no_sender_closes_the_record() {
-  let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
-
-  rounds.pushes_are_taken();
-  rounds.hear(GROUP, 1, OWNER, "the owner asks").await;
-  rounds.working().await;
-
-  assert_eq!(rounds.answering(), Some(Answering::of(GROUP).holding([OWNER])));
-
-  rounds.hear_no_sender(GROUP, 2, "a line the service filed in its own room").await;
-  until("the push into the working round", || {
-    !rounds.standing.agency.pushes.lock().unwrap().is_empty()
-  })
-  .await;
-
-  assert_eq!(
-    rounds.answering(),
-    Some(Answering::of(GROUP).holding([OWNER]).unattributed()),
-    "a word with no sender taken in while the round works closes it, and nothing reopens it"
-  );
-
-  rounds.session.let_go();
-}
-
 #[test]
 fn a_round_whose_agent_lines_cannot_be_read_holds_words_brought_in() {
   let batch = [said(GROUP, 1, OWNER, "the owner asks"), said(GROUP, 2, MEMBER, "a member adds")];
@@ -409,26 +380,86 @@ fn a_round_whose_agent_lines_cannot_be_read_holds_words_brought_in() {
     vec![OWNER, MEMBER],
     "the unreadable read is marked and nothing else about the batch is rejudged"
   );
+  assert!(
+    lines.messages.is_empty(),
+    "no line that may be an agent's is kept as a person's message"
+  );
 }
 
 #[tokio::test]
-async fn words_the_working_round_took_join_the_record() {
+async fn the_messages_a_round_holds_are_kept_until_it_ends() {
   let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
 
   rounds.pushes_are_taken();
-  rounds.hear(GROUP, 1, MEMBER, "a member asks").await;
+  rounds.hear(OWNER, 1, OWNER, "the owner asks").await;
   rounds.working().await;
 
-  assert_eq!(rounds.answering(), Some(Answering::of(GROUP).holding([MEMBER])));
+  assert_eq!(rounds.heard(OWNER), vec![heard(OWNER, 1, OWNER)]);
 
-  // A second member's words join the round that is working.
-  rounds.hear(GROUP, 2, SECOND, "another member adds").await;
-  until("the push into the working round", || {
-    !rounds.standing.agency.pushes.lock().unwrap().is_empty()
-  })
-  .await;
+  rounds.hear(GROUP, 2, MEMBER, "a member adds").await;
+  rounds.handed_over().await;
 
-  assert_eq!(rounds.answering(), Some(Answering::of(GROUP).holding([MEMBER, SECOND])));
+  assert_eq!(rounds.heard(OWNER), vec![heard(OWNER, 1, OWNER), heard(GROUP, 2, MEMBER)]);
+  assert_eq!(rounds.heard(GROUP), vec![], "the round answers in the owner's room, not the group");
+
+  rounds.session.let_go();
+  rounds.settled().await;
+
+  assert_eq!(rounds.heard(OWNER), vec![]);
+}
+
+#[tokio::test]
+async fn an_agent_s_line_is_no_person_s_message() {
+  let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
+  let gathering = rounds.added.hold_queues().await;
+
+  rounds.hear(GROUP, 1, OWNER, "the owner asks").await;
+  rounds.hear_an_agent(GROUP, 2, ADDED, "the supervisor's own answer comes back").await;
+  rounds.hear_no_sender(GROUP, 3, "a line the service filed in its own room").await;
+
+  drop(gathering);
+  rounds.working().await;
+
+  assert_eq!(rounds.heard(GROUP), vec![heard(GROUP, 1, OWNER)]);
+
+  rounds.session.let_go();
+}
+
+#[tokio::test]
+async fn only_the_owner_s_message_in_the_round_is_the_owner_s_word() {
+  let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
+  let gathering = rounds.added.hold_queues().await;
+
+  rounds.hear(GROUP, 1, OWNER, "the owner asks").await;
+  rounds.hear(GROUP, 2, MEMBER, "a member asks").await;
+
+  drop(gathering);
+  rounds.working().await;
+
+  let own = asker(GROUP, GROUP);
+
+  assert!(rounds.owners_word(&own, Some(1)).await);
+  assert!(rounds.owners_word(&asker(GROUP, OWNER), Some(1)).await, "into another room as well");
+  assert!(!rounds.owners_word(&own, Some(2)).await, "a member's message");
+  assert!(!rounds.owners_word(&own, Some(3)).await, "a message the round does not hold");
+  assert!(!rounds.owners_word(&own, None).await);
+  assert!(!rounds.owners_word(&Asker { job: true, ..own }, Some(1)).await);
+
+  rounds.session.let_go();
+}
+
+#[tokio::test]
+async fn a_number_both_rooms_hold_is_the_owner_s_word_only_where_both_are_his() {
+  let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
+
+  rounds.pushes_are_taken();
+  rounds.hear(OWNER, 1, OWNER, "the owner asks").await;
+  rounds.working().await;
+  rounds.hear(GROUP, 1, MEMBER, "a member adds").await;
+  rounds.handed_over().await;
+
+  assert!(rounds.owners_word(&asker(OWNER, OWNER), Some(1)).await);
+  assert!(!rounds.owners_word(&asker(OWNER, GROUP), Some(1)).await);
 
   rounds.session.let_go();
 }
@@ -464,6 +495,8 @@ async fn another_person_s_words_are_recorded_as_they_are_handed_to_the_working_r
   rounds.pushes_are_taken();
   rounds.hear(GROUP, 1, MEMBER, "a member asks").await;
   rounds.working().await;
+
+  assert_eq!(rounds.answering(), Some(Answering::of(GROUP).holding([MEMBER])));
 
   rounds.hear(GROUP, 2, SECOND, "another member adds").await;
   rounds.handed_over().await;
@@ -521,6 +554,8 @@ async fn a_line_standing_under_no_sender_is_recorded_as_it_is_handed_to_the_work
   rounds.hear(GROUP, 1, OWNER, "the owner asks").await;
   rounds.working().await;
 
+  assert_eq!(rounds.answering(), Some(Answering::of(GROUP).holding([OWNER])));
+
   rounds.hear_no_sender(GROUP, 2, "a line the service filed in its own room").await;
   rounds.handed_over().await;
 
@@ -554,6 +589,8 @@ async fn words_a_working_round_refused_are_recorded_and_call_a_round_of_their_ow
     "the words stand in the record while they are handed to a round that is about to refuse them"
   );
 
+  // Refused words are offered again at once, and an offer after the first is held by nothing.
+  *rounds.standing.agency.held_pushes.lock().unwrap() = None;
   held.notify_one();
   rounds.session.let_go();
   until("the round the refused words open", || rounds.session.prompts().len() > 1).await;

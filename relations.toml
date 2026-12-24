@@ -181,7 +181,7 @@ relation = "viewer"
 object = "receiver/room:*"
 why = "The research unit reads an owner's private room to find its recipient."
 
-# The brain, which reads rooms and keeps the read marks.
+# The brain, which reads rooms, keeps the read marks and tells a promise whose time has come.
 [[relation]]
 subject = "service:brain"
 relation = "editor"
@@ -199,6 +199,12 @@ subject = "service:brain"
 relation = "viewer"
 object = "receiver/person:*"
 why = "The brain reads the names of the people it speaks with."
+
+[[relation]]
+subject = "service:brain"
+relation = "editor"
+object = "receiver/instruction:*"
+why = "The brain queues the instruction that wakes an agent for a promise."
 
 # Units that ask which account a holder acts for, and the ground it acts on.
 [[relation]]
@@ -424,7 +430,7 @@ why = "The tool host tells a room that a call it ran in the background ended."
 # No relation stands for the accesses below: they are not between two principals of the web unit, or their relation
 # is the callee's own, declared in its own namespace.
 #
-# no relation: the receiver's CLI commands (owner-room, private-rooms, quiet, import, deliver-waiting, tool-env, draw
+# no relation: the receiver's CLI commands (owner-room, private-rooms, quiet, deliver-waiting, tool-env, draw
 #   verify) work on the database directly, guarded by whoever holds the configuration file on the host.
 # no relation: the placed tools (rooms, send) and this binary's commands in an agent's round call the routes under the
 #   agency's key, judged by the `service:agency` lines above; this binary's commands in a shell standing in no round call
@@ -459,6 +465,12 @@ subject = "service:project"
 relation = "act_for"
 object = "receiver/user:*"
 why = "The project unit calls for the person it names."
+
+[[relation]]
+subject = "service:project"
+relation = "editor"
+object = "receiver/instruction:*"
+why = "The project unit posts its notices into rooms."
 
 [[relation]]
 subject = "service:voc"

@@ -11,14 +11,14 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::Uri;
+use axum::http::{StatusCode, Uri};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use room_calls::line::NO_ROOM;
+use room_calls::line::UNNAMED_ROOM;
 use room_calls::sends::{
   BriefInput, FileInput, PhotoInput, PinInput, RandomDrawInput, ReactInput, SayInput, SpeakInput,
-  StickerInput, VoiceInput,
+  StickerInput, TalkReportInput, VoiceClaimInput, VoiceInput,
 };
 use send_tool::{ENTRIES, call};
 use tool_call::{Session, differences, input_schema};
@@ -42,20 +42,22 @@ struct Book {
 }
 
 async fn stood(book: Book) -> String {
-  async fn answered(State(book): State<Book>, uri: Uri, body: Bytes) -> Json<Value> {
+  async fn answered(State(book): State<Book>, uri: Uri, body: Bytes) -> (StatusCode, Json<Value>) {
     let path = uri.path().to_owned();
     let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
 
     book.taken.lock().unwrap().push((path.clone(), said));
-    Json(
-      book
-        .answers
-        .lock()
-        .unwrap()
-        .get(&path)
-        .cloned()
-        .unwrap_or(json!({ "lines": ["sent"], "answered": true })),
-    )
+    let answer = book
+      .answers
+      .lock()
+      .unwrap()
+      .get(&path)
+      .cloned()
+      .unwrap_or(json!({ "lines": ["sent"], "answered": true }));
+    // An answer that carries a code is a route's refusal.
+    let status = if answer.get("code").is_some() { StatusCode::NOT_FOUND } else { StatusCode::OK };
+
+    (status, Json(answer))
   }
 
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,14 +89,6 @@ fn line_of(agent: &str, chat: i64, via: &str, began: i64) -> BTreeMap<String, St
     ("BMO_RUN_BEGAN".to_owned(), began.to_string()),
     ("BMO_RUN_MESSAGES".to_owned(), "7".to_owned()),
   ])
-}
-
-// A call's record with no round: made while no run is going, so it reads no room and no agent.
-fn bare_record(data_root: &Path) -> Session {
-  Session {
-    data_root: data_root.to_path_buf(),
-    ..Session::default()
-  }
 }
 
 // A call's record: the data root naming the stood units, and the round the call is made in.
@@ -134,7 +128,7 @@ async fn say_is_asked_of_the_receivers_sends_route_with_the_line_as_its_asker() 
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "say", json!({ "text": "hello there" })).await;
+  let answered = call(&session, "say", json!({ "chat": ROOM, "text": "hello there" })).await;
 
   assert_eq!(schema_of("say.json"), input_schema::<SayInput>());
   assert!(!answered.is_error, "{}", answered.plain());
@@ -146,7 +140,7 @@ async fn say_is_asked_of_the_receivers_sends_route_with_the_line_as_its_asker() 
     json!({
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "say",
-      "input": { "text": "hello there" },
+      "input": { "chat": ROOM, "text": "hello there" },
     }),
   );
 }
@@ -159,7 +153,8 @@ async fn a_send_carries_the_reply_target_the_tool_names() {
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "say", json!({ "text": "hello there", "replyTo": 20620 })).await;
+  let answered =
+    call(&session, "say", json!({ "chat": ROOM, "text": "hello there", "replyTo": 20620 })).await;
 
   assert!(!answered.is_error, "{}", answered.plain());
   let (_, body) = asked_of(&book);
@@ -175,8 +170,12 @@ async fn a_reply_target_written_as_a_string_arrives_with_every_digit() {
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered =
-    call(&session, "say", json!({ "text": "hello there", "replyTo": "3995234153169031169" })).await;
+  let answered = call(
+    &session,
+    "say",
+    json!({ "chat": ROOM, "text": "hello there", "replyTo": "3995234153169031169" }),
+  )
+  .await;
 
   assert!(!answered.is_error, "{}", answered.plain());
   let (_, body) = asked_of(&book);
@@ -272,6 +271,7 @@ async fn voice_is_asked_with_its_path_its_caption_and_what_it_says() {
     &session,
     "voice",
     json!({
+      "chat": ROOM,
       "path": "/tmp/note.ogg",
       "caption": "the news",
       "said": "today's news",
@@ -291,6 +291,7 @@ async fn voice_is_asked_with_its_path_its_caption_and_what_it_says() {
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "voice",
       "input": {
+      "chat": ROOM,
         "path": "/tmp/note.ogg",
         "caption": "the news",
         "said": "today's news",
@@ -309,7 +310,8 @@ async fn speak_is_asked_for_the_lines_own_room_with_its_emotion() {
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "speak", json!({ "text": "the news", "emotion": "calm" })).await;
+  let answered =
+    call(&session, "speak", json!({ "chat": ROOM, "text": "the news", "emotion": "calm" })).await;
 
   assert_eq!(schema_of("speak.json"), input_schema::<SpeakInput>());
   assert!(!answered.is_error, "{}", answered.plain());
@@ -321,7 +323,7 @@ async fn speak_is_asked_for_the_lines_own_room_with_its_emotion() {
     json!({
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "speak",
-      "input": { "text": "the news", "emotion": "calm" },
+      "input": { "chat": ROOM, "text": "the news", "emotion": "calm" },
     }),
   );
 }
@@ -338,6 +340,7 @@ async fn brief_is_asked_of_the_sends_route_for_the_turns_own_room_with_its_kind_
     &session,
     "brief",
     json!({
+      "chat": ROOM,
       "kind": "summary",
       "message": "900",
       "text": "The backup finished.",
@@ -358,6 +361,7 @@ async fn brief_is_asked_of_the_sends_route_for_the_turns_own_room_with_its_kind_
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "brief",
       "input": {
+      "chat": ROOM,
         "kind": "summary",
         "message": 900,
         "text": "The backup finished.",
@@ -376,7 +380,7 @@ async fn react_is_asked_on_the_message_it_acts_on_with_the_emoji_it_clears_with(
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "react", json!({ "message": 900, "emoji": "" })).await;
+  let answered = call(&session, "react", json!({ "chat": ROOM, "message": 900, "emoji": "" })).await;
 
   assert_eq!(schema_of("react.json"), input_schema::<ReactInput>());
   assert!(!answered.is_error, "{}", answered.plain());
@@ -388,7 +392,7 @@ async fn react_is_asked_on_the_message_it_acts_on_with_the_emoji_it_clears_with(
     json!({
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "react",
-      "input": { "message": 900, "emoji": "" },
+      "input": { "chat": ROOM, "message": 900, "emoji": "" },
     }),
   );
 }
@@ -401,7 +405,7 @@ async fn pin_is_asked_on_its_message_or_unpinned_there() {
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "pin", json!({ "message": 900, "unpin": true })).await;
+  let answered = call(&session, "pin", json!({ "chat": ROOM, "message": 900, "unpin": true })).await;
 
   assert_eq!(schema_of("pin.json"), input_schema::<PinInput>());
   assert!(!answered.is_error, "{}", answered.plain());
@@ -413,7 +417,7 @@ async fn pin_is_asked_on_its_message_or_unpinned_there() {
     json!({
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "pin",
-      "input": { "message": 900, "unpin": true },
+      "input": { "chat": ROOM, "message": 900, "unpin": true },
     }),
   );
 }
@@ -426,7 +430,7 @@ async fn sticker_is_asked_by_its_emoji_alone() {
   write_env(data.path(), base);
   let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
 
-  let answered = call(&session, "sticker", json!({ "emoji": ":+1:" })).await;
+  let answered = call(&session, "sticker", json!({ "chat": ROOM, "emoji": ":+1:" })).await;
 
   assert_eq!(schema_of("sticker.json"), input_schema::<StickerInput>());
   assert!(!answered.is_error, "{}", answered.plain());
@@ -438,7 +442,7 @@ async fn sticker_is_asked_by_its_emoji_alone() {
     json!({
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "sticker",
-      "input": { "emoji": ":+1:" },
+      "input": { "chat": ROOM, "emoji": ":+1:" },
     }),
   );
 }
@@ -455,6 +459,7 @@ async fn a_draw_is_asked_with_its_shape_and_its_label() {
     &session,
     "random_draw",
     json!({
+      "chat": ROOM,
       "shape": "dice",
       "count": 2,
       "sides": 6,
@@ -475,6 +480,7 @@ async fn a_draw_is_asked_with_its_shape_and_its_label() {
       "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
       "tool": "random_draw",
       "input": {
+      "chat": ROOM,
         "shape": "dice",
         "count": 2,
         "sides": 6,
@@ -498,7 +504,7 @@ async fn a_round_its_agent_reset_after_it_began_comes_back_refused_by_the_receiv
     json!({ "lines": [], "refusal": "agent-a was reset after this round began, so nothing the round does is kept any more" }),
   );
 
-  let answered = call(&session, "say", json!({ "text": "late" })).await;
+  let answered = call(&session, "say", json!({ "chat": ROOM, "text": "late" })).await;
   let (_, body) = asked_of(&book);
 
   assert!(answered.is_error);
@@ -508,16 +514,38 @@ async fn a_round_its_agent_reset_after_it_began_comes_back_refused_by_the_receiv
 }
 
 #[tokio::test]
-async fn a_call_outside_any_room_or_any_agents_round_is_refused_without_asking() {
+async fn a_send_naming_no_room_is_refused_without_asking_even_in_a_rooms_own_round() {
   let book = Book::default();
   let base = stood(book.clone()).await;
   let data = tempdir().unwrap();
   write_env(data.path(), base);
-  let session = bare_record(data.path());
+  let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
+  let sends = [
+    ("say", json!({ "text": "hello" })),
+    ("photo", json!({ "pictures": [{ "url": "https://example.org/a.png" }] })),
+    ("file", json!({ "files": [{ "path": "/tmp/notes.txt" }] })),
+    ("voice", json!({ "path": "/tmp/note.ogg" })),
+    ("speak", json!({ "text": "the news" })),
+    ("brief", json!({ "kind": "summary", "message": "900", "text": "The backup finished." })),
+    ("react", json!({ "message": 900, "emoji": "" })),
+    ("pin", json!({ "message": 900 })),
+    ("sticker", json!({ "emoji": ":+1:" })),
+    ("random_draw", json!({ "shape": "dice" })),
+  ];
 
-  let nowhere = call(&session, "say", json!({ "text": "hello" })).await;
+  // Every entry but the claim and the talk's report, which act in the round's own room where they name none.
+  assert_eq!(sends.len(), ENTRIES.len() - 2);
 
-  assert!(nowhere.is_error && nowhere.plain().contains(NO_ROOM));
+  for (name, arguments) in sends {
+    let answered = call(&session, name, arguments).await;
+
+    assert!(
+      answered.is_error && answered.plain().contains(UNNAMED_ROOM),
+      "{name}: {}",
+      answered.plain()
+    );
+  }
+
   assert!(book.taken.lock().unwrap().is_empty());
 }
 
@@ -532,7 +560,7 @@ async fn the_executable_answers_one_request_on_its_standard_streams() {
     "protocol": 1,
     "kind": "call",
     "entry": "bmo/sticker",
-    "arguments": { "emoji": ":+1:" },
+    "arguments": { "chat": ROOM, "emoji": ":+1:" },
     "session": {
       "dataRoot": data.path(),
       "runVariables": line_of("agent-a", ROOM, "road-a", 1_000),
@@ -562,4 +590,73 @@ async fn the_executable_answers_one_request_on_its_standard_streams() {
     json!({ "content": [{ "type": "text", "text": "sent" }], "isError": false }),
   );
   assert_eq!(routes_of(&book), Vec::from(["/sends"]));
+}
+
+#[tokio::test]
+async fn a_voice_is_claimed_on_the_parts_route_in_the_rounds_own_room_where_none_is_named() {
+  let book = Book::default();
+  let base = stood(book.clone()).await;
+  let data = tempdir().unwrap();
+  write_env(data.path(), base);
+  let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
+  let route = format!("/rooms/{ROOM}/live-parts/900/claim");
+
+  book.answers.lock().unwrap().insert(route.clone(), json!({}));
+
+  let answered = call(&session, "voice_claim", json!({ "message": "900", "name": "Jun" })).await;
+
+  assert_eq!(schema_of("voice_claim.json"), input_schema::<VoiceClaimInput>());
+  assert!(!answered.is_error, "{}", answered.plain());
+  let (asked, body) = asked_of(&book);
+
+  assert_eq!(asked, route);
+  assert_eq!(
+    body,
+    json!({
+      "asker": { "room": ROOM, "via": "road-a", "agentName": "agent-a", "began": 1_000, "by": format!("chat:{ROOM}") },
+      "name": "Jun",
+    }),
+  );
+  let gone = "No part of a live talk is held under that message";
+
+  book.answers.lock().unwrap().insert(route, json!({ "code": "no-part", "error": gone }));
+
+  let refused = call(&session, "voice_claim", json!({ "message": "900" })).await;
+
+  assert!(refused.is_error && refused.plain().contains(gone), "{}", refused.plain());
+}
+
+#[tokio::test]
+async fn a_talk_s_report_goes_to_the_reports_route_of_the_rounds_own_room() {
+  let book = Book::default();
+  let base = stood(book.clone()).await;
+  let data = tempdir().unwrap();
+  write_env(data.path(), base);
+  let session = record(data.path(), "agent-a", ROOM, "road-a", 1_000);
+  let route = format!("/rooms/{ROOM}/talk-reports");
+  let arguments = json!({ "kind": "cancel", "content": "the backup" });
+
+  book.answers.lock().unwrap().insert(route.clone(), json!({}));
+
+  let answered = call(&session, "talk_report", arguments.clone()).await;
+
+  assert_eq!(schema_of("talk_report.json"), input_schema::<TalkReportInput>());
+  assert!(!answered.is_error, "{}", answered.plain());
+
+  let (asked, body) = asked_of(&book);
+
+  assert_eq!(asked, route);
+  assert_eq!((body["kind"].as_str(), body["content"].as_str()), (Some("cancel"), Some("the backup")));
+
+  let gone = "Only a live talk's own session hands words over";
+
+  book
+    .answers
+    .lock()
+    .unwrap()
+    .insert(route, json!({ "code": "not-talk-session", "error": gone }));
+
+  let refused = call(&session, "talk_report", arguments).await;
+
+  assert!(refused.is_error && refused.plain().contains(gone), "{}", refused.plain());
 }

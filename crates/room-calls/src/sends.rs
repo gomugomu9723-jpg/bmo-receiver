@@ -20,6 +20,9 @@ use crate::line::{Line, Room};
 /// The route every send is asked of.
 pub const SENDS_PATH: &str = "/sends";
 
+// How long the receiver is given to save a claimed voice.
+const CLAIMED_WITHIN: Duration = Duration::from_secs(60);
+
 /// How long the receiver is given to answer a call that hands words on or refuses them and sends nothing in the
 /// call itself: a line, a spoken talk.
 pub const HANDED_WITHIN: Duration = Duration::from_secs(60);
@@ -69,10 +72,11 @@ fn number_schema(_: &mut SchemaGenerator) -> Schema {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SayInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
-  /// The road to send on, where it is not the one this round answers on.
+  /// The road to send on; by default the round's own in its own room, and that room's own in any other.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub via: Option<String>,
   /// The words.
@@ -89,6 +93,10 @@ pub struct SayInput {
   )]
   #[schemars(schema_with = "number_schema")]
   pub reply_to: Option<i64>,
+  /// Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted
+  /// original, each written exactly as the words hold it.
+  #[serde(rename = "asIs", default, skip_serializing_if = "Vec::is_empty")]
+  pub as_is: Vec<String>,
 }
 
 /// One picture of an album.
@@ -105,10 +113,11 @@ pub struct Picture {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PhotoInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
-  /// The road to send on, where it is not the one this round answers on.
+  /// The road to send on; by default the round's own in its own room, and that room's own in any other.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub via: Option<String>,
   /// The pictures, in order.
@@ -125,6 +134,19 @@ pub struct PhotoInput {
   )]
   #[schemars(schema_with = "number_schema")]
   pub reply_to: Option<i64>,
+  /// The owner's message that asked for or allowed another room's file, by its number, as a string of digits.
+  #[serde(
+    rename = "ownerMessage",
+    default,
+    skip_serializing_if = "Option::is_none",
+    deserialize_with = "replied_number"
+  )]
+  #[schemars(schema_with = "number_schema")]
+  pub owner_message: Option<i64>,
+  /// Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted
+  /// original, each written exactly as the words hold it.
+  #[serde(rename = "asIs", default, skip_serializing_if = "Vec::is_empty")]
+  pub as_is: Vec<String>,
 }
 
 /// One file of a file send.
@@ -141,10 +163,11 @@ pub struct FileToSend {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
-  /// The road to send on, where it is not the one this round answers on.
+  /// The road to send on; by default the round's own in its own room, and that room's own in any other.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub via: Option<String>,
   /// The files, in order: one goes as a document, several as one album.
@@ -161,15 +184,29 @@ pub struct FileInput {
   )]
   #[schemars(schema_with = "number_schema")]
   pub reply_to: Option<i64>,
+  /// The owner's message that asked for or allowed another room's file, by its number, as a string of digits.
+  #[serde(
+    rename = "ownerMessage",
+    default,
+    skip_serializing_if = "Option::is_none",
+    deserialize_with = "replied_number"
+  )]
+  #[schemars(schema_with = "number_schema")]
+  pub owner_message: Option<i64>,
+  /// Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted
+  /// original, each written exactly as the words hold it.
+  #[serde(rename = "asIs", default, skip_serializing_if = "Vec::is_empty")]
+  pub as_is: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoiceInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
-  /// The road to send on, where it is not the one this round answers on.
+  /// The road to send on; by default the round's own in its own room, and that room's own in any other.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub via: Option<String>,
   /// The path of an OGG/Opus file on this machine.
@@ -180,7 +217,8 @@ pub struct VoiceInput {
   /// What the note says, where the caption is not it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub said: Option<String>,
-  /// What was actually read out, where that differs from the caption.
+  /// What was actually read out, where that differs from the caption; required where the voice messages are held
+  /// to one language.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub transcript: Option<String>,
   /// The message this send replies to, by its number in the room, as a string of digits.
@@ -192,6 +230,10 @@ pub struct VoiceInput {
   )]
   #[schemars(schema_with = "number_schema")]
   pub reply_to: Option<i64>,
+  /// Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted
+  /// original, each written exactly as the words hold it.
+  #[serde(rename = "asIs", default, skip_serializing_if = "Vec::is_empty")]
+  pub as_is: Vec<String>,
 }
 
 /// A spoken talk asked of a room by its words, ahead of any synthesis: the voice it is spoken in, the written words
@@ -224,18 +266,24 @@ pub struct TalkInput {
 }
 
 /// The agent's own words said aloud as a voice note in its own voice: the words it says, the emotion it says them
-/// with, the room it says them in where that is not its round's own, and the message it answers where it names one.
+/// with, the room it says them in, and the message it answers where it names one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpeakInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
-  /// The road to send on, where it is not the one this round answers on.
+  /// The road to send on; by default the round's own in its own room, and that room's own in any other.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub via: Option<String>,
-  /// The words the voice says.
+  /// The written words: what the room reads of the note.
   pub text: String,
+  /// The spoken words the voice says in their place, where the caller refined the mechanical conversion's reading;
+  /// said as the conversion made them where absent. Required, in the voice language, where `text` is not in the
+  /// language the voice messages are held to.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub spoken: Option<String>,
   /// The one emotion the words are said with, of those the voice lists; said plainly where absent.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub emotion: Option<String>,
@@ -248,6 +296,10 @@ pub struct SpeakInput {
   )]
   #[schemars(schema_with = "number_schema")]
   pub reply_to: Option<i64>,
+  /// Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted
+  /// original, each written exactly as the words hold it.
+  #[serde(rename = "asIs", default, skip_serializing_if = "Vec::is_empty")]
+  pub as_is: Vec<String>,
 }
 
 /// What a briefing is for: `summary` of a notice turn's line, or `full` reading of a line.
@@ -264,8 +316,9 @@ pub enum BriefKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BriefInput {
-  /// The room, by chat id, where it is not this turn's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
   /// The kind of briefing: `summary` of a notice turn's line, or `full` reading of a line.
   pub kind: BriefKind,
@@ -281,13 +334,70 @@ pub struct BriefInput {
   /// The one emotion the briefing is said with, of those the voice lists; said plainly where absent.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub emotion: Option<String>,
+  /// Phrases of the words that stay in the language they are in: a translation that was asked for, or a quoted
+  /// original, each written exactly as the words hold it.
+  #[serde(rename = "asIs", default, skip_serializing_if = "Vec::is_empty")]
+  pub as_is: Vec<String>,
+}
+
+/// A voice claimed by the one who spoke a part of a live talk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceClaimInput {
+  /// The room the part was said in, by chat id; the round's own where absent.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub chat: Option<i64>,
+  /// The part's message, by its number in the room, as a string of digits.
+  #[serde(deserialize_with = "message_number")]
+  #[schemars(schema_with = "number_schema")]
+  pub message: i64,
+  /// The name the speaker gave, where they are not the account speaking in the talk.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub name: Option<String>,
+}
+
+/// What a live talk's session hands the working session beside the talk's lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TalkReportKind {
+  /// Work asked of the agent.
+  Ask,
+  /// Something said before set right.
+  Correction,
+  /// Work asked before called off.
+  Cancel,
+}
+
+impl TalkReportKind {
+  /// The word it travels by.
+  pub fn word(self) -> &'static str {
+    match self {
+      TalkReportKind::Ask => "ask",
+      TalkReportKind::Correction => "correction",
+      TalkReportKind::Cancel => "cancel",
+    }
+  }
+}
+
+/// Work, a correction or a cancel handed from a live talk to the working session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TalkReportInput {
+  /// The talk's room, by chat id; the round's own where absent.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub chat: Option<i64>,
+  /// What is handed over: `ask`, `correction` or `cancel`.
+  pub kind: TalkReportKind,
+  /// What the working session is to do, set right or call off, in words that stand on their own.
+  pub content: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReactInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
   /// The road to send on, where it is not the one this round answers on.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,8 +413,9 @@ pub struct ReactInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PinInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
   /// The road to send on, where it is not the one this round answers on.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,8 +432,9 @@ pub struct PinInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StickerInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
   /// The road to send on, where it is not the one this round answers on.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -354,8 +466,9 @@ pub enum DrawShape {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RandomDrawInput {
-  /// The room, by chat id, where it is not this round's own.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// The room, by chat id: always named, this round's own included.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[schemars(required)]
   pub chat: Option<i64>,
   /// The road to send on, where it is not the one this round answers on.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -465,6 +578,29 @@ impl Act {
       Self::Talk(_) => "talk",
     }
   }
+
+  /// The first phrase of `asIs` the act's words do not hold, a blank one included; none where all stand in them.
+  pub fn absent_as_is(&self) -> Option<&str> {
+    let (words, as_is): (Vec<Option<&str>>, &[String]) = match self {
+      Self::Say(input) => (vec![Some(&input.text)], &input.as_is),
+      Self::Photo(input) => (vec![input.caption.as_deref()], &input.as_is),
+      Self::File(input) => (vec![input.caption.as_deref()], &input.as_is),
+      Self::Voice(input) => (
+        vec![input.caption.as_deref(), input.said.as_deref(), input.transcript.as_deref()],
+        &input.as_is,
+      ),
+      Self::Speak(input) => (vec![Some(&input.text), input.spoken.as_deref()], &input.as_is),
+      Self::Brief(input) => (vec![Some(&input.text), input.title.as_deref()], &input.as_is),
+      _ => return None,
+    };
+
+    as_is
+      .iter()
+      .find(|phrase| {
+        phrase.trim().is_empty() || !words.iter().flatten().any(|held| held.contains(phrase.as_str()))
+      })
+      .map(String::as_str)
+  }
 }
 
 /// Who asks a send: the room it goes into and the road the round names for it, the agent whose round asks — none
@@ -489,6 +625,9 @@ pub struct Asker {
   pub job: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub from: Option<String>,
+  /// The session the asking round goes on, which tells apart two rounds of one agent working in one room.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub session: Option<String>,
 }
 
 impl Asker {
@@ -503,6 +642,7 @@ impl Asker {
       by: line.chat.or(room.map(|room| room.chat)).map(|chat| format!("chat:{chat}")),
       job: line.job,
       from: None,
+      session: line.session.clone(),
     }
   }
 }
@@ -560,6 +700,56 @@ pub async fn ask_within(
     receiver.post_answered(SENDS_PATH, &body, within).await.map_err(Unsent::Unreached)?;
 
   answered(SENDS_PATH, status, &said)
+}
+
+/// The claim of the voice of a live talk's part asked of the running receiver, for the room's supervisor.
+pub async fn claim_voice(
+  receiver: &Service,
+  asker: &Asker,
+  room: i64,
+  input: &VoiceClaimInput,
+) -> Result<(), Unsent> {
+  let path = format!("/rooms/{room}/live-parts/{}/claim", input.message);
+  let body = serde_json::json!({ "asker": asker, "name": input.name });
+  let (status, said) =
+    receiver.put_answered(&path, &body, CLAIMED_WITHIN).await.map_err(Unsent::Unreached)?;
+
+  if (200..300).contains(&status) {
+    return Ok(());
+  }
+
+  Err(match said.get("error").and_then(Value::as_str) {
+    Some(refusal) => Unsent::Refused {
+      lines: Vec::new(),
+      refusal: refusal.to_owned(),
+    },
+    None => Unsent::Untaken(status),
+  })
+}
+
+/// What a live talk's session hands the working session, asked of the running receiver.
+pub async fn report_talk(
+  receiver: &Service,
+  asker: &Asker,
+  room: i64,
+  input: &TalkReportInput,
+) -> Result<(), Unsent> {
+  let path = format!("/rooms/{room}/talk-reports");
+  let body = serde_json::json!({ "asker": asker, "kind": input.kind, "content": input.content });
+  let (status, said) =
+    receiver.post_answered(&path, &body, HANDED_WITHIN).await.map_err(Unsent::Unreached)?;
+
+  if (200..300).contains(&status) {
+    return Ok(());
+  }
+
+  Err(match said.get("error").and_then(Value::as_str) {
+    Some(refusal) => Unsent::Refused {
+      lines: Vec::new(),
+      refusal: refusal.to_owned(),
+    },
+    None => Unsent::Untaken(status),
+  })
 }
 
 /// What the receiver's answer to a send says of it: the lines it said, and the refusal it ended in.

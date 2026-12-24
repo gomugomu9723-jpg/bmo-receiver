@@ -7,18 +7,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::conversation::{Conversations, Timings};
+use bmo_receiver::chat::conversation::{Conversations, Saying};
 use bmo_receiver::chat::cut_off::{self, CUT_OFF, CutOffs};
 use bmo_receiver::chat::instructions::{Queued, queue};
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::hearing::Hearing;
-use bmo_receiver::receiver::{Inbound, Room};
-use bmo_receiver::{now_ms, one};
+use bmo_receiver::receiver::Inbound;
+use bmo_receiver::{now_ms, one, run};
 use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{timings, unnamed_owners_room as owners_room, until};
 use crate::integration::common::session::StandInSession;
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, OWNERS_ACCOUNT, StandInChat, Standing, deployment, owned_by, registration, unrun,
@@ -45,15 +46,6 @@ const WAITED: &str = "an instruction that waited";
 /// milliseconds even on a loaded machine, so a condition that never comes fails the test fast.
 const BOUND: Duration = Duration::from_secs(3);
 
-// The owner's private chat, the room every round of these tests runs in.
-fn owners_room() -> Room {
-  Room {
-    identity: None,
-    private_to: Some(OWNER),
-    sealed: false,
-  }
-}
-
 fn said(message_id: i64, text: &str) -> Inbound {
   Inbound {
     chat_id: OWNER,
@@ -76,28 +68,6 @@ fn said(message_id: i64, text: &str) -> Inbound {
     reader_account: None,
     album: None,
   }
-}
-
-// The round's timings cut to what the tests can wait on: the queue handing over at once, the working send
-// looked at often, and no window or wait running out while a test stands.
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
-
-// Waits, bounded, until `holds` does.
-async fn until(what: &str, holds: impl Fn() -> bool) {
-  let waited = tokio::time::timeout(BOUND, async {
-    while !holds() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "{what} never came");
 }
 
 /// A supervisor's rounds in the owner's chat, other than the default answerer's, standing on the receiver's own conversations and the stand-in
@@ -413,4 +383,60 @@ async fn a_quiet_instruction_for_a_supervisor_not_woken_yet_is_handed() {
     rounds.runner.standing(AGENT).is_some(),
     "handing it made the supervisor's conversations"
   );
+}
+
+// The rooms that were queued the answer the added agent said in the owner's chat, where another room waits for it.
+async fn answer_relayed_to(bound: bool) -> i64 {
+  const ASKING: i64 = -900;
+  let rounds = Rounds::on(StandInSession::new(SESSION, ANSWER).holding_the_first()).await;
+  let db = rounds.standing.receiver.db();
+  let mut agents = rounds.standing.agency.agents();
+
+  if bound {
+    agents[1].row.insert("boundRoom".to_owned(), serde_json::json!(OWNER));
+  }
+
+  rounds.standing.agency.registering(agents);
+  bmo_receiver::receiver::rows::add_supervisor(db, OWNER, ADDED).await.unwrap();
+  rounds.hear(1, FIRST).await;
+  until("the send", || rounds.session.working()).await;
+  run(
+    db,
+    r#"INSERT INTO "say_relays" ("chat_id", "reply_to", "opening", "created_at", "expires_at")
+       VALUES ($1, $2, 'asked', 0, 4102444800000)"#,
+    vec![OWNER.into(), ASKING.into()],
+  )
+  .await
+  .unwrap();
+
+  let said = Saying {
+    words: ANSWER.to_owned(),
+    send: None,
+    reply_to: None,
+    via: None,
+    spoken: None,
+  };
+
+  bmo_receiver::receiver::Runner::say(&rounds.runner, ADDED, None, OWNER, OWNER, said)
+    .await
+    .unwrap();
+  rounds.session.let_go();
+  rounds.settled().await;
+
+  one(
+    db,
+    r#"SELECT COUNT(*) AS "n" FROM "instructions" WHERE "chat_id" = $1"#,
+    vec![ASKING.into()],
+  )
+  .await
+  .unwrap()
+  .unwrap()
+  .try_get("", "n")
+  .unwrap()
+}
+
+#[tokio::test]
+async fn a_supervisor_of_one_rooms_answer_is_never_relayed_to_the_room_that_asked() {
+  assert_eq!(answer_relayed_to(false).await, 1, "any other supervisor's answer is relayed");
+  assert_eq!(answer_relayed_to(true).await, 0);
 }

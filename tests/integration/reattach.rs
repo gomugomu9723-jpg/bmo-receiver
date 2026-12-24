@@ -4,17 +4,21 @@
 //! look that carried no words probes the named run where the stream stays silent.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bmo_receiver::chat::attach::{Followed, Probed, Step};
 use bmo_receiver::chat::conversation::Failure;
 use receiver_ports::agency::{Event, Output};
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::integration::common::units::StandInAgency;
 
 const SESSION: &str = "agent-a@agent";
 const KINDS: &[&str] = &["session.changed"];
+// An answer bound no test here reaches, its held reads let go by the test itself.
+const UNHURRIED: Duration = Duration::from_secs(60);
 
 fn start(id: i64, run: &str) -> Event {
   Event {
@@ -45,7 +49,7 @@ async fn cut_after_its_start(agency: &Arc<StandInAgency>) -> Followed {
   agency.streaming(vec![vec![start(10, "run-1")], vec![]]);
 
   let mut followed =
-    Followed::open(agency.clone(), SESSION, KINDS, Some(9), Duration::from_millis(1)).await;
+    Followed::open(agency.clone(), SESSION, KINDS, Some(9), Duration::from_millis(1), UNHURRIED).await;
 
   assert!(matches!(followed.next().await, Ok(Step::Event(_))));
   assert_eq!(followed.run().as_deref(), Some("run-1"));
@@ -86,7 +90,7 @@ async fn a_send_never_named_asks_to_be_sent_again() {
   agency.streaming(vec![vec![], vec![]]);
 
   let mut followed =
-    Followed::open(agency.clone(), SESSION, KINDS, Some(9), Duration::from_millis(1)).await;
+    Followed::open(agency.clone(), SESSION, KINDS, Some(9), Duration::from_millis(1), UNHURRIED).await;
 
   assert!(matches!(followed.next().await, Ok(Step::Unnamed)));
   assert_eq!(followed.run(), None);
@@ -208,11 +212,155 @@ async fn a_probe_of_the_named_run_tells_it_gone_or_running_or_says_nothing() {
   );
 
   let absent = Arc::new(StandInAgency::new());
-  absent.output_unreachable.store(true, std::sync::atomic::Ordering::SeqCst);
+  absent.output_unreachable.store(true, Ordering::SeqCst);
   let followed = cut_after_its_start(&absent).await;
 
   assert!(
     matches!(followed.probe().await, Probed::Going),
     "an agency that answers nothing says nothing"
   );
+}
+
+#[tokio::test]
+async fn an_end_published_after_the_first_reading_is_read_once_the_output_says_ended() {
+  let agency = Arc::new(StandInAgency::new());
+
+  agency.reading(
+    SESSION,
+    Output {
+      run: "run-1".to_owned(),
+      running: false,
+      ..Output::default()
+    },
+  );
+  agency.keeping(vec![start(10, "run-1")]);
+  agency.keeping_after_output(vec![start(10, "run-1"), ended(11, "run-1", "late")]);
+
+  let mut followed = cut_after_its_start(&agency).await;
+
+  let Ok(Step::Ended(end)) = followed.next().await else {
+    panic!("the end that stands after the output read is the send's")
+  };
+
+  assert_eq!(end["answer"].as_str(), Some("late"));
+}
+
+// A run named on a stream that stays open, its output reads held: the following is cut once and stands in the
+// output read of its re-attachment.
+async fn held_in_its_re_attachment(
+  running: bool,
+  cut: fn(&Followed),
+) -> (Arc<StandInAgency>, Followed, Arc<Notify>) {
+  let agency = Arc::new(StandInAgency::new());
+  let held = Arc::new(Notify::new());
+
+  agency.reading(
+    SESSION,
+    Output {
+      run: "run-1".to_owned(),
+      running,
+      ..Output::default()
+    },
+  );
+  agency.streams_stay_open.store(true, Ordering::SeqCst);
+  agency.streaming(std::iter::once(vec![start(10, "run-1")]).chain(vec![vec![]; CUTS + 2]).collect());
+  *agency.held_outputs.lock().unwrap() = Some(held.clone());
+
+  let mut followed =
+    Followed::open(agency.clone(), SESSION, KINDS, Some(9), Duration::from_millis(1), UNHURRIED).await;
+
+  assert!(matches!(soon(&mut followed, "the run's naming").await, Ok(Step::Event(_))));
+
+  cut(&followed);
+  settle().await;
+  assert_eq!(reads(&agency), 1, "the re-attachment stands in its output read");
+
+  for _ in 0..CUTS {
+    cut(&followed);
+    settle().await;
+  }
+
+  assert_eq!(reads(&agency), 1, "a cut told during the re-attachment started its read over");
+
+  (agency, followed, held)
+}
+
+const CUTS: usize = 5;
+
+// The next step, or a failure naming what never came.
+async fn soon(followed: &mut Followed, what: &str) -> Result<Step, Failure> {
+  tokio::time::timeout(Duration::from_secs(2), followed.next())
+    .await
+    .unwrap_or_else(|_| panic!("{what} never came"))
+}
+
+// Every task that can go on goes on; the stand-in answers at once wherever it holds nothing.
+async fn settle() {
+  for _ in 0..32 {
+    tokio::task::yield_now().await;
+  }
+}
+
+fn reads(agency: &StandInAgency) -> usize {
+  agency.output_reads.lock().unwrap().len()
+}
+
+#[tokio::test]
+async fn cuts_told_during_a_re_attachment_to_an_ended_run_never_start_its_read_over() {
+  let (agency, mut followed, held) = held_in_its_re_attachment(false, Followed::cut).await;
+
+  held.notify_one();
+
+  let failure = soon(&mut followed, "the ended run's failure").await.unwrap_err();
+
+  assert!(matches!(failure, Failure::Transport(_)), "{failure:?}");
+  assert_eq!(reads(&agency), 1);
+}
+
+#[tokio::test]
+async fn sends_severed_during_a_re_attachment_bring_one_more_after_it() {
+  let (agency, mut followed, held) = held_in_its_re_attachment(true, Followed::severed).await;
+
+  *agency.held_outputs.lock().unwrap() = None;
+  held.notify_one();
+
+  assert!(matches!(soon(&mut followed, "the held re-attachment's step").await, Ok(Step::Event(_))));
+  assert!(matches!(
+    soon(&mut followed, "the one more re-attachment's step").await,
+    Ok(Step::Event(_))
+  ));
+  settle().await;
+  assert_eq!(reads(&agency), 2);
+}
+
+#[tokio::test]
+async fn an_output_read_left_unanswered_is_given_up_and_the_kept_end_read_at_the_next() {
+  let agency = Arc::new(StandInAgency::new());
+
+  agency.reading(
+    SESSION,
+    Output {
+      run: "run-1".to_owned(),
+      running: false,
+      ..Output::default()
+    },
+  );
+  agency.streaming(vec![vec![start(10, "run-1")], vec![]]);
+  agency.keeping_after_output(vec![start(10, "run-1"), ended(11, "run-1", "kept")]);
+  *agency.held_outputs.lock().unwrap() = Some(Arc::new(Notify::new()));
+
+  let bound = Duration::from_millis(100);
+  let mut followed =
+    Followed::open(agency.clone(), SESSION, KINDS, Some(9), Duration::from_millis(1), bound).await;
+
+  assert!(matches!(soon(&mut followed, "the run's naming").await, Ok(Step::Event(_))));
+  settle().await;
+  assert_eq!(reads(&agency), 1, "the re-attachment stands in its output read");
+  *agency.held_outputs.lock().unwrap() = None;
+
+  let Ok(Step::Ended(end)) = soon(&mut followed, "the kept end").await else {
+    panic!("the kept end is the send's")
+  };
+
+  assert_eq!(end["answer"].as_str(), Some("kept"));
 }

@@ -6,6 +6,7 @@
 //! successor's first round opens on no note at all.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use receiver_codes::{HandoverCause, HealthFact, SessionReason};
@@ -13,8 +14,13 @@ use receiver_policy::fill_marks;
 use receiver_policy::handover::HANDOVER;
 use receiver_ports::agency::{Events, SendAsk, SendRoom};
 use receiver_ports::http::PortFailure;
+use tokio::time::MissedTickBehavior;
 
+use super::attach::answered_within;
+use super::doing::Doing;
+use super::loops::Looping;
 use super::notices::{self, Voiced};
+use super::progress::RunProgress;
 use crate::receiver::Receiver;
 use crate::{now_ms, rounds};
 
@@ -158,12 +164,15 @@ async fn closing_send(receiver: &Receiver, agent: &str, session: &str, chat_id: 
     round: Some(rounds::of_round(chat_id)),
     files: vec![],
     key: None,
+    handoff: true,
   };
   let agency = receiver.units().agency.clone();
   // Whoever holds the agent's round for this handoff waits on the agency from here on.
   let _at_agency = receiver.waits_on_agency(agent);
   // And the handoff's own send does, so an asking made from inside it is told apart from one in line.
   let _handing = receiver.handoff_waits_on_agency(agent);
+  // It folds every room's work into its note, so no room is told it as its own.
+  let looping = super::loops::begin(receiver, &super::lane::Lane::of_key(agent), chat_id, true);
 
   // The stream is opened before the send is tried: a send that refuses this one ends after the refusal, and its
   // end is what the asking waits on.
@@ -177,7 +186,13 @@ async fn closing_send(receiver: &Receiver, agent: &str, session: &str, chat_id: 
   };
 
   loop {
-    match agency.send(&send).await {
+    // The run the session stands on before the send is another's.
+    let earlier = answered_within(receiver.answer_within(), "the run's output", agency.output(session))
+      .await
+      .ok()
+      .map(|output| output.run);
+
+    match watched(receiver, session, earlier, &looping, agency.send(&send)).await {
       Ok(_) => break,
       Err(why) if busy(&why) => {
         eprintln!("{agent}: session {session} is in a run; the closing send waits for it to end");
@@ -205,6 +220,66 @@ async fn closing_send(receiver: &Receiver, agent: &str, session: &str, chat_id: 
   }
 }
 
+// A send waited on while the loop is told what its run does, read every look off the session's run and open block;
+// a read that fails, or goes unanswered past the bound, leaves the picture until the next.
+async fn watched<T>(
+  receiver: &Receiver,
+  session: &str,
+  earlier: Option<String>,
+  looping: &Looping,
+  sending: impl Future<Output = T>,
+) -> T {
+  let agency = receiver.units().agency.clone();
+  let bound = receiver.answer_within();
+  let mut sending = std::pin::pin!(sending);
+  let mut look = tokio::time::interval(receiver.loop_pace().look.max(Duration::from_millis(1)));
+  let mut picture = RunProgress::default();
+  let mut after = 0;
+
+  look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+  loop {
+    tokio::select! {
+      answer = &mut sending => return answer,
+      _ = look.tick() => {}
+    }
+
+    let Ok(output) = answered_within(bound, "the run's output", agency.output(session)).await else {
+      continue;
+    };
+
+    if !output.running || earlier.as_ref() == Some(&output.run) {
+      continue;
+    }
+
+    let since = (after != 0).then_some(after);
+    let call = agency.run_log(&output.run, since);
+    let Ok(lines) = answered_within(bound, "the run's log", call).await else { continue };
+
+    for line in lines {
+      let id = line.get("id").and_then(serde_json::Value::as_i64);
+
+      if after != 0 && id.is_some_and(|id| id <= after) {
+        continue;
+      }
+
+      if let Some(read) = picture.logged(&line) {
+        picture = read;
+      }
+
+      after = id.unwrap_or(after);
+    }
+
+    let open = answered_within(bound, "the open block", agency.open_block(session))
+      .await
+      .ok()
+      .flatten();
+
+    picture = picture.with_open(open.as_ref().map(|block| (block.kind.as_str(), block.bytes)));
+    looping.saw(Doing::of(&picture, open.as_ref().map(|block| block.kind.as_str())));
+  }
+}
+
 /// The note a new session's first round opens with: one line of the system's own, naming the handoff file where one
 /// stands and neither pasting it nor the transcript.
 pub fn carried_note(note: &Note) -> String {
@@ -218,10 +293,9 @@ pub fn carried_note(note: &Note) -> String {
   super::instructions::plain(&chat.tag, &words, now_ms())
 }
 
-/// The note a fresh session opens on where the session it replaced left no handoff: the transcript the receiver
-/// keeps of what the agent answered — a room's own answers for a room's own session — or, where none is kept,
-/// the word that nothing was recovered, the owner told once (docs/unified-bmo.md, 「Replacing the session」).
-pub async fn fallback(receiver: &Receiver, agent: &str, room: Option<i64>, reason: SessionReason) -> Note {
+/// What the receiver keeps of a replaced session: the transcript of what the agent answered — a room's own answers
+/// for a room's own session — or, where none is kept, that nothing was recovered.
+pub async fn recorded(receiver: &Receiver, agent: &str, room: Option<i64>) -> Note {
   let db = receiver.db();
   let kept = match room {
     Some(chat_id) => super::cache::room_transcript(db, agent, chat_id).await,
@@ -230,12 +304,20 @@ pub async fn fallback(receiver: &Receiver, agent: &str, room: Option<i64>, reaso
 
   match kept {
     Ok(Some(kept)) => Note::Carried(kept),
-    Ok(None) | Err(_) => {
-      tell_lost(receiver, agent, reason).await;
-
-      Note::Lost
-    }
+    Ok(None) | Err(_) => Note::Lost,
   }
+}
+
+/// The note a fresh session opens on where the session it replaced left no handoff: the recorded one, the owner told
+/// once where nothing was recovered (docs/unified-bmo.md, 「Replacing the session」).
+pub async fn fallback(receiver: &Receiver, agent: &str, room: Option<i64>, reason: SessionReason) -> Note {
+  let note = recorded(receiver, agent, room).await;
+
+  if matches!(note, Note::Lost) {
+    tell_lost(receiver, agent, reason).await;
+  }
+
+  note
 }
 
 /// The person the supervisor concerns told, once in their private room, that nothing of a replaced session could be
@@ -250,7 +332,7 @@ pub async fn tell_lost(receiver: &Receiver, agent: &str, reason: SessionReason) 
     .to_string(),
     kind: Some(said.kind.clone()),
     events: vec![],
-    rides_ms: None,
+    rides: false,
   };
 
   let concerned = crate::accounts::concerned_with(receiver, agent).await;
@@ -281,6 +363,13 @@ pub struct Asking {
 }
 
 impl Asking {
+  /// Whether an asking for the agent's handoff holds the line now.
+  pub fn under_way(agent: &str) -> bool {
+    let line = UNDER_WAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    line.get(agent).is_some_and(|line| line.try_lock().is_err())
+  }
+
   /// The agent's round to ask, once every asking for it ahead of this one has ended; none where an asking ahead
   /// holds the line while its handoff send waits on the agency, since the asking then comes from inside the very
   /// handoff send the one ahead waits on, and waiting in line behind it would never end.

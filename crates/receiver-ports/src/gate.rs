@@ -1,8 +1,7 @@
-//! The gate port: a round's envelope handed over for its reference, the brain's index read, a room's judgements
-//! written and a supervisor's gate options copied (`docs/boundary-api.md`, 「The gate」). The bodies are the gate's
-//! published shapes (`docs/api.md`): camelCase keys, epoch milliseconds, and the gate's own names — `roomId`,
-//! `messageId`, `speakerIds`, `peopleSpoke`, `gateName`, `agentName` and `fromAgentName`, with the situation road
-//! carrying `agentName`, `privateTo`, its events and `nowAt`.
+//! The gate port: the brain's index read, a room's judgements written and a supervisor's gate options copied
+//! (`docs/boundary-api.md`, 「The gate」). The bodies are the gate's published shapes (`docs/api.md`): camelCase
+//! keys, epoch milliseconds, and the gate's own names — `roomId`, `messageId`, `gateName`, `agentName` and
+//! `fromAgentName`.
 
 use futures_util::future::BoxFuture;
 use reqwest::Method;
@@ -17,20 +16,6 @@ pub struct SituationEvent {
   pub kind: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub item_id: Option<i64>,
-}
-
-/// The situation a round is read in: the agent whose round it is, whose one-to-one the room is, the events it carries
-/// and the moment it is read at, in epoch milliseconds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Situation {
-  pub agent_name: String,
-  /// The sender number of the one person a one-to-one room is with, the same for everyone; null for a room of
-  /// several.
-  #[serde(default)]
-  pub private_to: Option<i64>,
-  pub events: Vec<SituationEvent>,
-  pub now_at: i64,
 }
 
 /// Whom a room's reference may reach for an agent: `internal` where everyone in the room stands in the company of
@@ -53,63 +38,6 @@ impl Audience {
   }
 }
 
-/// A round's envelope, as the gate's reference road reads it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Envelope {
-  pub room_id: i64,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub message_id: Option<i64>,
-  /// The room's recent messages in the room shape, with every line the round brought.
-  pub lines: Vec<String>,
-  /// The people whose words the round answers.
-  pub speaker_ids: Vec<i64>,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub situation: Option<Situation>,
-  /// The holds the round stands under, where it names any.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub holds: Option<Vec<String>>,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub round: Option<String>,
-  /// Whether anyone but the agents spoke in the round's words.
-  pub people_spoke: bool,
-  /// What the round answered already, where it is asked again.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub answered: Option<String>,
-  /// Whether the round's road records its gates.
-  pub records: bool,
-  /// Whom the room's reference may reach for the round's agent.
-  pub audience: Audience,
-}
-
-/// Which sort of thing a piece of the reference is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-  Document,
-  Person,
-  Situation,
-  Knowledge,
-  Memory,
-  Room,
-  Archive,
-}
-
-/// One piece a round is handed: where it was read from, its text, its sort, and the fragment row it was offered
-/// from where it was offered from one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Entry {
-  pub path: String,
-  pub text: String,
-  pub source: Source,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub fragment: Option<i64>,
-  /// What the piece holds, where its maker names it.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub holds: Option<String>,
-}
-
 /// A decision written into a room's log: a round's skip, a re-ask, an answer sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,9 +57,6 @@ pub struct Judgement {
 
 /// Every call the receiver makes on the gate.
 pub trait Gate: Send + Sync {
-  /// The pieces the round's envelope calls for, in the order chosen.
-  fn reference<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, Answer<Vec<Entry>>>;
-
   fn judge<'a>(&'a self, judgement: &'a Judgement) -> BoxFuture<'a, Answer<()>>;
 
   /// Every judgement of the room written at or after `since`, in epoch milliseconds, and naming no message yet,
@@ -153,6 +78,13 @@ pub trait Gate: Send + Sync {
   ) -> BoxFuture<'a, Answer<Option<Vec<IndexGroup>>>> {
     Box::pin(async { Ok(None) })
   }
+
+  /// Each original put into `language`, in the order given; one call takes at most sixteen.
+  fn translate<'a>(
+    &'a self,
+    language: &'a str,
+    originals: &'a [String],
+  ) -> BoxFuture<'a, Answer<Vec<Reading>>>;
 }
 
 /// One group of the brain's index as the gate answers it: its name, how many of its entries the session has not
@@ -180,6 +112,24 @@ pub struct IndexEntry {
   pub memory_id: Option<i64>,
 }
 
+/// One original as the gate's translation reads it: `whole` where no part of it was left as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Reading {
+  pub text: String,
+  pub whole: bool,
+}
+
+#[derive(Deserialize)]
+struct Readings {
+  readings: Vec<Reading>,
+}
+
+#[derive(Serialize)]
+struct Translating<'a> {
+  language: &'a str,
+  originals: &'a [String],
+}
+
 #[derive(Deserialize)]
 struct Index {
   groups: Vec<IndexGroup>,
@@ -201,11 +151,6 @@ impl HttpGate {
   }
 }
 
-#[derive(Deserialize)]
-struct Entries {
-  entries: Vec<Entry>,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Attached {
@@ -222,11 +167,19 @@ struct Copied<'a> {
 }
 
 impl Gate for HttpGate {
-  fn reference<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, Answer<Vec<Entry>>> {
+  fn translate<'a>(
+    &'a self,
+    language: &'a str,
+    originals: &'a [String],
+  ) -> BoxFuture<'a, Answer<Vec<Reading>>> {
     Box::pin(async move {
-      let entries: Entries = self.caller.post(&["reference", "selected"], envelope).await?;
+      let asked = Translating {
+        language,
+        originals,
+      };
+      let answered: Readings = self.caller.post(&["translations"], &asked).await?;
 
-      Ok(entries.entries)
+      Ok(answered.readings)
     })
   }
 

@@ -61,9 +61,10 @@ its rounds.
   registration cannot be read is kept out of both as the chain would keep it. A supervisor of no account is the
   platform's own and is not judged, and words on the record alone come through no chat service.
 - **A chat service's group room is never answered alone.** Whoever it names, one supervisor or several, a person's
-  words there wake on the three grounds below alone: a call, a reply to the agent's own words, or the room's open
-  window. A room on the record alone that names one supervisor, and that no other agent answers, is answered by it
-  alone as a private chat is, every person's words reaching its session with no name.
+  words there wake on the four grounds below alone: a call, a reply to the agent's own words, the room's open
+  window, or an answer watch on the sender. A room on the record alone that names one supervisor, and that no other
+  agent answers, is answered by it alone as a private chat is, every person's words reaching its session with no
+  name.
 - **A group room is answered by its leader's BMO where it names one.** The console makes a group room naming the
   supervisor of the person who made it, so that supervisor alone answers the room and no other member's does; a
   group room naming none carries none, and the default answerer answers it. The journal says once for a group
@@ -91,12 +92,12 @@ its rounds.
     one-to-one with the supervisor's owner account by that account's record identity (`docs/receiver.md`,
     「Console rooms and accounts」), so that account's words wake it with no name and no open window.
   - A room its chat service answers as a group with no `privateTo` is no one's private chat, whoever is in it, a
-    room only the owner's own account is in among them: words there reach the session on the three grounds below
+    room only the owner's own account is in among them: words there reach the session on the four grounds below
     alone.
   - The round tells the agent which of the two a room is (a user's own chat or a group)
     since in a group most words are not for it.
 - **A private chat needs no name for a person's words alone.** An agent's words filed there, another agent's
-  answer in the owner's private chat among them, wake an agent on the three grounds below and not because the chat
+  answer in the owner's private chat among them, wake an agent on the four grounds below and not because the chat
   is private, so two agents answering one private chat do not wake each other on every answer.
 - **A room that names supervisors never reaches the default answerer** unless it names it among them.
 - **A supervisor of an account that has left is woken nowhere; its machine decides nothing.** Every supervisor's
@@ -130,24 +131,30 @@ its rounds.
   room's messages are kept and stand in the archive, and nothing past that is decided for them: no ground below
   is weighed, no session starts, and the start-up backlog passes the room by. The owner's answer to a job's
   open question in his private chat is still handed to bmo-job.
-- **Three grounds, decided before any gate or session.** In any other chat the receiver itself decides, and a
-  message reaches the agent's session on exactly three grounds: it calls the agent by name, it replies to a
-  message of the agent's own, or that room's window is open.
+- **Four grounds, decided before any gate or session.** In any other chat the receiver itself decides, and a
+  message reaches the agent's session on exactly four grounds: it calls the agent by name, it replies to a
+  message of the agent's own, that room's window is open, or the agent keeps an answer watch on its sender there.
+- **An answer watch is a supervisor's wait on one person in one room** (`docs/store.md`, `answer_watches`). Every
+  message there whose line stands under that sender wakes it, a filed agent's line among them, whether or not the
+  window is open. It opens no window, and only the supervisor closes it: no message, reset or time does. It wakes
+  only a supervisor among the room's answerers.
 - **A message of the agent's own is one the room's record holds as its words:** the row names the agent whose
   words it keeps, set there by the one decision that settles whose every line is (`docs/messages.md`, 「The
   archive」), on its answers, every message its tools put in the room and the lines the receiver says itself in
   the room's voice alike (`docs/messages.md`, 「What an agent can send back」). No ground is weighed off a
-  sender's number: in a room read through a person's own account the agent's lines and that person's share one
-  number, and the row alone tells them apart. A line sent on a messenger is kept under the
-  number the messenger gave it, which is the number a reply there names (`docs/unified-bmo.md`, 「The cases」), and
-  a reply a messenger hands over to its copy of a message the record numbered answers that message
-  (`docs/receiver.md`, 「A room's chat providers」). So a reply on a messenger to an agent's line, a voice note
-  among them, is a reply to that agent's words and wakes it, in a room with several answerers too, and a reply to
-  the person whose account carries the agent's lines is no reply to the agent.
+  sender's number, the answer watch excepted, which is matched by the sender a line stands under: in a room read
+  through a person's own account the agent's lines and that person's share one number, and the row alone tells them
+  apart. A line sent on a messenger is kept under the number the messenger gave it, which is the number a reply
+  there names (`docs/unified-bmo.md`, 「The cases」), and a reply a messenger hands over to its copy of a message the
+  record numbered answers that message (`docs/receiver.md`, 「A room's chat providers」). So a reply on a messenger
+  to an agent's line, a voice note among them, is a reply to that agent's words and wakes it, in a room with
+  several answerers too, and a reply to the person whose account carries the agent's lines is no reply to the
+  agent.
 - **A file is held to the same grounds as words,** read off its caption (`docs/room-files.md`, 「Who a file
   wakes」): its caption calls the agent, it replies to a message of the agent's own, the room's window is open,
-  or it stands in a private chat that needs no name, the owner's file in the owner's own chat among them. A
-  picture with no caption in a group whose window is closed wakes nobody, whoever sent it.
+  it stands in a private chat that needs no name, the owner's file in the owner's own chat among them, or an
+  answer watch is kept on its sender. A picture with no caption in a group whose window is closed wakes only an
+  agent watching its sender.
 - **Everything else is cut at the receiver** (no queue, no gate, no round) whoever sent it, files and words
   alike: nothing outside the grounds above wakes an agent. A rule the brain holds for a situation is no ground
   either — what it asks done with a person's pictures is read within a round the grounds above opened. A quiet
@@ -157,15 +164,27 @@ its rounds.
 - **A person's message the room keeps and no agent takes says why in the journal, once for that message.** The
   line names the room and the message and the one stop that held it before every agent: a room not listened
   to, archived or read-only, a message at or before the room's read position, a muted sender. Where the room was weighed agent by agent, it names each
-  designated agent with what kept it out: no call, no reply to its words and its window closed, its road closed
-  by the rest, its account left, no conversations standing. A message an agent filed, or one the room's record
-  keeps as an agent's line, is no word owed an answer and says nothing; the owner's
-  answer to a job's question, handed to bmo-job, says nothing either.
+  designated agent with what kept it out: no call, no reply to its words, its window closed and no answer watch on
+  its sender, its road closed by the rest, its account left, no conversations standing. A message an agent filed,
+  or one the room's record keeps as an agent's line, is no word owed an answer and says nothing; the owner's answer
+  to a job's question, handed to bmo-job, says nothing either.
 - **A conversation that took a person's words and lets them go unanswered says so the same way**, once with
   the messages it held: a round its agent's road cannot take under the rest (「The room's queue and the round」),
   words a restart left unread in a room whose answerer's road the rest closes, and words given back by rounds
   that failed the policy's limit. Words the rest held stay unread, the owner's private chat's among them, and
   are answered as the rest lifts (`docs/messages.md`, 「Backlog」).
+
+## A supervisor of one room
+
+- **It is woken in its room alone** (the agency's `boundRoom`), is never the supervisor a person's own private chat
+  or a call by name outside its room reaches, and no chat account calls it anywhere.
+- **Its words stay there.** It sends to no other room and no other room's answer is brought to or from it: an
+  answer of its own is never relayed, and what concerns it that would go to its owner's private room goes to its
+  room or nowhere. A job's notice it cannot answer is said there in the room's voice.
+- **Where it answers, one agent takes each message.** Of those a ground holds for, the first called by name (the
+  longer name where two stand at one place), then the one replied to, then the one whose window opened last, then
+  one watching the sender. An agent's line is weighed with its writer among them, its own name in it calling
+  nobody, and where the writer comes first nobody is woken. Rooms it does not answer are weighed as ever.
 
 ## The names and the window
 
@@ -252,9 +271,9 @@ its rounds.
   send of the lane's round works join that send, its own room's or another lane room's (`docs/bmo-window.md`,
   「The openings」, `push`), so nothing is held back to be gathered. A room keeping a program of its own is a lane
   of its own, and its words wait for its own round.
-- **Each round says in the journal how long its selection took:** the gate's reference, split into the supervisor's
-  switches, the room's audience and the gate's own answer, and the whole, so a round slow to reach
-  the agent's program names which read held it.
+- **A lane that stands still is taken up again.** Where words or quiet instructions wait, or a round stands, the
+  round policy's `stalled_seconds` while nothing of the lane is at the agency or folding, its rounds are stopped,
+  its round lock renewed and what waits handed on afresh, the rows handed to its rooms pending again.
 - **The queues can be held.** Whoever holds an agent's conversations may hold every room's queue: a timer that
   fires while the hold stands waits until it is let go, and everything gathered by then is handed over as one.
 - **An empty queue has no timer,** so a quiet room costs nothing, and a busy one's words join the send already
@@ -287,13 +306,13 @@ its rounds.
   conversations' own clock.
 - **A room's words go into the working send.** Words the room queue hands over while a send of a lane's round works,
   its own room's or another lane room's, are pushed into that send
-  (`POST /sessions/{sessionId}/words`) at the round's next look at it, each line keeping its room
+  (`POST /sessions/{sessionId}/words`) as they arrive, each line keeping its room
   tag, with the quiet instructions delivered meanwhile where the send is the round's own and for its room
   (`docs/bmo-window.md`, `push`). The agent judges each message and answers it with its own sends
   (`docs/instruction.md`, 「What came in meanwhile」). What the agency says was `delivered` is the round's; another
   room's delivered words settle into that room's own read mark and conversation, and what is `waiting` or `refused`
-  goes back to wait in its own room, and a `waiting` send is offered nothing more. A room keeping a program of its
-  own is a lane of its own, and waits for its own round.
+  goes back to wait in its own room and is offered again at the next look while the send works. A room keeping a
+  program of its own is a lane of its own, and waits for its own round.
 - **What no push put in opens the next round.** A message pushed into a round opens no round afterwards; only words
   the round did not take open the next.
 - **A round folds its session only past the fold share:** once its send has ended, the session is folded as
@@ -402,11 +421,11 @@ A quiet instruction reaches an agent's session as `docs/bmo-window.md`, 「Quiet
   where none does, so a deployment of any unit, the agency's included, neither reopens nor relaunches the
   agent's session, and no instruction says it did. The session is replaced only as `docs/unified-bmo.md`,
   「Replacing the session」, states.
-- **Each round's start looks for deployments since the last briefing:** every unit whose deployment record
-  (`docs/boundary-api.md`, 「The deployments」) went live after the moment the agent's session was last briefed,
-  oldest first. The moment is kept under the session's setting (`docs/store.md`): the agent's one session across
-  its rooms where its registration says so, else the room's own. A session never briefed reads as briefed the
-  restart policy's fresh while ago (`fresh_minutes`). Where none went live since, nothing is written.
+- **The owner's private room looks for deployments since the last briefing:** every unit whose deployment record
+  (`docs/boundary-api.md`, 「The deployments」) went live after the agent's briefing moment, oldest first. The
+  moment is one for each agent, whatever sessions it answers on (`docs/store.md`). Where none is kept, the first
+  round of any room sets it the restart policy's fresh while ago (`fresh_minutes`). Only a round of that private
+  room reads the records and writes the line. Where none went live since, nothing is written.
 - **Only an agent that answers its owner account's private room briefs that account,** by the rule 「Who reaches the session」 reads
   who answers a room. A round of any other agent — a person's own supervisor in their room, a group's BMO — looks
   for nothing and writes nothing, and its moment stays unset: a row for an agent that does not answer that
@@ -414,16 +433,16 @@ A quiet instruction reaches an agent's session as `docs/bmo-window.md`, 「Quiet
 - **One line names them,** in the restart policy's words (`restart.toml`, `briefing`): what went live since the
   last briefing, one clause a unit naming its unit, version, moment, deploy message or subject and commit, as the
   deployment record holds them, the clauses joined by `; ` into the one line the row carries, shown as
-  `[deployments][time:…]: <line>`. Its row is of the sort `briefing` and the kind `deployments-briefed`, which a
-  newer one replaces while it waits, and writing it moves the session's moment to now.
+  `[deployments][time:…]: <line>`. Its row is of the sort `briefing` and a kind of its own,
+  `deployments-briefed:<moment written>`, so it replaces no row still waiting. Writing it moves the agent's moment
+  to the latest deployment it names.
 - **The line carries facts and nothing else.** What the owner is to be told and in what manner is the chat system
   prompt's rule for the `[deployments]` tag, not part of the row. A round that carries only the line writes the
   brief; a round the owner's own words opened answers him first.
 - **It is the owner's own** (`docs/bmo-window.md`, 「Rows that ride」): the row is queued for his private room, and
   only a round of that room carries it. It is written before that round asks for its riders, so the round's own
-  send carries it. Unridden past the restart policy's ride while, it opens a round of that room.
-- **No other room hears of it.** The briefing is said in that private room alone; the room whose round
-  found the deployments is told nothing of them.
+  send carries it. It rides for good and opens no round of its own.
+- **No other room hears of it.** The briefing is said in that private room alone.
 
 ### The tool host's changes
 
@@ -431,7 +450,8 @@ A quiet instruction reaches an agent's session as `docs/bmo-window.md`, 「Quiet
   publishes it (`docs/boundary-api.md`, 「The tool host」): one notice a supervisor whose standing tool session
   holds one of the event's namespaces, nothing to an agent whose session holds none of them.
 - **The notice is one fact line** in the tool host policy's words (`policy/tool-host.toml`): which tool was
-  placed, updated (a placing that replaced another version of it) or removed, and each entry by its full name.
+  placed or removed, and each entry by its full name. A placing that replaced another version of the tool is told
+  to nobody: the change only alters a tool already known.
   It carries no rule: the session opens a tool's page where it needs it.
 - **It rides and wakes nobody** (`docs/bmo-window.md`, 「Rows that ride」): it is queued in the private room of the account
   owning the agent, nowhere where it owns none, under the kind `tools-changed:<agent>:<tool>`, so a later change of the same tool replaces the agent's one not
@@ -465,7 +485,7 @@ to, and those that tell the default answerer something wake it as an instruction
 opens a round there like any instruction:
 
 - **A voiced notice:** a job's run fallen to a lesser model, named by its role and its repository with the
-  checkout it ran in beside it (`docs/voiced-notices.md`, 「Rest and a run's fall」).
+  checkout it ran in beside it (`docs/voiced-notices.md`, 「What each path says」).
 - **An order:** a run past its clock, withdrawn where its ask closes first (`docs/voiced-notices.md`, 「A run
   past its clock」).
 - **No session at all:** the deployment resting, told in its fixed line; it wakes nobody.
@@ -504,4 +524,4 @@ The stream is heard from where the receiver left it:
 - **A job's end wakes the default answerer through bmo-job's instruction:** its ending, its report and its state
   facts are queued with `POST /instructions` as a fact for the agent in the room the work was filed from, or
   the private room of the account owning that agent once that room is gone, and open a round there like any instruction
-  (`docs/voiced-notices.md`, 「A job's end」).
+  (`docs/voiced-notices.md`, 「What each path says」).

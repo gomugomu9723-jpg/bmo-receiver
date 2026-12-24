@@ -101,6 +101,24 @@ fn a_replied_message_is_declared_as_a_plain_string_no_call_has_to_name() {
 }
 
 #[test]
+fn a_picture_or_file_send_may_name_the_owners_message_and_no_other_send_does() {
+  for schema in [schema_for!(PhotoInput), schema_for!(FileInput)] {
+    let schema = schema.to_value();
+    let named = &schema["properties"]["ownerMessage"];
+
+    assert_eq!(named["type"], json!("string"), "{}", schema["title"]);
+    assert_eq!(named["pattern"], json!("^-?[0-9]+$"), "{}", schema["title"]);
+    assert!(
+      !schema["required"]
+        .as_array()
+        .is_some_and(|required| required.contains(&json!("ownerMessage")))
+    );
+  }
+
+  assert!(schema_for!(SayInput).to_value()["properties"].get("ownerMessage").is_none());
+}
+
+#[test]
 fn a_brief_is_written_under_its_tool_with_its_kind_message_and_script() {
   let asked = Asked {
     asker: Asker {
@@ -115,6 +133,7 @@ fn a_brief_is_written_under_its_tool_with_its_kind_message_and_script() {
       text: "The backup finished.".to_owned(),
       title: Some("Backup done".to_owned()),
       emotion: Some("happy".to_owned()),
+      as_is: vec![],
     }),
   };
 
@@ -175,6 +194,8 @@ fn a_file_send_is_written_with_its_files_and_caption() {
       ],
       caption: Some("the two of them".to_owned()),
       reply_to: None,
+      owner_message: None,
+      as_is: vec![],
     }),
   };
   let written = serde_json::to_value(&asked).unwrap();
@@ -212,6 +233,7 @@ fn a_voice_send_is_written_with_its_path_its_caption_and_what_it_says() {
       said: Some("today's news".to_owned()),
       transcript: Some("the whole of the news".to_owned()),
       reply_to: None,
+      as_is: vec![],
     }),
   };
   let written = serde_json::to_value(&asked).unwrap();
@@ -244,6 +266,8 @@ fn a_line_a_spoken_talk_a_voice_note_and_a_caption_hold_words_and_nothing_else_d
       }],
       caption: caption.map(str::to_owned),
       reply_to: None,
+      owner_message: None,
+      as_is: vec![],
     })
   };
   let say = Act::Say(SayInput {
@@ -252,6 +276,7 @@ fn a_line_a_spoken_talk_a_voice_note_and_a_caption_hold_words_and_nothing_else_d
     text: "Done.".to_owned(),
     reply: false,
     reply_to: None,
+    as_is: vec![],
   });
   let sticker = Act::Sticker(StickerInput {
     chat: None,
@@ -301,7 +326,7 @@ fn the_asker_of_a_line_sets_the_send_off_from_the_lines_own_chat() {
   };
 
   assert_eq!(
-    Asker::of_line(&line, line.room(Some(-200)).as_ref()),
+    Asker::of_line(&line, Some(&line.room(-200))),
     Asker {
       room: Some(-200),
       via: None,
@@ -310,16 +335,16 @@ fn the_asker_of_a_line_sets_the_send_off_from_the_lines_own_chat() {
       by: Some(format!("chat:{ROOM}")),
       job: true,
       from: None,
+      session: None,
     },
   );
-  assert_eq!(line.room(None).unwrap().via.as_deref(), Some("road-a"));
-  assert_eq!(Line::default().room(None), None);
+  assert_eq!(Line::default().room(ROOM).via, None);
   assert_eq!(
-    line.room(Some(ROOM)).as_ref(),
-    Some(&Room {
+    line.room(ROOM),
+    Room {
       chat: ROOM,
       via: Some("road-a".to_owned())
-    }),
+    },
   );
 }
 
@@ -350,6 +375,7 @@ fn a_spoken_talk_is_asked_by_its_words_under_the_talk_act() {
     asker: Asker {
       room: Some(ROOM),
       from: Some("bmo talk".to_owned()),
+      session: None,
       ..Asker::default()
     },
     act: Act::Talk(TalkInput {
@@ -404,6 +430,7 @@ async fn a_line_of_several_lines_asked_of_a_receiver_that_does_not_answer_ends_w
       room: Some(ROOM),
       via: Some("road-a".to_owned()),
       from: Some("bmo room say".to_owned()),
+      session: None,
       ..Asker::default()
     },
     act: Act::Say(SayInput {
@@ -412,6 +439,7 @@ async fn a_line_of_several_lines_asked_of_a_receiver_that_does_not_answer_ends_w
       text,
       reply: false,
       reply_to: None,
+      as_is: vec![],
     }),
   };
 
@@ -434,4 +462,24 @@ async fn a_line_of_several_lines_asked_of_a_receiver_that_does_not_answer_ends_w
 
   assert!(why.contains("did not answer /sends within 1 seconds"), "{why}");
   assert!(String::from_utf8_lossy(&heard.lock().unwrap()).contains("line 9 of the words"));
+}
+
+#[test]
+fn a_phrase_of_as_is_must_stand_in_the_acts_own_words() {
+  let absent = |as_is: &[&str]| {
+    let act = Act::Say(SayInput {
+      chat: None,
+      via: None,
+      text: "the meeting moved".to_owned(),
+      reply: false,
+      reply_to: None,
+      as_is: as_is.iter().map(|phrase| (*phrase).to_owned()).collect(),
+    });
+
+    act.absent_as_is().map(str::to_owned)
+  };
+
+  assert_eq!(absent(&["meeting moved"]), None);
+  assert_eq!(absent(&["meeting moved", "Meeting"]), Some("Meeting".to_owned()));
+  assert_eq!(absent(&[" "]), Some(" ".to_owned()));
 }

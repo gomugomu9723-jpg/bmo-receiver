@@ -5,11 +5,9 @@ with structured fields, held in the crate `receiver-codes`, one Rust module to a
 family. No code carries a sentence in a room's language.
 
 - **Four families:**
-  - **Refusals** are answered as the route's family answers a refusal (`docs/boundary-api.md`, 「Wire
-    conventions」): the status, the code and one English sentence for the caller. `ReceiverError` gathers every
-    area's refusals, and each answers its own status.
+  - **Refusals** are answered as the route's family answers a refusal (`docs/api.md`, 「Codes」): the status, the code and one English sentence for the caller. Each answers its own status.
   - **Facts** are what the receiver hands a room's agent as a quiet instruction, to say in its own words: the code
-    and its fields, with the English the agent reads. `Fact` gathers every area's facts.
+    and its fields, with the English the agent reads.
   - **Fixed lines** are the few lines a room hears that no session says (`docs/voiced-notices.md`, 「Lines that
     stay fixed」): the code and its fields, which the web unit's language packs render in the room's language and
     the receiver's policy sentence stands in for where they cannot; a person never reads the code or its fields.
@@ -75,6 +73,7 @@ family. No code carries a sentence in a room's language.
 | `not-up` | 502 | `unit` | the briefing's unit did not come up |
 | `one-switch` | 400 | | a switch asked with no switch or no value |
 | `unreachable` | 502 | `reason` | no voice engine is configured, or the engine did not take the briefing |
+| `untranslated` | 502 | `language` | a line's full reading was not made: it could not be put into its agent's briefing language |
 
 ### RoomRemovalRefusal
 
@@ -83,6 +82,7 @@ family. No code carries a sentence in a room's language.
 | `seeded-room` | 409 | | a room the agent room seeds declare |
 | `infrastructure` | 409 | | the infrastructure room the configuration names |
 | `own-room` | 409 | | the default one-to-one room of a supervisor the agency lists now |
+| `held-room` | 409 | | a room a unit holds, asked by anyone but that unit |
 | `not-administrator` | 403 | | anyone the relation store names no platform administrator asked |
 | `chat` | 400 | | the room's number is not a room's number |
 
@@ -107,12 +107,19 @@ family. No code carries a sentence in a room's language.
 | `other-rooms-file` | 403 | `room` | a file of another room's folder |
 | `job-sends-room-file` | 403 | | a job asked to send a room's file |
 | `quiet` | 409 | `agent`, `room` | the agent's session asked a send into the room while its quiet round works there: a round no room's words opened that holds only agent-only rows, of which nothing goes into the room |
+| `new-words` | 409 | `room`, `words` | the agent's round asked a send into a room where a person said words its program has not read, `words` their lines; nothing went |
 | `speak-emotion` | 400 | `emotion`, `emotions` | `speak` named an emotion outside the set an answer is said with |
 | `speak-voiceless` | 409 | `agent` | `speak` was asked by an agent whose registration names no voice |
 | `speak-no-engine` | 409 | | `speak` was asked where no voice engine is named |
+| `speak-unconverted` | 422 | `found` | `speak` named spoken words the voice engine's check refused, `found` the engine's sentence naming the first word that failed |
 | `brief-emotion` | 400 | `emotion`, `emotions` | `brief` named an emotion outside the set a briefing is said with |
 | `brief-voiceless` | 409 | `agent` | `brief` was asked by an agent whose registration names no voice |
 | `brief-no-engine` | 409 | | `brief` was asked where no voice engine is named |
+| `output-language` | 422 | `language`, `sentence` | words of the agent's own are not in the language its setting holds them to (`docs/answer-checks.md`, 「The language an answer goes out in」), `sentence` the first that is not |
+| `as-is-absent` | 400 | `phrase` | a phrase of `asIs` that the words do not hold |
+| `speak-other-language` | 422 | `language`, `sentence` | `speak`'s `text` is not in the voice language and it named no `spoken` |
+| `spoken-language` | 422 | `language`, `sentence` | `speak`'s `spoken`, or a voice note's `transcript` or `said`, is not in the voice language |
+| `voice-untranscribed` | 422 | `language` | a voice note came with no `transcript` where a voice language is set |
 
 ### RoomAdditionRefusal
 
@@ -141,6 +148,19 @@ family. No code carries a sentence in a room's language.
 | `record-only-room` | 409 | `room` | the room stands on the record alone, so no chat service lists its members |
 | `members-unlisted` | 409 | `label` | the room's chat service does not declare that it lists the members of a room, or serves no route for them |
 | `members-unheld` | 409 | `label`, `detail` | the room's chat service holds no members of the room, or refused them, for its own reason |
+
+### FederationRefusal
+
+| Code | Status | Fields | When |
+|---|---|---|---|
+| `federation-off` | 404 | | this server has no address for other servers |
+| `federation-unsigned` | 401 | `why` | the request carries no signature of its server's key for this server |
+| `federation-rate` | 429 | `server` | the server asked too often in a minute |
+| `federation-unknown` | 404 | | this server holds no such room or file |
+| `federation-not-member` | 403 | `server` | the server has no member in the room |
+| `federation-unreached` | 502 | `why` | no server of an invite code took the join |
+| `federation-denied` | 403 | `why` | the room's rules do not take what was sent |
+| `federation-supervisor-limit` | 429 | `limit` | a supervisor has written what the room allows it in ten minutes |
 
 ### FileFillRefusal
 
@@ -171,13 +191,14 @@ The refusals of the supervisor routes and of a room's list of supervisors (`docs
 | `repository` | 400 | `repository` | a repository the agency does not hold |
 | `room` | 400 | | no room title |
 | `seeded` | 409 | `label` | a supervisor the deployment seeds asked to be removed |
-| `default-answerer` | 409 | `label` | the supervisor the default answerer setting names asked to be removed |
+| `default-answerer` | 409 | `label` | the platform's own BMO, the agent the configuration names, asked to be removed |
 | `running` | 409 | `label` | a supervisor a round holds now asked to be removed without `force` |
 | `not-owners-account` | 403 | `account` | an addition naming `ownerAccount` for another account than the one `Owner-Key` names, by a caller who holds no `admin` on `receiver/person:<ownerAccount>` |
 | `action` | 400 | | an action the route does not take |
 | `no-agent` | 409 | | the account a call naming no agent acts as asked: such a call acts as no account, and is called from an agent's own round |
 | `units-supervisor` | 409 | `supervisor`, `unit` | the account a named supervisor acts as asked, and the agency files it under an organisation unit and no account, so it stands for no account |
 | `no-owner-account` | 409 | `supervisor` | the account a named supervisor acts as asked, and the agency registers it with neither an `ownerAccount` nor an `ownerUnit`, so it stands for no account |
+| `room-bound` | 409 | `supervisor`, `room` | a supervisor of one room asked to stand, be told, watch or send in another room, or words asked to bring its answer back to another room; `room` is its own |
 
 ## Facts
 
@@ -250,6 +271,7 @@ session once the setting has changed, one waiting per setting.
 | `session-handed-over` | `agent` (the agent's registered name), `cause` (a `HandoverCause`), `reason` (the asker's words, present only where an asker gave them), `by` (the account key of the person who asked, present only where the receiver knows one) | an agent's session was handed over to a fresh one or started afresh; kept in one room's record alone and sent to no chat service (`docs/unified-bmo.md`, 「The room's line」) |
 | `slept` | `agent` (the agent's registered name), `date` (the day it slept for, `YYYY-MM-DD`), `learned`, `merged`, `closed` (how many memories its sleep wrote, folded together and closed) | an agent's brain slept the night through; the agency asks for it to be kept in the agent's owner's private room, in its record alone, and it is sent to no chat service (`docs/api.md`, 「Kept lines」) |
 | `supply-closed` | `why` (the reason as the agency names it, a kebab-case word), `until` (epoch seconds, or null) | a person's run found no supply source left; the agency asks for it beside the supply fact it queues in the run's room, so the person hears why while no send can go out there (the agency's `docs/supply.md`, 「The facts told」) |
+| `research-failed` | `run` (the research run's number), `why` (the reason the run was closed with) | a research run ended without its result; the research unit asks for it beside the instruction it queues in the room the run answers, so the person hears that it failed and why while the agent's own account waits for a round |
 
 ## Kinds
 

@@ -10,7 +10,11 @@ import type { components, paths } from "./generated/openapi";
 type Schemas = components["schemas"];
 
 export type Health = Schemas["Health"];
+export type Holder = Schemas["Holder"];
 export type Owner = Schemas["Owner"];
+export type AnswerWatch = Schemas["AnswerWatch"];
+export type AnswerWatchRequest = Schemas["AnswerWatchRequest"];
+export type AnswerWatchClosed = Schemas["AnswerWatchClosed"];
 export type PrivateRoom = Schemas["PrivateRoom"];
 export type RemovalCounts = Schemas["RemovalCounts"];
 export type RemovalTaken = Schemas["RemovalTaken"];
@@ -20,6 +24,7 @@ export type AccountRoom = Schemas["AccountRoom"];
 export type ServiceKeeping = Schemas["ServiceKeeping"];
 export type RoomKeeping = Schemas["RoomKeeping"];
 export type OwnProgram = Schemas["OwnProgram"];
+export type SupervisorOwnProgram = Schemas["SupervisorOwnProgram"];
 export type Listed = Schemas["Listed"];
 export type AvatarMode = Schemas["AvatarMode"];
 export type RoomBrief = Schemas["RoomBrief"];
@@ -56,6 +61,8 @@ export type AccountMemberships = Schemas["AccountMemberships"];
 export type AccountLinkedRooms = Schemas["AccountLinkedRooms"];
 export type AccountWords = Schemas["AccountWords"];
 export type AccountPresence = Schemas["AccountPresence"];
+export type AccountVoice = Schemas["AccountVoice"];
+export type AccountVoices = Schemas["AccountVoices"];
 export type AccountTyping = Schemas["AccountTyping"];
 export type ChooseProviders = Schemas["ChooseProviders"];
 export type RoomRegistration = Schemas["RoomRegistration"];
@@ -96,15 +103,13 @@ export type PinRooms = Schemas["PinRooms"];
 export type PinRoom = Schemas["PinRoom"];
 export type PublishedEvent = Schemas["PublishedEvent"];
 export type Live = Schemas["Live"];
-export type RoundPipeline = Schemas["RoundPipeline"];
-export type PipelineRound = Schemas["PipelineRound"];
 export type Pins = Schemas["Pins"];
 export type Sticker = Schemas["Sticker"];
 export type Stickers = Schemas["Stickers"];
 
 /**
- * Who the console relay names as acting: the login's user id, sent as `Owner-Key` (docs/api.md, 「Auth」), whose
- * standing the receiver asks of the web unit.
+ * Who the console relay names as acting: the login's user id, sent as `Owner-Key` (docs/receiver.md, 「Who
+ * may call the receiver」), whose standing the receiver asks of the web unit.
  */
 export interface Caller {
   key: string;
@@ -294,6 +299,16 @@ export function receiverClient(options: ReceiverOptions) {
       );
     },
 
+    /** `POST /rooms/{roomId}/messages/{messageId}/resends`, as the caller. */
+    async resend(caller: Caller, roomId: number, messageId: number): Promise<Message> {
+      return answered(
+        await client.POST("/rooms/{roomId}/messages/{messageId}/resends", {
+          params: { path: { roomId, messageId } },
+          headers: callerHeaders(caller),
+        }),
+      );
+    },
+
     /** `PUT /rooms/{roomId}/messages/{messageId}/pin`, as the caller. */
     async pin(caller: Caller, roomId: number, messageId: number, on: boolean): Promise<Message> {
       return answered(
@@ -406,9 +421,28 @@ export function receiverClient(options: ReceiverOptions) {
       return answered(await client.PUT("/rooms/{roomId}/own-program", { params: { path: { roomId } }, body }));
     },
 
+    /** `PUT /rooms/{roomId}/supervisors/{supervisorName}/own-program`. */
+    async setRoomSupervisorOwnProgram(
+      roomId: number,
+      supervisorName: string,
+      body: OwnProgram,
+    ): Promise<SupervisorOwnProgram> {
+      return answered(
+        await client.PUT("/rooms/{roomId}/supervisors/{supervisorName}/own-program", {
+          params: { path: { roomId, supervisorName } },
+          body,
+        }),
+      );
+    },
+
     /** `PUT /rooms/{roomId}/listed`. */
     async setListed(roomId: number, body: Listed): Promise<Listed> {
       return answered(await client.PUT("/rooms/{roomId}/listed", { params: { path: { roomId } }, body }));
+    },
+
+    /** `PUT /rooms/{roomId}/holder`. */
+    async setHolder(roomId: number, body: Holder): Promise<Holder> {
+      return answered(await client.PUT("/rooms/{roomId}/holder", { params: { path: { roomId } }, body }));
     },
 
     /** `PUT /rooms/{roomId}/avatar-mode`, as an account that governs the room. */
@@ -492,6 +526,16 @@ export function receiverClient(options: ReceiverOptions) {
     /** `GET /accounts/{account}/linked-rooms`. */
     async accountLinkedRooms(account: number): Promise<AccountLinkedRooms> {
       return answered(await client.GET("/accounts/{account}/linked-rooms", { params: { path: { account } } }));
+    },
+
+    /** `GET /accounts/{account}/voices`. */
+    async accountVoices(account: number): Promise<AccountVoices> {
+      return answered(await client.GET("/accounts/{account}/voices", { params: { path: { account } } }));
+    },
+
+    /** `DELETE /accounts/{account}/voices/{key}`. */
+    async deleteAccountVoice(account: number, key: string): Promise<void> {
+      answered(await client.DELETE("/accounts/{account}/voices/{key}", { params: { path: { account, key } } }));
     },
 
     /** `GET /accounts/{account}/removal`, asked as the administrator. */
@@ -685,6 +729,31 @@ export function receiverClient(options: ReceiverOptions) {
       );
     },
 
+    /** `GET /supervisors/{supervisorName}/watches`: every room's, or one room's where one is named. */
+    async answerWatches(supervisorName: string, chat?: number): Promise<Page<AnswerWatch>> {
+      return answered(
+        await client.GET("/supervisors/{supervisorName}/watches", {
+          params: { path: { supervisorName }, query: { chat } },
+        }),
+      );
+    },
+
+    /** `POST /supervisors/{supervisorName}/watches`. */
+    async openAnswerWatch(supervisorName: string, body: AnswerWatchRequest): Promise<AnswerWatch> {
+      return answered(
+        await client.POST("/supervisors/{supervisorName}/watches", { params: { path: { supervisorName } }, body }),
+      );
+    },
+
+    /** `DELETE /supervisors/{supervisorName}/watches/{watchId}`. */
+    async closeAnswerWatch(supervisorName: string, watchId: number): Promise<AnswerWatchClosed> {
+      return answered(
+        await client.DELETE("/supervisors/{supervisorName}/watches/{watchId}", {
+          params: { path: { supervisorName, watchId } },
+        }),
+      );
+    },
+
     /** `GET /acting-account`: the named supervisor's own owner account, or the administrator's for a call naming none. */
     async actingAccount(supervisor?: string): Promise<ActingAccount> {
       return answered(await client.GET("/acting-account", { params: { query: { supervisor } } }));
@@ -716,13 +785,6 @@ export function receiverClient(options: ReceiverOptions) {
     /** `PUT /rooms/{roomId}/supervisors`. */
     async setRoomSupervisors(roomId: number, body: RoomSupervisors): Promise<RoomSupervisors> {
       return answered(await client.PUT("/rooms/{roomId}/supervisors", { params: { path: { roomId } }, body }));
-    },
-
-    /** `GET /rounds/pipeline`: what each named round's log wrote. */
-    async roundPipeline(room: number, rounds: string[]): Promise<Page<RoundPipeline>> {
-      return answered(
-        await client.GET("/rounds/pipeline", { params: { query: { room, rounds: rounds.join(",") } } }),
-      );
     },
 
     /** `PUT /pinned-rooms`. */

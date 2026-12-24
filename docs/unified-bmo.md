@@ -21,7 +21,7 @@
   a program of its own, whose runs go on a lane of their own (「A room with a program of its own」 below).
 - **One window:** every send put into the session, whatever brought it, is composed by one module and handed the
   same memories and reference (`docs/bmo-window.md`).
-- **Words that arrive while a round works** go into the working send at its next look where the program takes
+- **Words that arrive while a round works** go into the working send as they arrive where the program takes
   words mid-send: the words of any room of the same lane, each line keeping its own room tag, and the working
   room's quiet instructions, where they keep the standing and the tools the round's prompt declared. A room
   keeping a program of its own is a lane of its own, and its words wait for its own round. The round's answer
@@ -44,14 +44,13 @@
 - **A room adds no manner of speech:** the supervisor speaks in its own persona in every room. Who the people of a
   room are is the brain's, never a room's document.
 - **A send carries its lines and nothing before them.** Its prompt opens on its first tagged line
-  (`docs/messages.md`, 「The line grammar」): no room block, no room mark, no brief and no index stands in front.
+  (`docs/messages.md`, 「The line grammar」): no room block, no room mark and no index stands in front; a room's brief is one of the lines.
   The send's `room` is the room's chat id alone, which the agency answers the room's line by. What the room is,
   who it speaks to and what it may do the agent learns from the lines and from its brain.
 - **No leaking between rooms:** a session that answers several rooms is handed each room's words under that
   room's own tags, and a group room is never shown information from another room or the private chat.
-- **Reference documents:** every document the gate hands the session reads is loaded in full once per session per
-  version, and recorded in the agency's record of the session's loads (`PUT /session-loads/{sessionId}`). A new
-  session, a session fold, a new generation the agency opens under the session and a send whose end says its
+- **A session's loads:** the agency's record of the documents the session holds in full. A new session, a session
+  fold, a new generation the agency opens under the session and a send whose end says its
   program compacted the session inside it (`compacted`) empty that record (`DELETE /session-loads/{sessionId}`).
   The note versions the session read are let go with it.
 - **A road with no session** needs the context on every request; the agency carries it as that road's line
@@ -69,8 +68,7 @@
 
 ## Console conversation in the private chat
 
-- **Two places to speak.** The owner's private chat is one room (`docs/receiver.md`, 「Identity, and reaching the
-  owner」), which the web console's own road, the chat's record, always reaches, and each messenger on its list of
+- **Two places to speak.** The owner's private chat is one room (`docs/receiver.md`, 「Identity, and whose account acts」), which the web console's own road, the chat's record, always reaches, and each messenger on its list of
   providers reaches as well. On the record alone it is spoken in the console alone.
 - **Each road is a window onto the owner's chat, and neither is its default.** What the agent says there on its
   own (a job's report, a deployment's or a restart's notice, a queue notice, a voice briefing, a question a job
@@ -174,6 +172,14 @@
   agent's send is held, so words that arrive wait for the fresh session; the note it leaves (the handoff file,
   else the transcript) is kept for the fresh session's first send, which opens on it as below. The fresh session
   is started as the replacement ends, so no question waits for its start.
+  A handoff the agency asks for ahead of a fresh session it opens, of whatever kind, settles the replacement owed
+  and the owner's word to start afresh, and lets go of the head recorded for the old session: that fresh session
+  stands on the head as it now is. A session whose agency state names a replacement the agency owes
+  (`replacementOwed`) is left to the agency, whose handoff request settles whatever the receiver owes: the
+  receiver makes none of its own, neither ahead of a send nor once the agent is quiet.
+- **A handoff the agency skipped on purpose** (`handoffSkipped`) leaves the fresh session opening as one whose
+  handoff was lost does, on the transcript, but nobody is told of lost memory.
+- **The sends of a handover say so** (`handoff`): the situation notes written ahead of it and the closing send.
 - **A room whose words arrive while the session is replaced is told so, once.** The replacement holds the agent's
   send, so the words wait for the fresh session; the room hears the fixed line `memory-tidying` (`docs/codes.md`,
   「Fixed lines」) as the agent, once for the one replacement, however many messages arrive, and the fresh session
@@ -229,9 +235,10 @@
   no part of the handoff document. The handoff the agency asks for ahead of a fresh session writes them the same
   way.
 - **Before the old session is ended it consolidates and writes its handoff,** whatever the reason. The receiver
-  asks it one more send marked `HANDOFF ASK.` and naming, as data, the file it writes with its file tool:
-  `handoffs/<agent>/<epoch-ms>.md` under the data root (`docs/store.md`, 「The data root's folders」); the rule
-  for the send stands in the fixed system prompt (`handover.toml`, `ask_rule`). The send goes in one order, none of it
+  asks it one more send, the line `handoff to {path}` under the tag `session` (`handover.toml`, `[chat]`,
+  `ask`), naming the file it writes with its file tool:
+  `handoffs/<agent>/<epoch-ms>.md` under the data root (`docs/store.md`, 「The data root's folders」); what
+  the line asks of the session is its system prompt's rule. The send goes in one order, none of it
   said in any room: the brain's consolidation first (「The brain's consolidation」 below), then the fold told to
   the brain with `brain_fold`, then the file. The file
   holds what the session was in the middle of and how far it got, the promises it made and what wakes them,
@@ -276,16 +283,17 @@
   session, which that send releases — carries it as its note, in the order below; a send on a session the agency
   resumed lets it go. Where the session asked wrote nothing, the transcript the receiver keeps is kept for that
   first send in the file's place (`<agent>_transcript_pending`), and where none is kept the first send opens on
-  `NEW SESSION.` with the owner told once, as above. Where the agent has no session to ask, nothing is kept.
+  `new session, nothing recovered` with the owner told once, as above. Where the agent has no session to ask, nothing is kept.
 - **A reset asked through the agency starts the fresh session clean.** The agency asks with `clean`
-  (`docs/api.md`, 「Handoffs」): the standing session is asked one send marked `CLEAN CLOSE.`, whose rule stands in
-  the fixed system prompt (`handover.toml`, `clean_rule`), and in it consolidates its brain and tells the brain it folds
-  exactly as the `HANDOFF ASK.` send does, writes no handoff file and nothing else;
+  (`docs/api.md`, 「Handoffs」): the standing session is asked one send, the line `clean close` (`handover.toml`,
+  `[chat]`, `clean`), and in it consolidates its brain and tells the brain it folds
+  exactly as the handoff send does, writes no handoff file and nothing else;
   no owed situation note is written ahead of it. Nothing is kept for the fresh session: a handoff, a transcript
   or the word of a lost memory kept for it before is let go, and a mark is kept in their place
   (`<agent>_handoff_clean`, or `<agent>_handoff_clean:<room>` for a room's own session, `docs/store.md`) that
   the next send takes as the others are taken. The first send of a fresh session that takes it opens on no note:
-  no `HANDOFF.`, no `WHAT YOU ANSWERED BEFORE.` and no `NEW SESSION.`, even where the agency's state names
+  none of the lines `new session, handoff {path}`, `new session, no handoff` and `new session, nothing
+  recovered`, even where the agency's state names
   `handoffLost`, and the owner is told of no lost memory. A send on a session the agency resumed lets the mark go.
 - **A handoff is asked at most once in a span** (`handover.toml`, `again_minutes`). The agency asking again for
   the same agent's handoff within that span of the last one the standing session was asked for is answered with
@@ -305,7 +313,7 @@
   so none is let go as read for what the old session could not do (`docs/messages.md`, 「Read marker」). A round
   refused because the session is held by the handoff never fails for it: the handoff holds the agent's send, so
   the round waits behind it, and a refusal of any other send in the session is waited out as
-  `docs/bmo-window.md`, 「Rounds」 states.
+  `docs/bmo-window.md`, 「Every road into the agent」 states.
 - **The brain's index rides no send.** The handoff note carries what the old session was doing, and the agent opens
   the brain's index with its tools as later rounds need it. It is a hint and no obligation.
 - **Only the one session is replaced this way.** The receiver judges a replacement only for an agent whose row
@@ -382,14 +390,16 @@ at those moments and tells the brain of a fold it asks of the session itself.
   bounded to what the send can afford: the first episodes the brain answers, never all of them, and no
   `brain_fold`.
 - **At a fold the receiver asks of the session,** in this order: one quiet send on the session, tools on, carrying
-  the `CONSOLIDATE.` marker, whose rule (`handover.toml`, `consolidate_rule`) says what the
-  send is: the session consolidates the first of its unconsolidated episodes, as many as the send can afford and
+  the line `consolidate` (`handover.toml`, `[chat]`, `consolidate`). In that
+  send the session consolidates the first of its unconsolidated episodes, as many as the send can afford and
   never all,
   calls no `brain_fold`, says nothing in any room; then the fold, the agency's
   command; then, once the agency answers it, the fold reported to the brain by the receiver itself
-  (`docs/wake.md`, 「The room's queue and the round」). The fold never waits on the consolidation: where the
-  session cannot take the send or the send fails, the journal says the consolidation was skipped and the fold
-  goes ahead. A session whose program carries its own fold is asked none of this.
+  (`docs/wake.md`, 「The room's queue and the round」). The consolidation is carried as a quiet round of the
+  room, so words that come while it works are pushed into it (`docs/bmo-window.md`, 「The openings」, `push`). It
+  takes the lane's round lock for as long as it works and the fold's command does not; a round of the folding room,
+  and a console talk, wait for the fold without holding the lock. Where the send fails, the journal says the
+  consolidation was skipped and the fold goes ahead. A session whose program carries its own fold is asked none of this.
 
 ## Default access
 
@@ -431,10 +441,23 @@ at those moments and tells the brain of a fold it asks of the session itself.
   session」).
 - **A person speaking in the room is another matter:** the agent answers there as it answers anywhere.
 
+## A live talk answered apart
+
+- **A talk the supervisor answers `separate` has a third kind of lane:** a session started with the `live-talk` scope
+  and the room's id, whose id and lane key are `<supervisor>@live-<room>`, beside the lane the room's rounds go on
+  otherwise, the working lane. The agency keeps the session past the talk and resumes it or opens it anew.
+- **The talk's words go to the talk's lane,** typed words among them where the exchange is on; job notices, other
+  rooms' words and, with the exchange off, typed words stay on the working lane.
+- **Two lanes stand in one room, so a call names its session,** and a round's permissions are read by it.
+- **The talk's lane takes no replacement, handoff, forced reset or cache warming.** A talk left by its web is held
+  for the grace time, a silent one gives the room back after the idle time (`policy/chat-round.toml`, `live_lane`),
+  and a talk's session that fails twice leaves the talk to the working lane.
+
 ## A room with a program of its own
 
-- **A room may keep a program of its own** (`docs/api.md`, 「Rooms」, `PUT /rooms/{roomId}/own-program`). Every
-  supervisor's rounds in such a room go on a lane of the room's own: a session the agency keeps apart from the
+- **A room may keep a program of its own** (`docs/api.md`, 「Rooms」, `PUT /rooms/{roomId}/own-program`), and each
+  supervisor may choose for itself there (`PUT /rooms/{roomId}/supervisors/{supervisorName}/own-program`), its
+  choice holding over the room's. A supervisor's rounds where it keeps one go on a lane of the room's own: a session the agency keeps apart from the
   supervisor's other sessions, started with the `own-room` scope and the room's id, whose id is
   `<supervisor>@own-<room>`, and a serial lane of its own in the receiver. A round in the room never waits on a round
   of the private chat or of any other room, nor one of theirs on it; the room's own rounds still go one at a time.

@@ -112,6 +112,10 @@ pub async fn identity(State(served): State<Served>, Path(account): Path<String>,
 
   if let Some(name) = name {
     accounts::name_identity(served.receiver.db(), sender, name).await.map_err(store)?;
+    // The federated rooms the account is in hear of its name; the name stands here whether or not they did.
+    if let Err(why) = crate::federation::profiles::renamed(&served.receiver, account).await {
+      eprintln!("bmo-receiver: account {account}'s new name was not offered to its federated rooms: {why}");
+    }
   }
 
   crate::relations::person_owned(&served.receiver, account).await.map_err(super::unit)?;
@@ -256,10 +260,10 @@ async fn changeable(receiver: &Receiver, room: i64, by: i64) -> Result<(), Refus
   Ok(())
 }
 
-// A line the room hears of a member's change, said by the receiver itself and kept as the fixed line it is; a room
+// A line the room hears of a member's change, kept in the room's record alone and sent to no chat service; a room
 // that takes no line is said in the journal instead, and the change stands either way.
 async fn told(receiver: &Receiver, room: i64, line: FixedLine) {
-  if let Err(why) = receiver.speech().say_line(room, &line).await {
+  if let Err(why) = receiver.speech().keep_line(room, &line).await {
     println!("chat {room}: a member's change went unsaid: {why}");
   }
 }
@@ -458,6 +462,13 @@ pub async fn take_out(
   let receiver: Receiver = (*served.receiver).clone();
 
   changeable(&receiver, room, by).await?;
+  crate::federation::governance::departing(&receiver, room, account)
+    .await
+    .map_err(|why| {
+      code(&receiver_codes::FederationRefusal::FederationDenied {
+        why: why.to_string(),
+      })
+    })?;
 
   if accounts::take_out(receiver.db(), room, account, by).await.map_err(store)? {
     crate::relations::room_changed(&receiver, room).await;

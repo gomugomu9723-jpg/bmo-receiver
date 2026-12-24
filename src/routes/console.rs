@@ -4,25 +4,29 @@
 //! chat is read as any room is. Every room read says whose private room it is, and no account pins or unpins
 //! another account's private room.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
   extract::{Path, RawQuery, State},
   http::StatusCode,
 };
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use sea_orm::DatabaseConnection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::message_files::{inside, type_of};
+use super::rooms::{Known, room_view};
 use super::writable::Writer;
 use super::{Answered, Refusal, Served, answered, query, read, refused, room_unread, store};
 use crate::accounts::{self, Privacy};
+use crate::chat::live;
 use crate::data_root::room_path;
 use crate::receiver::listening::Standing;
 use crate::receiver::reads::PictureWalk;
 use crate::receiver::wake::agents;
 use crate::receiver::{NotReceived, Receiver, metadata, pinned, reads, rows};
+use crate::roads::Road;
 use crate::{Fault, now_ms};
 
 // A page of a room, and the largest one a caller asks for.
@@ -35,6 +39,9 @@ const DAY_LOOK: i64 = 50;
 // The opening a client sent for a person rather than words the person typed: it is left out of every page, and
 // nothing is removed — the record keeps the row.
 const OPENING: &str = "/start";
+
+// How many rooms of the list are read at once; the rest of the database pool stays for other requests.
+const ROOMS_READ_AT_ONCE: usize = 6;
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +86,12 @@ pub struct MessageQuery {
 #[derive(Deserialize)]
 pub struct DayStart {
   from: i64,
+}
+
+#[derive(Deserialize)]
+pub struct HitQuery {
+  #[serde(default)]
+  q: String,
 }
 
 #[derive(Deserialize)]
@@ -142,59 +155,62 @@ pub async fn rooms(State(served): State<Served>) -> Answered {
     .chain(shown.iter().filter(|room| !standing.contains(&room.chat_id)))
     .cloned()
     .collect();
-  let added = crate::roads::added::every(db).await.map_err(store)?;
-  let listen_list = rows::listen_list(db).await.map_err(store)?;
-  let denied = rows::denied(db).await.map_err(store)?;
-  let private = private_rooms(&receiver).await.map_err(store)?;
-  let mut items: Vec<Value> = vec![];
-
-  for room in listed {
-    // The room's facts are read before its title, since an answer asked afresh carries the title its service
-    // gives it now (docs/receiver.md, 「A room's title」).
-    receiver.roads().room_facts(room.chat_id).await.map_err(room_unread)?;
-    let privacy = private.get(&room.chat_id).copied().unwrap_or(Privacy::Shared);
-    let title = reads::title(db, room.chat_id).await.map_err(store)?;
-    let supervisors = crate::receiver::figures::answerers(db, room.chat_id).await.map_err(store)?;
-    let senders = reads::senders(db, room.chat_id).await.map_err(store)?;
-    let registered = rows::is_registered(db, room.chat_id).await.map_err(store)?;
-    let work = rows::KeptWorkRoom::of(room.chat_id, None, registered);
-    let own_program = crate::roads::own_program::own_program(db, room.chat_id).await.map_err(store)?;
-    let on_list = crate::roads::listed::listed(db, room.chat_id).await.map_err(store)?;
-    let avatar_mode = receiver.roads().avatar_on(room.chat_id).await;
-    let brief = crate::roads::brief::brief(db, room.chat_id).await.map_err(store)?;
-    let pair = crate::receiver::wake::agents::kept_pair(&receiver, room.chat_id)
-      .await
-      .map_err(room_unread)?;
-    let standing = Standing {
-      allowed: listen_list.contains(&room.chat_id),
-      denied: denied.contains(&room.chat_id),
-      added: added.contains(&room.chat_id),
-      supervised: !supervisors.is_empty(),
-      pinned: pinned.contains(&room.chat_id),
-    };
-    items.push(json!({
-      "id": room.chat_id,
-      "title": title,
-      "messageCount": room.message_count,
-      "lastMessageAt": room.last_message_at,
-      "pinned": pinned.contains(&room.chat_id),
-      "senders": senders,
-      "supervisors": supervisors,
-      "registered": registered,
-      "listened": standing.listened(),
-      "workRoom": work.chat_id,
-      "added": added.contains(&room.chat_id),
-      "privateOf": privacy.account(),
-      "sealed": privacy.sealed(),
-      "ownProgram": own_program,
-      "listed": on_list,
-      "avatarMode": avatar_mode,
-      "brief": brief,
-      "pair": pair,
-    }));
-  }
+  let facts = ListFacts {
+    added: crate::roads::added::every(db).await.map_err(store)?,
+    listen_list: rows::listen_list(db).await.map_err(store)?,
+    denied: rows::denied(db).await.map_err(store)?,
+    pinned,
+    private: private_rooms(&receiver).await.map_err(store)?,
+  };
+  let items: Vec<Value> = stream::iter(listed.into_iter().map(|room| listed_room(&receiver, &facts, room)))
+    .buffered(ROOMS_READ_AT_ONCE)
+    .try_collect()
+    .await?;
 
   answered(json!({ "items": items, "more": false }))
+}
+
+// What the room list reads once for all its rooms.
+struct ListFacts {
+  added: BTreeSet<i64>,
+  listen_list: BTreeSet<i64>,
+  denied: BTreeSet<i64>,
+  pinned: Vec<i64>,
+  private: BTreeMap<i64, Privacy>,
+}
+
+async fn listed_room(
+  receiver: &Receiver,
+  facts: &ListFacts,
+  room: reads::RoomLine,
+) -> Result<Value, Refusal> {
+  let db = receiver.db();
+
+  // The room's facts are read before its title, since an answer asked afresh carries the title its service
+  // gives it now (docs/receiver.md, 「A room's title」).
+  receiver.roads().room_facts(room.chat_id).await.map_err(room_unread)?;
+  let privacy = facts.private.get(&room.chat_id).copied().unwrap_or(Privacy::Shared);
+  let title = reads::title(db, room.chat_id).await.map_err(store)?;
+  let supervisors = crate::receiver::figures::answerers(db, room.chat_id).await.map_err(store)?;
+  let standing = Standing {
+    allowed: facts.listen_list.contains(&room.chat_id),
+    denied: facts.denied.contains(&room.chat_id),
+    added: facts.added.contains(&room.chat_id),
+    supervised: !supervisors.is_empty(),
+    pinned: facts.pinned.contains(&room.chat_id),
+  };
+  let known = Known {
+    title,
+    message_count: room.message_count,
+    last_message_at: room.last_message_at,
+    pinned: standing.pinned,
+    supervisors,
+    listened: standing.listened(),
+    added: standing.added,
+    privacy,
+  };
+
+  room_view(receiver, room.chat_id, known).await
 }
 
 // Every private room as the record keeps it, asking no other unit.
@@ -276,7 +292,7 @@ pub async fn messages(State(served): State<Served>, Path(room): Path<i64>, raw: 
 
       if asked.by.as_deref() != Some("any") {
         let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
-        kept.retain(|page| not_an_opening(one_to_one, page));
+        kept.retain(|page| not_an_opening(one_to_one, &page.text));
       }
 
       pages(&receiver, room, kept)
@@ -336,12 +352,34 @@ pub async fn day_start(State(served): State<Served>, Path(room): Path<i64>, raw:
   let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
   let begins = found
     .iter()
-    .filter(|page| not_an_opening(one_to_one, page))
+    .filter(|page| not_an_opening(one_to_one, &page.text))
     .map(|page| page.message_id)
     .collect::<Vec<i64>>();
   let start = begins.first();
 
   answered(json!({ "messageId": start }))
+}
+
+/// Where a phrase stands in the whole of a room: every message carrying it that a screen stands, oldest first, by
+/// number; none for a phrase that is blank.
+pub async fn message_hits(State(served): State<Served>, Path(room): Path<i64>, raw: RawQuery) -> Answered {
+  let asked = query::<HitQuery>(raw)?;
+  let text = asked.q.trim();
+
+  if text.is_empty() {
+    return answered(json!({ "items": [] }));
+  }
+
+  let receiver: Receiver = (*served.receiver).clone();
+  let found = reads::hits(receiver.db(), room, text).await.map_err(store)?;
+  let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
+  let items: Vec<i64> = found
+    .into_iter()
+    .filter(|(_, said)| not_an_opening(one_to_one, said))
+    .map(|(message, _)| message)
+    .collect();
+
+  answered(json!({ "items": items }))
 }
 
 /// What the chat service handed over beside a message as its `metadata`, as it arrived, or null.
@@ -380,7 +418,8 @@ pub async fn pictures(State(served): State<Served>, Path(room): Path<i64>, raw: 
 
   let one_to_one = receiver.roads().room_facts(room).await.map_err(room_unread)?.one_to_one();
   let folder = room_path(&receiver.data_root().images(), room);
-  let shown: Vec<reads::Page> = found.into_iter().filter(|page| not_an_opening(one_to_one, page)).collect();
+  let shown: Vec<reads::Page> =
+    found.into_iter().filter(|page| not_an_opening(one_to_one, &page.text)).collect();
   let (before, total) = reads::pictures_counted(db, room, shown.first().map(|page| page.message_id))
     .await
     .map_err(store)?;
@@ -515,7 +554,7 @@ pub(super) async fn pages(
   let mut lines: Vec<Value> = vec![];
   // Which services of the room tell reads is asked once for the page, not once for each message
   // (`docs/messages.md`, 「Read counts」).
-  let telling = receiver.roads().telling_reads(room).await?;
+  let telling = telling_reads(receiver, room).await?;
 
   for page in kept {
     lines.push(message_shape_told(receiver, room, &page, &telling).await?);
@@ -532,9 +571,22 @@ pub(super) async fn message_shape(
   room: i64,
   page: &reads::Page,
 ) -> Result<Value, Fault> {
-  let telling = receiver.roads().telling_reads(room).await?;
+  let telling = telling_reads(receiver, room).await?;
 
   message_shape_told(receiver, room, page, &telling).await
+}
+
+// The keys whose counts a room's messages are counted over (`docs/messages.md`, 「Read counts」): a room of one
+// person and one supervisor is counted on the record's own mark alone, since the one who reads there is the agent's
+// session and no chat service's count belongs to the room; every other room over the chat services that tell reads.
+async fn telling_reads(receiver: &Receiver, room: i64) -> Result<Vec<String>, Fault> {
+  let kept = accounts::kept_privacy(receiver.db(), room).await?.unwrap_or(Privacy::Shared);
+
+  if accounts::person_and_supervisor(receiver, room, kept).await? {
+    return Ok(vec![Road::Record.key().to_owned()]);
+  }
+
+  Ok(receiver.roads().telling_reads(room).await?)
 }
 
 // The one message shape, its read count counted over the services `telling` names.
@@ -569,6 +621,14 @@ async fn message_shape_told(
     None => (pictures.len() > 1).then_some(pictures.len()),
   };
 
+  let sounds = match page.kind.as_deref() == Some(live::SOUND) {
+    true => match live::line_of(receiver.db(), room, page.message_id).await? {
+      Some(live::Line::Sound(noise)) => Some(noise.sounds),
+      _ => None,
+    },
+    false => None,
+  };
+
   Ok(json!({
     "id": page.message_id,
     "room": page.chat_id,
@@ -582,6 +642,9 @@ async fn message_shape_told(
     "transcript": page.transcript,
     "voiceSeconds": page.voice_seconds,
     "voiceState": page.voice_state,
+    "heardSpeaker": page.heard_speaker,
+    "heardUnknown": page.heard_unknown,
+    "sounds": sounds,
     "fileState": page.file_state,
     "replyToMessageId": page.reply_to_message_id,
     "quotedPassage": page.quoted_passage,
@@ -616,8 +679,8 @@ pub fn situation_json(situation: Option<&reads::Situation>) -> Value {
 }
 
 /// Whether a screen stands this line: the protocol's opening a client sent for a person is left out.
-fn not_an_opening(one_to_one: bool, page: &reads::Page) -> bool {
-  let said = page.text.trim();
+fn not_an_opening(one_to_one: bool, text: &str) -> bool {
+  let said = text.trim();
 
   !(one_to_one && (said == OPENING || said.starts_with(&format!("{OPENING} "))))
 }

@@ -1,14 +1,14 @@
 //! A room that keeps a program of its own (docs/unified-bmo.md, 「A room with a program of its own」; docs/api.md,
 //! 「Rooms」 and 「Handoffs」): the property and the room's brief set and read through the routes; a supervisor's send
 //! in such a room going on the room's own lane and session, never waiting on a send the main lane holds, for both
-//! session scopes; the agency's handoff asking by the own room's session id answered in that lane and room.
+//! session scopes; the agency's handoff asking by the own room's session id answered in that lane and room; each
+//! supervisor's own choice over the room's, set through its route or as an agent room is added.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::conversation::{Saying, Timings};
+use bmo_receiver::chat::conversation::Saying;
 use bmo_receiver::chat::handoff::pending_key;
 use bmo_receiver::chat::lane::Lane;
 use bmo_receiver::chat::runner::Runner;
@@ -20,7 +20,8 @@ use receiver_ports::agency::Scope;
 use serde_json::json;
 
 use crate::integration::common::Scratch;
-use crate::integration::common::queue::{get, post, put, stood};
+use crate::integration::common::helpers::{timings, until};
+use crate::integration::common::queue::{Front, get, post, put, stood};
 use crate::integration::common::session::{StandInSession, writing_handoff};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, StandInChat, deployment, registration, unrun, woken,
@@ -30,27 +31,7 @@ use crate::integration::common::units::{
 const OWN: i64 = -5;
 const SHARED: i64 = -9;
 
-const BOUND: Duration = Duration::from_secs(5);
 const NOTE: &str = "what the own room's session was in the middle of";
-
-async fn until(what: &str, holds: impl Fn() -> bool) {
-  let waited = tokio::time::timeout(BOUND, async {
-    while !holds() {
-      tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-  })
-  .await;
-
-  assert!(waited.is_ok(), "{what} never came");
-}
-
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
 
 fn room(chat_id: i64) -> Room {
   Room {
@@ -214,6 +195,7 @@ async fn an_own_room_s_send_goes_on_beside_the_main_lane_s_held_send(scope: Opti
     bmo_receiver::receiver::Runner::say(
       &runner,
       AGENT,
+      None,
       OWN,
       OWN,
       Saying {
@@ -294,4 +276,95 @@ async fn the_handoff_asked_by_an_own_room_s_session_id_is_that_lane_s_and_answer
     None,
     "nothing is kept for the main lane"
   );
+}
+
+const OTHER: &str = "agent-b";
+
+#[tokio::test]
+async fn a_supervisor_s_own_choice_holds_over_the_room_s() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let lanes = async |room| {
+    (
+      Lane::of_room(db, AGENT, room).await.unwrap(),
+      Lane::of_room(db, OTHER, room).await.unwrap(),
+    )
+  };
+
+  own_program::set_supervisor(db, SHARED, AGENT, true, 1).await.unwrap();
+  assert_eq!(lanes(SHARED).await, (Lane::own(AGENT, SHARED), Lane::main(OTHER)));
+
+  own_program::set(db, OWN, true, 1).await.unwrap();
+  assert_eq!(lanes(OWN).await, (Lane::own(AGENT, OWN), Lane::own(OTHER, OWN)));
+
+  own_program::set_supervisor(db, OWN, AGENT, false, 2).await.unwrap();
+  own_program::set(db, OWN, true, 3).await.unwrap();
+  assert_eq!(lanes(OWN).await, (Lane::main(AGENT), Lane::own(OTHER, OWN)));
+}
+
+// Each answerer of a room with whether it keeps a program of its own there.
+async fn kept(front: &Front, room: i64) -> Vec<(String, bool)> {
+  let (status, answerers) = get(front, &format!("/rooms/{room}/answerers")).await;
+
+  assert_eq!(status, StatusCode::OK, "{answerers}");
+
+  answerers["items"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|one| (one["agentName"].as_str().unwrap().to_owned(), one["ownProgram"].as_bool().unwrap()))
+    .collect()
+}
+
+async fn two_agents(scratch: &Scratch) -> Front {
+  let front = stood(scratch, OWNER).await;
+
+  front.standing.agency.registering(vec![
+    registration(AGENT, "Agent A", vec![ADDRESS], None),
+    registration(OTHER, "Agent B", vec!["b"], None),
+  ]);
+
+  front
+}
+
+#[tokio::test]
+async fn an_agent_room_is_added_with_the_chosen_supervisors_on_programs_of_their_own() {
+  let scratch = Scratch::new().await;
+  let front = two_agents(&scratch).await;
+  let room = |own: &[&str]| json!({ "title": "A room", "supervisors": [AGENT, OTHER], "ownPrograms": own });
+
+  let (status, added) = post(&front, "/rooms", room(&[OTHER])).await;
+
+  assert_eq!(status, StatusCode::CREATED, "{added}");
+
+  let id = added["id"].as_i64().unwrap();
+
+  assert_eq!(kept(&front, id).await, [(AGENT.to_owned(), false), (OTHER.to_owned(), true)]);
+
+  let (status, set) = put(
+    &front,
+    &format!("/rooms/{id}/supervisors/{AGENT}/own-program"),
+    json!({ "ownProgram": true }),
+  )
+  .await;
+
+  assert_eq!((status, set), (StatusCode::OK, json!({ "agentName": AGENT, "ownProgram": true })));
+  assert_eq!(kept(&front, id).await, [(AGENT.to_owned(), true), (OTHER.to_owned(), true)]);
+
+  let (status, _) = put(
+    &front,
+    &format!("/rooms/{id}/supervisors/agent-z/own-program"),
+    json!({ "ownProgram": true }),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::NOT_FOUND, "a name the agency does not register");
+
+  for refused in [room(&["agent-z"]), json!({ "provider": "road-a", "roomId": 1, "ownPrograms": [AGENT] })]
+  {
+    let (status, body) = post(&front, "/rooms", refused).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("ownPrograms"), "{body}");
+  }
 }

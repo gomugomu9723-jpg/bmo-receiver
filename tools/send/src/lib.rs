@@ -5,112 +5,109 @@
 //! to the supervisor of any other. Every entry asks the
 //! running receiver for the send, as the `bmo` commands doing the same sends ask it. A call reads its line
 //! afresh from the session's record and refuses one its agent's reset overtook before it asks anything, and
-//! reaches each unit where the record's data root names it (docs/chat-mcp.md, 「Where each unit is found」).
+//! reaches each unit where the record's data root names it (docs/chat-mcp.md, 「How a call runs」).
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use room_calls::{
   bot::Service,
-  line::{Line, NO_ROOM},
+  line::{Line, NO_ROOM, UNNAMED_ROOM},
   sends::{
     Act, Asker, BriefInput, FileInput, PhotoInput, PinInput, RandomDrawInput, ReactInput, SayInput,
-    SpeakInput, StickerInput, Unsent, VoiceInput, ask,
+    SpeakInput, StickerInput, TalkReportInput, Unsent, VoiceClaimInput, VoiceInput, ask, claim_voice,
+    report_talk,
   },
 };
-use tool_call::{Answer, Asked, Entry, Handed, MadeSchema, Session, input_schema};
-
-/// The catalogue's capability every entry is shown by.
-const CATALOGUE: &[&str] = &["room.tools"];
+use tool_call::{Answer, Entry, Handed, Session, answer_calls, input_schema};
 
 // A send reaches past this machine into a room, takes nothing away, and a second call sends a second time.
 const REACHES_OUT: &[(&str, bool)] = &[("open_world", true)];
 
-const fn entry(
-  name: &'static str,
-  description: &'static str,
-  input: &'static str,
-  schema: MadeSchema,
-  grant: Option<&'static str>,
-) -> Entry {
-  Entry {
-    namespace: "bmo",
-    name,
-    title: None,
-    description,
-    input,
-    input_schema: schema,
-    output: None,
-    capabilities: CATALOGUE,
-    hints: REACHES_OUT,
-    grant,
-  }
-}
-
 /// Every entry the executable answers, as its manifest declares them.
 pub const ENTRIES: &[Entry] = &[
-  entry(
+  Entry::bound(
     "say",
-    "Say words into a room: straight only into the room this round answers. Any other room, even one you answer yourself, gets them through its own session, which acts on them in its own round; that is how work is handed to another room's session.",
+    "Say words into a room: straight out into the room this round answers or any other room you answer; a room another supervisor answers gets them as a handed order. Always name the room with `chat`, this round's own included.",
     "say.json",
     input_schema::<SayInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
     "photo",
     "Send a picture, or several as one album, with no caption.",
     "photo.json",
     input_schema::<PhotoInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
     "file",
     "Send a file from this machine, or several as one album, with no caption.",
     "file.json",
     input_schema::<FileInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
     "voice",
-    "Send an OGG/Opus voice note from this machine: straight only into the room this round answers. Any other room, even one you answer yourself, gets it through its own session, which acts on it in its own round; that is how work is handed to another room's session.",
+    "Send an OGG/Opus voice note from this machine: straight out into the room this round answers or any other room you answer; a room another supervisor answers gets it as a handed order. Always name the room with `chat`, this round's own included.",
     "voice.json",
     input_schema::<VoiceInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
     "speak",
     "Say your own words aloud as a voice note in your own voice.",
     "speak.json",
     input_schema::<SpeakInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
+    "voice_claim",
+    "Save the voice of a live talk's speaker who says it is theirs, by the message they said it in.",
+    "voice_claim.json",
+    input_schema::<VoiceClaimInput>,
+    REACHES_OUT,
+  ),
+  Entry::bound(
+    "talk_report",
+    "In a live talk's own session, hand the working session asked work, a correction or a cancel, after you have answered.",
+    "talk_report.json",
+    input_schema::<TalkReportInput>,
+    REACHES_OUT,
+  ),
+  Entry::bound(
     "brief",
     "Make a voice briefing for your own line: after saying a notice line in a notice round, call with `summary`; for a line to be read aloud with your own script, call in your own round with `full`. `text` is written as sentences spoken aloud, `emotion` is one of the voice's words, and a summary carries a one-line `title`.",
     "brief.json",
     input_schema::<BriefInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
     "react",
     "Put an emoji reaction on a message, or clear your own.",
     "react.json",
     input_schema::<ReactInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry("pin", "Pin a message quietly, or unpin it.", "pin.json", input_schema::<PinInput>, None),
-  entry(
+  Entry::bound(
+    "pin",
+    "Pin a message quietly, or unpin it.",
+    "pin.json",
+    input_schema::<PinInput>,
+    REACHES_OUT,
+  ),
+  Entry::bound(
     "sticker",
     "Send one of the deployment's stickers by its emoji.",
     "sticker.json",
     input_schema::<StickerInput>,
-    None,
+    REACHES_OUT,
   ),
-  entry(
+  Entry::bound(
     "random_draw",
     "Make a fair draw, post its result and seed in the room, and answer with the result.",
     "random_draw.json",
     input_schema::<RandomDrawInput>,
-    None,
+    REACHES_OUT,
   ),
 ];
 
@@ -123,10 +120,11 @@ fn said(answered: Result<Vec<String>, Unsent>) -> Answer {
   }
 }
 
-/// One send asked of the running receiver as the call's line, in the room the call names or the round's own, on
+/// One send asked of the running receiver as the call's line, in the room the call names, on
 /// the road the round names for that room alone.
 async fn send(receiver: &Service, line: &Line, chat: Option<i64>, via: Option<String>, act: Act) -> Answer {
-  let Some(room) = line.room(chat) else { return Answer::refusal(NO_ROOM) };
+  let Some(chat) = chat else { return Answer::refusal(UNNAMED_ROOM) };
+  let room = line.room(chat);
   let mut asker = Asker::of_line(line, Some(&room));
 
   if via.is_some() {
@@ -134,11 +132,6 @@ async fn send(receiver: &Service, line: &Line, chat: Option<i64>, via: Option<St
   }
 
   said(ask(receiver, &room_calls::sends::Asked { asker, act }).await)
-}
-
-fn read<T: serde::de::DeserializeOwned>(name: &str, arguments: Value) -> Result<T, Answer> {
-  serde_json::from_value(arguments)
-    .map_err(|why| Answer::failure(format!("invalid arguments: {name}: {why}")))
 }
 
 /// One call of an entry, by its name, with its arguments, answered through the units the record's data root
@@ -150,52 +143,72 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
   let asked = async {
     Ok::<Answer, Answer>(match name {
       "say" => {
-        let input: SayInput = read(name, arguments)?;
+        let input: SayInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::Say(input)).await
       }
       "photo" => {
-        let input: PhotoInput = read(name, arguments)?;
+        let input: PhotoInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::Photo(input)).await
       }
       "file" => {
-        let input: FileInput = read(name, arguments)?;
+        let input: FileInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::File(input)).await
       }
       "voice" => {
-        let input: VoiceInput = read(name, arguments)?;
+        let input: VoiceInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::Voice(input)).await
       }
       "speak" => {
-        let input: SpeakInput = read(name, arguments)?;
+        let input: SpeakInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::Speak(input)).await
       }
+      "voice_claim" => {
+        let input: VoiceClaimInput = tool_call::arguments(name, arguments)?;
+        let Some(chat) = input.chat.or(line.chat) else { return Ok(Answer::refusal(NO_ROOM)) };
+        let asker = Asker::of_line(&line, Some(&line.room(chat)));
+
+        match claim_voice(&receiver, &asker, chat, &input).await {
+          Ok(()) => Answer::text("The voice is saved.".to_owned()),
+          Err(why) => said(Err(why)),
+        }
+      }
+      "talk_report" => {
+        let input: TalkReportInput = tool_call::arguments(name, arguments)?;
+        let Some(chat) = input.chat.or(line.chat) else { return Ok(Answer::refusal(NO_ROOM)) };
+        let asker = Asker::of_line(&line, Some(&line.room(chat)));
+
+        match report_talk(&receiver, &asker, chat, &input).await {
+          Ok(()) => Answer::text("Handed to the working session.".to_owned()),
+          Err(why) => said(Err(why)),
+        }
+      }
       "brief" => {
-        let input: BriefInput = read(name, arguments)?;
+        let input: BriefInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, None, Act::Brief(input)).await
       }
       "react" => {
-        let input: ReactInput = read(name, arguments)?;
+        let input: ReactInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::React(input)).await
       }
       "pin" => {
-        let input: PinInput = read(name, arguments)?;
+        let input: PinInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::Pin(input)).await
       }
       "sticker" => {
-        let input: StickerInput = read(name, arguments)?;
+        let input: StickerInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::Sticker(input)).await
       }
       "random_draw" => {
-        let input: RandomDrawInput = read(name, arguments)?;
+        let input: RandomDrawInput = tool_call::arguments(name, arguments)?;
 
         send(&receiver, &line, input.chat, input.via.clone(), Act::RandomDraw(input)).await
       }
@@ -209,25 +222,8 @@ pub async fn call(session: &Session, name: &str, arguments: Value) -> Answer {
 /// One request answered: a call of an entry by its full name, resource requests answered as a tool that serves
 /// none, and any other kind refused.
 pub async fn answer(handed: Handed) -> Result<Value, String> {
-  let answered = match handed.asked {
-    Asked::Call {
-      entry: asked,
-      arguments,
-    } => match strip_namespace(&asked) {
-      Some(name) if ENTRIES.iter().any(|entry| entry.name == name) => {
-        call(&handed.session, name, arguments).await
-      }
-      _ => Answer::failure(format!("this executable holds no entry {asked}")),
-    },
-    Asked::ResourcesList => return Ok(json!({ "resources": [] })),
-    Asked::ResourcesRead { .. } => return Ok(json!({ "error": "this executable serves no resources" })),
-    Asked::Other => return Err("this executable answers calls alone".to_owned()),
-  };
-
-  serde_json::to_value(answered).map_err(|why| format!("the answer could not be written: {why}"))
-}
-
-// The entry's name as the executable holds it, out of the call's full name.
-fn strip_namespace(full: &str) -> Option<&str> {
-  full.strip_prefix("bmo/")
+  answer_calls(handed, ENTRIES, |session, name, arguments| async move {
+    call(&session, &name, arguments).await
+  })
+  .await
 }

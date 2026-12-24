@@ -123,6 +123,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/accounts/{account}/voices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The voices saved for an account: those claimed in its live talks and the print under its own number, each with its person's name, the speech it holds and when the person consented. */
+        get: operations["accountVoices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account}/voices/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** A saved voice of the account deleted: its print at the voice engine, its link in each agent's brain and its record. */
+        delete: operations["deleteAccountVoice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/acting-account": {
         parameters: {
             query?: never;
@@ -130,7 +164,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The account the agent verbs of an agent act as: the named agent's own owner account alone, a call naming none refused no-agent; and whether the relation store names that account a platform administrator. */
+        /** The account the agent verbs of an agent act as: the named agent's own owner account alone, a call naming none refused no-agent; and whether the relation store names that account a platform administrator. With room, personalRound is judged by the rounds carried in that room alone. */
         get: operations["actingAccount"];
         put?: never;
         post?: never;
@@ -239,6 +273,125 @@ export interface paths {
         put?: never;
         /** An event a process beside the receiver publishes. */
         post: operations["publishEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/joins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** An account brought into the room an invite code names. */
+        post: operations["joinFederatedRoom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/rooms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A room shared with other servers made, the account its owner. */
+        post: operations["makeFederatedRoom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Events of federated rooms another server sends, signed by its key. */
+        put: operations["federationEvents"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/v1/media/{hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** An encrypted file of a room the asking server is in. */
+        get: operations["federationMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/v1/rooms/{room}/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Where a join on an invite follows, or the join taken in and the room's events. */
+        post: operations["federationJoin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/v1/rooms/{room}/missing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The events of a room not among or before those another server has. */
+        post: operations["federationMissing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/federation/v1/server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** This server's key document, for another server of a federated room. */
+        get: operations["federationServer"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -737,7 +890,7 @@ export interface paths {
         get: operations["room"];
         put?: never;
         post?: never;
-        /** A room's registration removed, or with dryRun what the removal would do, by the administrator in a room he governs and never in another account's private room. */
+        /** A room's registration removed, or with dryRun what the removal would do, by the administrator in a room he governs and never in another account's private room, or with holder by the unit that holds it, naming no account. */
         delete: operations["removeRoom"];
         options?: never;
         head?: never;
@@ -955,6 +1108,194 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/rooms/{roomId}/federation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A federated room's owner, admins, members, settings and succession. */
+        get: operations["getFederatedRoom"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/admins/{user}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** A member appointed an admin by the owner. */
+        put: operations["appointFederatedAdmin"];
+        post?: never;
+        /** An admin dismissed by the owner. */
+        delete: operations["dismissFederatedAdmin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/grants/{user}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** The permissions a member holds from now on. */
+        put: operations["setFederatedGrants"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** An invite code for a federated room, by an account that may invite. */
+        post: operations["inviteToFederatedRoom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/invites/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** An invite code taken back. */
+        delete: operations["revokeFederatedInvite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/kicks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A member put out of a federated room. */
+        post: operations["kickFederatedMember"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** An account's own leaving. */
+        post: operations["leaveFederatedRoom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/ownership": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The ownership offered to a member. */
+        post: operations["transferFederatedRoom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/ownership/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The offered ownership taken up. */
+        post: operations["acceptFederatedRoom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** A federated room's settings changed. */
+        put: operations["setFederatedSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/federation/votes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A voter's candidate in an open succession. */
+        post: operations["voteFederatedOwner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/rooms/{roomId}/figures": {
         parameters: {
             query?: never;
@@ -983,6 +1324,23 @@ export interface paths {
         put?: never;
         /** A bounded pass over a room's placeholder rows that kept no file, asking its chat service for their files again, each row asked once. */
         post: operations["fillFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/holder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets the unit that holds a room, which alone removes it from then on; a unit's own call, naming no account. */
+        put: operations["setHolder"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1057,6 +1415,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/rooms/{roomId}/live-parts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** One part of a live talk, as a form of talk, part (the hearing stream's part event as JSON), passing, cut and the part's sound, kept and handed to the room's agents and answered with messageId, speaker and unknown. */
+        post: operations["livePart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/live-parts/{messageId}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** The voice that spoke a live talk's part saved as its speaker's, asked by the part's supervisor in its own round, its body asker and name. */
+        put: operations["claimLiveVoice"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/live-sounds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** One sound of a live talk that is no speech, as a form of talk, sound (the hearing stream's sound event as JSON) and the sound itself, kept in the room and answered with messageId. */
+        post: operations["liveSound"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/live-talks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A live voice talk held open in a supervisor's own room or the speaker's private room, its body account, name and since, answered with the talk's name, the voices the account knows and the names its hearing is to be told of. */
+        post: operations["openLiveTalk"];
+        /** The account's live talk switched on at since let go, its body account and since. */
+        delete: operations["closeLiveTalk"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/rooms/{roomId}/members": {
         parameters: {
             query?: never;
@@ -1088,6 +1515,23 @@ export interface paths {
         post?: never;
         /** The mute of a person the room's chat service lists in the room lifted by an account that governs it, the mute as it now stands. */
         delete: operations["unmuteRoomPerson"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/message-hits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every message of the whole room carrying the phrase `q`, oldest first, by number; none for a blank phrase. */
+        get: operations["messageHits"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1260,6 +1704,23 @@ export interface paths {
         put?: never;
         /** A line's full reading, made from the line's own words in the voice engine where none stands, answered as it stands there otherwise. */
         post: operations["readLine"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/messages/{messageId}/resends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The signed-in person's own message sent again to each messenger its send is held for. */
+        post: operations["resendAsMe"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1611,6 +2072,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/rooms/{roomId}/supervisors/{supervisorName}/own-program": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets whether one supervisor keeps a program of its own in a room, over the room's choice, from its next round there. */
+        put: operations["setRoomSupervisorOwnProgram"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rooms/{roomId}/talk-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asked work, a correction or a cancel handed from a live talk to the supervisor's working session, asked by the talk's own session in its round, its body asker, kind and content. */
+        post: operations["reportLiveTalk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/rooms/{roomId}/title": {
         parameters: {
             query?: never;
@@ -1740,23 +2235,6 @@ export interface paths {
         };
         /** One quiet instruction's whole text. */
         get: operations["roundOpening"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/rounds/pipeline": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** For a room and the rounds named, or its newest rounds where none is named, every row each round's log wrote. */
-        get: operations["roundPipeline"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1901,6 +2379,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/supervisors/{supervisorName}/watches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A supervisor's standing answer watches, those of one room where one is named, oldest first. */
+        get: operations["answerWatches"];
+        put?: never;
+        /** An answer watch opened on a person in a room the receiver holds. */
+        post: operations["openAnswerWatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/supervisors/{supervisorName}/watches/{watchId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** One of a supervisor's answer watches closed. */
+        delete: operations["closeAnswerWatch"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/talks": {
         parameters: {
             query?: never;
@@ -2013,7 +2526,7 @@ export interface components {
              */
             added: boolean;
             /**
-             * @description Whether the receiver holds the room: its own, one it keeps a title or a message of, or one added.
+             * @description Whether the receiver holds the room: one added, one it keeps a message of, or one kept as an account's private room; a title alone is not held.
              * @default false
              */
             held: boolean;
@@ -2037,6 +2550,27 @@ export interface components {
             /** Format: int64 */
             account: number;
             on: boolean;
+        };
+        /** @description One voice saved for an account. */
+        AccountVoice: {
+            /**
+             * Format: int64
+             * @description When the person consented, in epoch milliseconds.
+             */
+            consentedAt: number;
+            /** @description The key the voice engine keeps its print under. */
+            key: string;
+            /** @description The name of the person whose voice it is. */
+            name: string;
+            /**
+             * Format: double
+             * @description How much speech the print holds.
+             */
+            seconds: number;
+        };
+        /** @description `GET /accounts/{account}/voices`: the voices claimed in the account's talks and the account's own. */
+        AccountVoices: {
+            voices: components["schemas"]["AccountVoice"][];
         };
         /** @description `POST /rooms/{roomId}/words`: words an account said in the console, with the name it is shown by. */
         AccountWords: {
@@ -2154,8 +2688,42 @@ export interface components {
             listed?: boolean | null;
             /** Format: int64 */
             openedBy?: number | null;
+            /** @description The agents of `supervisors` that keep a program of their own in the room from its start. */
+            ownPrograms?: string[] | null;
             supervisors: string[];
             title: string;
+        };
+        /** @description An answer watch that stands, `made_at` in epoch milliseconds. */
+        AnswerWatch: {
+            agent: string;
+            asked: string;
+            awaited: string;
+            /** Format: int64 */
+            chat: number;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            madeAt: number;
+            person: string;
+            then: string;
+            why: string;
+        };
+        /** @description What closing an answer watch answers. */
+        AnswerWatchClosed: {
+            closed: boolean;
+        };
+        /**
+         * @description An answer watch as it is opened: the room, the sender the awaited person's lines stand under, what was asked,
+         *     the answer awaited, why it waits and what the supervisor does then.
+         */
+        AnswerWatchRequest: {
+            asked: string;
+            awaited: string;
+            /** Format: int64 */
+            chat: number;
+            person: string;
+            then: string;
+            why: string;
         };
         /** @description One agent answering a room. */
         Answerer: {
@@ -2168,6 +2736,11 @@ export interface components {
             named: boolean;
             /** @description Whether it answers there, or the room turned it off. */
             on: boolean;
+            /**
+             * @description Whether it keeps a program of its own there: its own choice, else the room's.
+             * @default false
+             */
+            ownProgram: boolean;
             /**
              * @description The account its words go out in there: `own-account`, `owner-account`, or `record` in a room on the record
              *     alone, where they stand under the agent's own number.
@@ -2219,6 +2792,8 @@ export interface components {
              * @default null
              */
             room: number | null;
+            /** @description The session the asking round goes on, which tells apart two rounds of one agent working in one room. */
+            session?: string | null;
             /** @default null */
             via: string | null;
         };
@@ -2474,6 +3049,10 @@ export interface components {
             reason: string | null;
             version: string;
         };
+        /** @description The unit that holds a room. */
+        Holder: {
+            holder: string;
+        };
         /** @description One thing a unit holds of a room. */
         Holding: {
             /** @description `kept` where the rows stay, `warns` where the unit shows what it answers before the removal. */
@@ -2512,9 +3091,15 @@ export interface components {
             kind: string | null;
             /**
              * @description A fixed line the room hears at once as the service's own as the row is written, its `code` and fields
-             *     (docs/codes.md, 「Fixed lines」): one a unit may ask for alone, `supply-closed`.
+             *     (docs/codes.md, 「Fixed lines」): those a unit may ask for alone, `supply-closed` and `research-failed`.
              */
             line?: unknown;
+            /**
+             * @description Whether its publisher's `kind` is queued once for good: a repeat answers the row first written, delivered or
+             *     not, so it needs both.
+             * @default false
+             */
+            once: boolean;
             /**
              * @description The unit or source that published the row, kept with it and named in every round it rides; a row naming none
              *     is read by the first word of its kind.
@@ -2880,8 +3465,9 @@ export interface components {
             reactions: components["schemas"]["Reaction"][];
             /**
              * Format: int64
-             * @description How many people other than its sender have read the message, every chat service of its room that tells reads
-             *     counted together; null where none told a count, as on a room whose services tell no reads.
+             * @description How many people other than its sender have read the message, every read teller of its room counted together —
+             *     the chat services that tell reads, or the receiver's own mark where the room is one account's private room;
+             *     null where none told a count, as on a room whose tellers tell no reads.
              * @default null
              */
             readCount: number | null;
@@ -2941,6 +3527,10 @@ export interface components {
              */
             voiceState: string | null;
         };
+        /** @description The messages of a room carrying a phrase, oldest first, each by its number. */
+        MessageHits: {
+            items: number[];
+        };
         /** @description What a chat service handed over beside a message, opaque to the receiver. */
         MessageMetadata: {
             metadata: unknown;
@@ -2965,6 +3555,12 @@ export interface components {
             files?: components["schemas"]["UnsentFile"][];
             provider: string;
             reason: string;
+            /** @description Its writer may send it again (`POST /rooms/{roomId}/messages/{messageId}/resends`). */
+            resend?: boolean;
+            /** @description On a message's `undelivered` alone: `waiting` to be tried again, `sending` now, or `held` for its writer. */
+            state?: string | null;
+            /** @description The send got no answer, so the service may hold the message all the same. */
+            unsure?: boolean;
         };
         /** @description One notice a room was voiced. */
         Notice: {
@@ -3060,12 +3656,12 @@ export interface components {
         };
         /** @description A page of a collection: its members, and whether anything stands past the last of them. */
         Page11: {
-            items: components["schemas"]["RoundPipeline"][];
+            items: components["schemas"]["SupervisorRoom"][];
             more: boolean;
         };
         /** @description A page of a collection: its members, and whether anything stands past the last of them. */
         Page12: {
-            items: components["schemas"]["SupervisorRoom"][];
+            items: components["schemas"]["AnswerWatch"][];
             more: boolean;
         };
         /** @description A page of a collection: its members, and whether anything stands past the last of them. */
@@ -3193,58 +3789,6 @@ export interface components {
         /** @description A room's pinned messages, newest pin first. */
         Pins: {
             items: components["schemas"]["Message"][];
-        };
-        /** @description One send of a round, or its end. */
-        PipelineRound: {
-            agentName: string;
-            answer: string | null;
-            /** Format: int64 */
-            answerChars: number;
-            /**
-             * Format: int64
-             * @description Epoch milliseconds.
-             */
-            at: number;
-            changed: boolean;
-            detail: string | null;
-            /** Format: int64 */
-            id: number;
-            /** @description `round` (the round's own send) or `end`. */
-            kind: string;
-            /**
-             * Format: int64
-             * @description On the end, how many pieces the room's earlier rounds of the same session read in full (`attached` or
-             *     `read`), 0 for a session's first round in the room or a round on no session; null on every other row.
-             * @default null
-             */
-            loaded: number | null;
-            /** Format: int64 */
-            ms: number;
-            /**
-             * Format: int64
-             * @description From 1: the round's own send, then the round's end.
-             */
-            number: number;
-            /** @description `answered` or `failed` for the send, `message` for the end. */
-            outcome: string;
-            /** @description The row's name: `message` for the round's own send, empty for its end. */
-            question: string;
-            /**
-             * @description On the end, what the round read from the brain; empty on every other row.
-             * @default []
-             */
-            reads: components["schemas"]["RoundRead"][];
-            /**
-             * @description On the end, the agency session the round's send ran on, null where it ran on none; null on every other row.
-             * @default null
-             */
-            session: string | null;
-            /**
-             * @description On a send's row whose send spanned more than one round of the agent's program, each of those rounds' answers
-             *     in order, the row's answer built from them; empty on every other row.
-             * @default []
-             */
-            versions: components["schemas"]["RoundVersion"][];
         };
         /**
          * @description Whether a person is reachable now: online, busy or not; away, signed in but idle; offline.
@@ -3436,6 +3980,16 @@ export interface components {
              * @default null
              */
             brief: string | null;
+            /**
+             * @description Whether the room is one shared with other servers, which no server hosts.
+             * @default false
+             */
+            federated: boolean;
+            /**
+             * @description The unit that holds the room and alone removes it; null where no unit holds it.
+             * @default null
+             */
+            holder: string | null;
             /** Format: int64 */
             id: number;
             /**
@@ -3468,6 +4022,12 @@ export interface components {
              * @default null
              */
             pair: number[] | null;
+            /**
+             * @description Whether the room holds one person and one supervisor, a private room among them: the room a console shows
+             *     as a one-to-one.
+             * @default false
+             */
+            personAndSupervisor: boolean;
             pinned: boolean;
             /**
              * Format: int64
@@ -3741,38 +4301,6 @@ export interface components {
             instructions: components["schemas"]["Opening"][];
             round: string;
         };
-        /** @description What a round's sends wrote in the round log, row by row (docs/instruction.md, 「The round log」). */
-        RoundPipeline: {
-            round: string;
-            rows: components["schemas"]["PipelineRound"][];
-        };
-        /** @description One thing a round read from the brain (docs/instruction.md, 「The round log」). */
-        RoundRead: {
-            /** @description What it holds: the index's words for it where the gate's index lists it, else the name it went in with. */
-            holds: string | null;
-            /**
-             * @description `attached` (a piece of the send's core that went in full), `held` (one that went as a mark, the session
-             *     holding that version, or a piece the agent read again through the index at a version the session already
-             *     held) or `read` (a piece the agent read itself through the index during the round at a version new to it).
-             */
-            how: string;
-            /**
-             * Format: int64
-             * @description The brain memory it is, where it is one.
-             */
-            memoryId?: number | null;
-            path: string;
-        };
-        /** @description One answer of the program's rounds a send of the process spanned (docs/instruction.md, 「The round log」). */
-        RoundVersion: {
-            /**
-             * @description What opened that round: `handed`, words handed over (the send's own prompt or words pushed into it), or
-             *     `program`, the program on its own (a background task's notice).
-             */
-            opened: string;
-            /** @description That round's answer as it wrote it. */
-            text: string;
-        };
         /**
          * @description The branch a change takes for the work running under it (docs/api.md, the rooms' supervisors): the work
          *     finishes as it started and the change holds from the next round; the work cannot go on and is taken up again
@@ -3871,6 +4399,11 @@ export interface components {
             brain: unknown;
             room: components["schemas"]["AddedRoom"];
             supervisor: unknown;
+        };
+        /** @description One supervisor's choice of a program of its own in a room, as it now stands. */
+        SupervisorOwnProgram: {
+            agentName: string;
+            ownProgram: boolean;
         };
         /**
          * @description A supervisor added with a room of the console's own, on its one road: `provider` and `model`, with `effort`,
@@ -4206,10 +4739,72 @@ export interface operations {
             };
         };
     };
+    accountVoices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountVoices"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    deleteAccountVoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: number;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, not-found, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
     actingAccount: {
         parameters: {
             query?: {
                 supervisor?: string;
+                room?: number;
             };
             header?: never;
             path?: never;
@@ -4520,6 +5115,235 @@ export interface operations {
                 content?: never;
             };
             /** @description A refusal or failure: unauthorized, bad-request, not-found */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    joinFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, federation-off, federation-unreached, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    makeFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, federation-off, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    federationEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: federation-off, federation-unsigned, federation-rate, bad-request, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    federationMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description A refusal or failure: federation-off, federation-unsigned, federation-rate, federation-unknown, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    federationJoin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: federation-off, federation-unsigned, federation-rate, bad-request, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    federationMissing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: federation-off, federation-unsigned, federation-rate, bad-request, federation-unknown, federation-not-member, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    federationServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: federation-off, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -5644,9 +6468,10 @@ export interface operations {
     };
     removeRoom: {
         parameters: {
-            query: {
-                by: string;
+            query?: {
+                by?: string;
                 dryRun?: boolean;
+                holder?: string;
             };
             header?: never;
             path: {
@@ -5665,7 +6490,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description A refusal or failure: unauthorized, bad-request, private-room, not-administrator, not-room-leader, seeded-room, infrastructure, upstream-failed, not-ready, failed */
+            /** @description A refusal or failure: unauthorized, bad-request, private-room, not-administrator, not-room-leader, seeded-room, infrastructure, held-room, not-found, upstream-failed, not-ready, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -5799,7 +6624,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description A refusal or failure: unauthorized, bad-request, not-found, private-room, upstream-failed, failed */
+            /** @description A refusal or failure: unauthorized, bad-request, not-found, private-room, federation-denied, upstream-failed, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -6324,6 +7149,398 @@ export interface operations {
             };
         };
     };
+    getFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, federation-unknown, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    appointFederatedAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    dismissFederatedAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    setFederatedGrants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    inviteToFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, federation-off, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    revokeFederatedInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    kickFederatedMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    leaveFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    transferFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    acceptFederatedRoom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    setFederatedSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    voteFederatedOwner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Done; no content. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
     figures: {
         parameters: {
             query?: {
@@ -6384,6 +7601,41 @@ export interface operations {
                 };
             };
             /** @description A refusal or failure: unauthorized, bad-request, room-fetches-no-files, room-files-filling, private-room, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    setHolder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Holder"];
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Holder"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -6536,6 +7788,182 @@ export interface operations {
             };
         };
     };
+    livePart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, no-route, no-talk, room-archived, private-room, unkept, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    claimLiveVoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+                messageId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, not-own-round, not-their-part, no-part, unjudged, not-saved, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    liveSound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, no-route, no-talk, room-archived, private-room, unkept, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    openLiveTalk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, no-route, not-own-room, room-archived, private-room, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    closeLiveTalk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, forbidden, bad-request, private-room, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
     roomMembers: {
         parameters: {
             query?: never;
@@ -6661,6 +8089,39 @@ export interface operations {
                 };
             };
             /** @description A refusal or failure: unauthorized, bad-request, not-found, private-room, owner-not-muted, not-room-leader, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    messageHits: {
+        parameters: {
+            query?: {
+                q?: string;
+            };
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageHits"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -7130,7 +8591,41 @@ export interface operations {
                     "application/json": components["schemas"]["LineReading"];
                 };
             };
-            /** @description A refusal or failure: unauthorized, bad-request, not-found, voiceless, unreachable, private-room, upstream-failed */
+            /** @description A refusal or failure: unauthorized, bad-request, not-found, voiceless, untranslated, unreachable, private-room, upstream-failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    resendAsMe: {
+        parameters: {
+            query?: {
+                account?: number;
+            };
+            header?: never;
+            path: {
+                roomId: number;
+                messageId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Message"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, no-caller, message-unknown, message-deleted, message-forbidden, room-archived, private-room, upstream-failed, failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -8005,6 +9500,79 @@ export interface operations {
             };
         };
     };
+    setRoomSupervisorOwnProgram: {
+        parameters: {
+            query?: {
+                account?: number;
+            };
+            header?: never;
+            path: {
+                roomId: number;
+                supervisorName: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwnProgram"];
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupervisorOwnProgram"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, not-found, private-room, upstream-failed, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    reportLiveTalk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roomId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, not-talk-session, exchange-off, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
     roomTitle: {
         parameters: {
             query?: never;
@@ -8309,39 +9877,6 @@ export interface operations {
             };
         };
     };
-    roundPipeline: {
-        parameters: {
-            query: {
-                room: number;
-                rounds?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Answered. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page11"];
-                };
-            };
-            /** @description A refusal or failure: unauthorized, bad-request, failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WireError"];
-                };
-            };
-        };
-    };
     senderPrivateRoom: {
         parameters: {
             query?: never;
@@ -8553,7 +10088,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page12"];
+                    "application/json": components["schemas"]["Page11"];
                 };
             };
             /** @description A refusal or failure: unauthorized, failed */
@@ -8593,6 +10128,106 @@ export interface operations {
                 };
             };
             /** @description A refusal or failure: unauthorized, not-a-group, not-a-member, not-found, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    answerWatches: {
+        parameters: {
+            query?: {
+                chat?: number;
+            };
+            header?: never;
+            path: {
+                supervisorName: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page12"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    openAnswerWatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                supervisorName: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerWatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerWatch"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, bad-request, not-found, failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WireError"];
+                };
+            };
+        };
+    };
+    closeAnswerWatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                supervisorName: string;
+                watchId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerWatchClosed"];
+                };
+            };
+            /** @description A refusal or failure: unauthorized, not-found, failed */
             default: {
                 headers: {
                     [name: string]: unknown;

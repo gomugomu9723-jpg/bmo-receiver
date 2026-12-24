@@ -32,3 +32,18 @@ wide_letters = [
   { first = 0xf900, last = 0xfaff },
   { first = 0xff00, last = 0xffef },
 ]
+
+# The Latin letters: the basic, supplement and extended blocks, and the fullwidth forms.
+latin_letters = [
+  { first = 0x0041, last = 0x024f },
+  { first = 0x1e00, last = 0x1eff },
+  { first = 0xff21, last = 0xff5a },
+]
+
+# The Han characters: the unified ideographs, their extensions and the compatibility ideographs.
+han_letters = [
+  { first = 0x3400, last = 0x4dbf },
+  { first = 0x4e00, last = 0x9fff },
+  { first = 0xf900, last = 0xfaff },
+  { first = 0x20000, last = 0x3ffff },
+]

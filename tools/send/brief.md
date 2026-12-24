@@ -24,7 +24,9 @@ to another room's supervisor.
 - `title`: for a `summary`, one line saying what the briefing is about, in your own words for this briefing.
 - `emotion`: the one emotion the briefing is said with, one of `neutral`, `happy`, `sad`, `surprised`, `angry`,
   `sleepy`, `laughing`, `worried`, `hurt`, `straining`; omit it to be said plainly.
-- `chat`: the room, by chat id; default: the room this turn answers.
+- `asIs`: phrases of the words that stay in the language they are in, a translation that was asked for or a quoted
+  original, each written exactly as the words hold it; default: none.
+- `chat` (required): the room, by chat id, this round's own included.
 
 ## How to write
 
@@ -35,10 +37,12 @@ to another room's supervisor.
   out, every notice of the turn covered in its newest state, with a `title` of one line.
 - **A full reading keeps the whole line:** every figure, name and conclusion, then the emotion that fits it.
 
+Where your voice briefings are held to one language, write `text` and `title` in it.
+
 ## Example
 
-    bmo use bmo/brief --json '{"kind": "summary", "message": "412", "title": "Backup done", "emotion": "happy", "text": "The nightly backup finished."}'
-    bmo use bmo/brief --json '{"kind": "full", "message": "412", "emotion": "neutral", "text": "The nightly backup finished at 3 AM, with nothing else changed."}'
+    bmo use bmo/brief --json '{"chat": <chat id>, "kind": "summary", "message": "412", "title": "Backup done", "emotion": "happy", "text": "The nightly backup finished."}'
+    bmo use bmo/brief --json '{"chat": <chat id>, "kind": "full", "message": "412", "emotion": "neutral", "text": "The nightly backup finished at 3 AM, with nothing else changed."}'
 
 ## The answer
 
@@ -54,6 +58,8 @@ is kept.
 
 | Refusal | What to do |
 |---|---|
+| `what goes out here is written in <language> ...` | Write the sentence it names again in that language. A translation that was asked for or a quoted original goes in `asIs`. |
+| `the words do not hold ... as asIs names it` | Write each `asIs` phrase exactly as the words hold it, or drop it. |
 | `... was reset after this turn began ...` | End the turn. Make no other call. |
 | `a briefing is made only in the agent's own round ...` | Call it only from your own round; a job, a shell or another room's turn cannot make one. |
 | `no line <message> of <agent> stands in chat <chat> to brief` | Use a line of your own with words, by its number in its room. |

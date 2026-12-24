@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bmo_receiver::chat::around::Around;
-use bmo_receiver::chat::cache::{CacheState, Route, expired, set_active_route, state_key};
-use bmo_receiver::chat::conversation::Timings;
-use bmo_receiver::chat::instructions::{Cause, Queued, Rooms, deliver_pending, queue};
+use bmo_receiver::chat::cache::{
+  CacheState, Leaving, Route, active_route, expired, remember, set_active_route, state_key,
+};
+use bmo_receiver::chat::instructions::{Addressed, Cause, Queued, Rooms, deliver_pending, queue};
 use bmo_receiver::chat::runner::Runner;
 use bmo_receiver::chat::touch::{TouchOutcome, touch};
 use bmo_receiver::data_root::DataRoot;
@@ -22,6 +23,7 @@ use receiver_ports::gate::SituationEvent;
 use serde_json::json;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::timings;
 use crate::integration::common::session::{StandInSession, writing_handoff};
 use crate::integration::common::units::{
   ADDRESS, AGENT, OWNER, StandInChat, Standing, deployment, registration, unrun, woken,
@@ -61,14 +63,6 @@ fn agent_standing(scratch: &Scratch, data: &std::path::Path, session: &Arc<Stand
   standing
 }
 
-fn timings() -> Timings {
-  Timings {
-    queue: Duration::from_millis(1),
-    window: Some(Duration::from_secs(60)),
-    look: Duration::from_millis(5),
-  }
-}
-
 /// Rooms that record each row handed to them and stand no conversation.
 #[derive(Default)]
 struct Recorded(Mutex<Vec<i64>>);
@@ -77,7 +71,7 @@ impl Rooms for Recorded {
   fn instruct(
     &self,
     _agent: &str,
-    _chat_id: i64,
+    _to: bmo_receiver::chat::instructions::Destination,
     _text: String,
     id: i64,
     _via: Option<String>,
@@ -87,16 +81,12 @@ impl Rooms for Recorded {
     Box::pin(async {})
   }
 
-  fn is_active(&self, _agent: &str, _chat_id: i64) -> bool {
+  fn is_active(&self, _agent: &str, _lane: Addressed, _chat_id: i64) -> bool {
     false
   }
 
   fn road_rests(&self, _agent: &str) -> BoxFuture<'_, bool> {
     Box::pin(async { false })
-  }
-
-  fn busy(&self, _agent: &str) -> bool {
-    false
   }
 }
 
@@ -335,4 +325,31 @@ async fn a_cache_state_that_does_not_read_is_a_fault_not_a_session_that_has_not_
   let fault = expired(scratch.db(), AGENT).await.expect_err("an unreadable state is refused");
 
   assert!(fault.detail.contains(SESSION), "{}", fault.detail);
+}
+
+#[tokio::test]
+async fn a_send_left_on_an_unread_state_keeps_the_road_last_named() {
+  let scratch = Scratch::new().await;
+
+  kept(&scratch, 0).await;
+
+  let leaving = Leaving {
+    chat_id: OWNER,
+    route: Route {
+      session: Some(SESSION.to_owned()),
+      ..Route::default()
+    },
+    moved: None,
+    judged: false,
+    resumed: None,
+    cache_reads: None,
+    input: None,
+    text: String::new(),
+  };
+
+  remember(scratch.db(), AGENT, &leaving).await.unwrap();
+
+  let held = active_route(scratch.db(), AGENT).await.unwrap().unwrap();
+
+  assert_eq!((held.provider.as_str(), held.model.as_str()), ("claude-code", "model-a"));
 }

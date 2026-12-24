@@ -20,12 +20,14 @@ use bmo_receiver::command::{
 };
 use bmo_receiver::config::{self, Config};
 use bmo_receiver::receiver::handover::routes as handover_routes;
+use bmo_receiver::receiver::resends;
 use bmo_receiver::routes::{Bearers, routes, served};
 use bmo_receiver::service_start::{Standing, keep, settle};
 use bmo_receiver::store::migration::migrate;
 use bmo_receiver::tool_env::{Written, base_address, write_env};
 use bmo_receiver::verbs::VerbError;
 use clap::{Parser, Subcommand};
+use receiver_policy::resends::RESENDS;
 use receiver_policy::tool_host::TOOL_HOST;
 use receiver_ports::tool_host::HttpToolHost;
 use reqwest::Client;
@@ -87,30 +89,12 @@ enum Command {
     #[arg(long)]
     with_jobs: bool,
   },
-  /// The owner's private room stood up once on the record alone, its number printed for the configuration's
-  /// `owner_room`; run again, the one stood up before.
+  /// The owner's private room stood up once on the record alone and its number printed; run again, the one stood
+  /// up before.
   OwnerRoom {
     /// The room's title.
     #[arg(long, value_name = "words")]
     title: String,
-  },
-  /// Moves the old archive's exported rows into this store (docs/store.md, TODO #1923).
-  Import {
-    /// The export directory the item's export hand wrote.
-    #[arg(long, value_name = "dir")]
-    export: PathBuf,
-    /// The PostgreSQL database written.
-    #[arg(long, value_name = "url")]
-    database: String,
-    /// The prefix the old archive's paths carry in the two path columns, rewritten to the data root.
-    #[arg(long, value_name = "prefix")]
-    stale_root: String,
-    /// The data root those files stand under here, whose relative layout the old paths keep.
-    #[arg(long, value_name = "dir")]
-    data_root: PathBuf,
-    /// Reads, checks and counts everything, and writes nothing.
-    #[arg(long)]
-    dry_run: bool,
   },
   /// A line said in a room, through the running receiver.
   Room {
@@ -143,6 +127,17 @@ enum Command {
   DefaultAnswerer(VerbArgs),
   /// A room's messages: list, show or remove, the step first.
   Message(VerbArgs),
+  /// This server's part in federated rooms.
+  Federation {
+    #[command(subcommand)]
+    word: FederationWord,
+  },
+}
+
+#[derive(Subcommand)]
+enum FederationWord {
+  /// New signing and sealing keys, told to every federated room.
+  RotateKey,
 }
 
 #[derive(Subcommand)]
@@ -197,6 +192,17 @@ async fn stopped() {
   }
 }
 
+// The new keys are written and told to every federated room; the running service sends the word on.
+async fn rotate_key(config: &Config) -> Result<u8, String> {
+  let receiver = config.receiver(config.connect().await?, Vec::new());
+  let told = bmo_receiver::federation::intake::rotate_keys(&receiver)
+    .await
+    .map_err(|why| why.to_string())?;
+  println!("bmo-receiver: new federation keys; {told} room(s) told");
+
+  Ok(0)
+}
+
 #[derive(Deserialize)]
 struct Up {
   ready: bool,
@@ -246,7 +252,23 @@ async fn serve(config: &Config) -> Result<(), String> {
     tokio::spawn(async move { bmo_receiver::designed::at_start(&config, &receiver).await })
   };
 
+  // What the service that stopped left under way is settled before anything new is sent or heard.
+  if let Err(why) = resends::recover(standing.receiver.db(), standing.receiver.data_root()).await {
+    eprintln!("bmo-receiver: what was left to send again was not settled: {}", why.detail);
+  }
+
+  // Before any route serves, so no web's reconnect writes over a talk the last process left open.
+  if let Err(why) = bmo_receiver::chat::talk_lane::recover(&standing.receiver).await {
+    eprintln!("bmo-receiver: the talks left open were not handed over: {}", why.detail);
+  }
+
   keep(&standing, left);
+
+  // The keys are written at the first start, and what waits for other servers is sent beside the serve.
+  if let Some(federation) = standing.receiver.federation() {
+    federation.keys().map_err(|why| why.detail)?;
+    bmo_receiver::federation::outbox::keep(standing.receiver.clone());
+  }
 
   // Every private room the agency and the web unit name now is kept on its record, beside the serve: what they do
   // not answer now is asked again by the reads that need it (docs/receiver.md, 「Console rooms and accounts」).
@@ -330,6 +352,13 @@ async fn serve(config: &Config) -> Result<(), String> {
     .with_graceful_shutdown(told)
     .await
     .map_err(|why| why.to_string());
+
+  // No new try is taken up once the stop is told; those under way are waited for.
+  let wait = Duration::from_secs(RESENDS.stop_wait_seconds);
+
+  if tokio::time::timeout(wait, standing.receiver.sends().done()).await.is_err() {
+    eprintln!("bmo-receiver: a message was still being sent as the service stopped");
+  }
 
   // The going-down line is said before the process ends, waited on until its send has answered.
   say_stop(&standing.receiver).await;
@@ -516,46 +545,6 @@ async fn main() -> ExitCode {
     _ => {}
   }
 
-  // The import reads its own arguments and never the deployment's configuration.
-  if let Command::Import {
-    ref export,
-    ref database,
-    ref stale_root,
-    ref data_root,
-    dry_run,
-  } = cli.command
-  {
-    let roots = bmo_receiver::import::Roots::new(stale_root.clone(), data_root.clone());
-    let ended = match bmo_receiver::import::run(database, export, dry_run, &roots).await {
-      Ok(report) => {
-        for moved in &report.tables {
-          println!(
-            "{} -> {}: {} exported, {} written",
-            moved.source, moved.target, moved.exported, moved.written
-          );
-        }
-        println!(
-          "{} at snapshot {} read {}: {} rows sampled, {} failures",
-          if report.dry_run { "dry run" } else { "import" },
-          report.snapshot,
-          report.read_at,
-          report.sample.checked,
-          report.sample.failures.len()
-        );
-        for failure in &report.sample.failures {
-          eprintln!("  {failure}");
-        }
-        if report.sample.failures.is_empty() { 0 } else { 1 }
-      }
-      Err(why) => {
-        eprintln!("bmo-receiver: {why}");
-        1
-      }
-    };
-
-    return ExitCode::from(ended);
-  }
-
   let settings = config::path(cli.config.as_deref());
   let config = match Config::read(&settings) {
     Ok(config) => config,
@@ -607,6 +596,9 @@ async fn main() -> ExitCode {
     Command::NoticeSwitch(args) => Ok(answered(stepped(&config, Noun::NoticeSwitch, args).await)),
     Command::DefaultAnswerer(args) => Ok(answered(stepped(&config, Noun::DefaultAnswerer, args).await)),
     Command::Message(args) => Ok(answered(stepped(&config, Noun::Message, args).await)),
+    Command::Federation {
+      word: FederationWord::RotateKey,
+    } => rotate_key(&config).await,
     Command::Talk(args) => Ok(answered(command::talk(&config, cli.via.clone(), args).await)),
     Command::Photo(args) => Ok(answered(command::photo(&config, cli.via.clone(), args).await)),
     Command::React(args) => Ok(answered(command::react(&config, cli.via.clone(), args).await)),
@@ -614,8 +606,8 @@ async fn main() -> ExitCode {
     Command::Sticker(args) => Ok(answered(command::sticker(&config, cli.via.clone(), args).await)),
     Command::Draw { word } => Ok(answered(command::draw(&config, cli.via.clone(), word).await)),
     Command::Handoff(args) => Ok(answered(command::handoff(&config, args).await)),
-    Command::Routes | Command::Nouns | Command::Import { .. } => {
-      unreachable!("routes, nouns and the import are answered before the configuration is read")
+    Command::Routes | Command::Nouns => {
+      unreachable!("routes and nouns are answered before the configuration is read")
     }
   };
 

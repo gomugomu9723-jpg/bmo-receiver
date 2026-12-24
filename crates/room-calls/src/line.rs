@@ -25,12 +25,19 @@ pub const MESSAGES_VARIABLE: &str = "BMO_RUN_MESSAGES";
 /// The variable naming the run the call keeps its records under.
 pub const RUN_NAME_VARIABLE: &str = "BMO_RUN_NAME";
 
+/// The session the call's line goes on, by the id the agency gives it.
+pub const SESSION_VARIABLE: &str = "BMO_RUN_SESSION";
+
 /// The job runner's own marker, set once it holds its checkout's lock: a run carrying it is a job's.
 pub const JOB_VARIABLE: &str = "BMO_TASK_LOCKED";
 
 /// What a call that needs a room and reads none is refused with.
 pub const NO_ROOM: &str =
   "this call was made outside any round, so it has no room to act in: name one with chat";
+
+/// What a send naming no room is refused with.
+pub const UNNAMED_ROOM: &str =
+  "name the room with chat: a send goes to no room by default, not even this round's own";
 
 /// Where an agent's reset point is kept among the receiver's settings: the moment its last reset cut it off
 /// at, in unix milliseconds.
@@ -61,6 +68,7 @@ pub struct Line {
   pub via: Option<String>,
   pub messages: Vec<i64>,
   pub run_name: Option<String>,
+  pub session: Option<String>,
   pub job: bool,
 }
 
@@ -92,19 +100,19 @@ impl Line {
         .filter_map(|one| one.trim().parse().ok())
         .collect(),
       run_name: named(RUN_NAME_VARIABLE),
+      session: named(SESSION_VARIABLE),
       job: named(JOB_VARIABLE).is_some(),
     }
   }
 
-  /// The room a call acts in: the one it named, or the round's own. The round's road goes with the round's own room
-  /// alone; a call addressed to another room goes out on that room's own road.
-  pub fn room(&self, named: Option<i64>) -> Option<Room> {
-    let chat = named.or(self.chat)?;
-    let own = named.is_none() || named == self.chat;
+  /// The room a call acts in, the one it named. The round's road goes with the round's own room alone; a call
+  /// addressed to another room goes out on that room's own road.
+  pub fn room(&self, named: i64) -> Room {
+    let own = Some(named) == self.chat;
 
-    Some(Room {
-      chat,
+    Room {
+      chat: named,
       via: if own { self.via.clone() } else { None },
-    })
+    }
   }
 }

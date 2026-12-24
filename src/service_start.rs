@@ -7,6 +7,7 @@
 //! running. A step that does not register says so and is passed over, since a service a step short still answers.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use receiver_policy::chat_health::CHAT_HEALTH;
@@ -155,6 +156,7 @@ pub struct Standing {
   pub news: Arc<Events>,
   pub conversations: Conversations,
   pub places: Places,
+  pub deploy_roots: Option<PathBuf>,
 }
 
 impl Standing {
@@ -195,6 +197,7 @@ impl Standing {
       news,
       conversations,
       places: config.places(),
+      deploy_roots: config.deploy_roots(),
     })
   }
 }
@@ -256,9 +259,12 @@ pub fn keep(standing: &Standing, left: Vec<crate::chat::double_slots::Held>) {
   });
   crate::room_moves::keep(standing.receiver.clone());
   crate::person_joins::keep(standing.receiver.clone());
+  crate::brain_signals::keep(standing.receiver.clone(), standing.deploy_roots.clone());
   crate::open_files::keep();
+  crate::receiver::resends::keep_trying(standing.receiver.clone());
   standing.pass.clone().keep();
   standing.conversations.clone().keep_clocks();
+  standing.runner.keep_watch();
   keep_restart(standing.receiver.clone(), standing.runner.clone());
   hearing(standing).keep(standing.receiver.units().agency.clone());
 }

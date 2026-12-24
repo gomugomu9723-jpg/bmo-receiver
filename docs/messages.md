@@ -138,10 +138,6 @@ and when a room sees it typing.
   - **The rest is the provider's:** who sent it by number, when, its words, what it answers, the road it came by,
     the person's account whose messenger account heard it where the road read through one
     (`docs/receiver.md`, 「A room read through a person's account」), and its album.
-- **An agent can scan the whole archive,** newest to oldest, with its `archive_scan` tool (`bmo archive scan` under
-  it), or read one message by its number with its `id`.
-- **A scan answers under the standing ceiling on what a verb returns**: the messages that fit, a long one cut in
-  place, and the id to carry on from, while `--id` hands back the one message it names whole.
 
 ## A sender matched to the room's members
 
@@ -166,15 +162,17 @@ and when a room sees it typing.
 
 ## The line grammar
 
-- **A message reaches a session as one line.** `[chat:<room>][user:<sender>][message:<id>]`, then `[reply:<id>]` where
-  it replies to a message and `[audio:<n>s]` where it is a voice message, then `[time:MM-DD HH:MM]`, then `: ` and
+- **A message reaches a session as one line.** `[chat:<room>]`, then `[voice]` where its words were said aloud and
+  written down by machine, then `[user:<sender>][message:<id>]`, then `[reply:<id>]` where it replies to a message and
+  `[audio:<n>s]` where it is a voice message, then `[live]`, `[after:<n>s]` and `[more]` where it is a part of a live
+  talk (「The live talk」), then `[time:MM-DD HH:MM]`, with seconds on a live part, then `: ` and
   its words. Nothing else opens a line: no send head, block head, end line or marker. The head's brackets are data
   and are read only at the very front of a line.
 - **The sender is the message's sender number.** Where the message names none and keeps an agent's words, the number
   the room's road gave that agent, else the one its newest own words there are archived under, else its registration
   name. The owner's mark and the sender's name are not written.
 - **The time is at a fixed offset from UTC,** `[line] utc_offset_minutes` of `policy/chat-round.toml`, the month and
-  day, the hour and minute, whatever zone the machine is in. A message's is its `sent_at`.
+  day, the hour and minute and on a live part the second, whatever zone the machine is in. A message's is its `sent_at`.
 - **The words stand as written, indented after the first line.** Every later line of them begins with two spaces
   (`[line] indent`), so a line that opens with `[` or with a note word at the first column is always the system's.
   The notes stand at the first column right under the words, each on a line of its own: `file: <path>` or
@@ -185,6 +183,15 @@ and when a room sees it typing.
   says why. What a message replies to is its number in `[reply:<id>]` alone; its words and its picture are not
   repeated and are read from the room by that number.
 - **One line to a send:** the rows of an album stand under its first row.
+- **A `[language]` line opens a round's prompt** where its session is owed the output languages
+  (`docs/answer-checks.md`, 「The language an answer goes out in」).
+- **A `[room-brief]` line follows it** where the room has a brief (`docs/api.md`, 「Rooms」) and the session does not
+  hold it as it stands: once to a session and generation, and again when the brief changes or the session folds;
+  it names its room.
+- **A watched sender's words are followed by an `[answer-watch]` line,** one for each answer watch the agent keeps on
+  that sender in that room, after the round's other lines: the watch's number, room and sender, what was asked, the
+  answer awaited, why, what to do then, and that only the awaited answer closes it (`[answer_watch]` of
+  `policy/chat-round.toml`). Each value stands on the one line, whole.
 
 ## Words as written
 
@@ -192,6 +199,96 @@ and when a room sees it typing.
   copy carried to the room's other providers, what a send is handed, the console's pages and live events, the
   progress lines and the thinking block of a working round's picture. No word of a message is read for a
   secret-shaped value, and none is replaced.
+
+## The live talk
+
+A live voice talk is held in a supervisor's own room or the speaker's private room (`docs/api.md`, 「The live
+talk」).
+
+- **The voice engine's hearing stream decides where a part ends and hears it;** the receiver is handed the part's
+  words and sound and does not hear it again. A part of nothing but the caller's `passing` words is kept no more
+  than silence is.
+- **A part is one message,** the person's voice message of the kind `live` with its words as its transcript, kept
+  and handed to the room's agents at once, a talk's parts one at a time. No answer is waited on: the supervisor's
+  own round reads it and answers as it answers any words.
+- **A part's line says how it was said:** `[live]`, `[after:<n>s]` the silence since the speaker's part before,
+  where the talk had one, and `[more]` where the speaker did not sound finished or was speaking on. A part said over
+  the agent's voice carries the note `cut: he spoke over your message <id> after <n>s of it` under its words.
+- **A working send takes a part at once:** words pushed into it that hold a part ask the program to read them now
+  rather than at its next step (agency's `docs/agent-control.md`, 「Words that arrive while a send is working」).
+- **A part no send read is answered after a restart** as any unread words are. Its sound leads up to no later words.
+
+### Who answers
+
+The supervisor's `liveAnswer` picks it: `separate`, also where it says nothing, a session of the talk's own on a lane
+of its own (`docs/unified-bmo.md`, 「A live talk answered apart」); `working`, the session that answers the room
+otherwise. A row carrying no setting is answered by the working session.
+
+### What passes between the talk and the working session
+
+With `liveExchange` on, also where it says nothing, what passes is kept as instruction rows addressed to one of the two
+lanes, so it waits out a long call or a restart and is never let go for failing. Neither session asks the other.
+
+- **What was said and answered** gathers from the room's record into one row the working session's next round reads,
+  waking nothing until the talk ends.
+- **Asked work, a correction or a cancel** the talk's session hands over with `bmo/talk_report` after it answered. It
+  goes at once, into a round the working session is in wherever that round works.
+- **The working session's `say` and `speak` into the talk's room** are handed to the talk's session to tell. A picture,
+  a file or a voice note goes out, and the talk's session is told it did.
+- **Where the working session stands** rides the talk session's sends as `[work]` lines where it changed: what it does,
+  the jobs the supervisor holds and what was handed over and no round has finished. The receiver writes them from
+  what it holds, telling a room only what the loop's news would.
+- **The room's situation note** as it stands rides the opening note, with no wait on the working session, and one
+  renewed while the talk stands is handed to the talk's session (`docs/instruction.md`, 「The situation note」).
+- **The talk's end** hands the working session one row: the talk session's summary, or the talk's lines where there is
+  none.
+
+With `liveExchange` off nothing passes either way: `talk_report` is refused, no row is written, and what the working
+session says into the room goes out written, `speak` among it.
+
+## Who spoke
+
+- **A talk is named by its room and the moment it began,** so the voice engine tells who spoke and holds an
+  unrecognised voice's number only for as long as the talk goes on.
+- **A recognised voice is shown beside the sender, never instead of them.** The message's `sender_id`, `sender_name`
+  and everything judged from them, the owner's rights included, stay those of the account that holds the talk. The
+  message's `heard_speaker` is the shown name of the person the voice belongs to, the account's own included;
+  `heard_unknown` is the number of an unrecognised voice within its talk.
+- **The agent is told in words that grant nothing:** a part's line carries the policy's `voice_heard_as`,
+  `voice_heard_unknown` or, while the engine has not settled who it is, `voice_heard_telling`. The last two say the
+  voice may be whoever opened the talk, so it is answered all the same.
+- **A name learned later is put on the earlier lines** of the same voice number that carry none, once a later part is
+  recognised or the voice is claimed. A voice that arrives unrecognised after it was recognised, or under another
+  unrecognised number, shows the engine numbered the talk afresh, and no line before it is joined to it. A talk
+  numbered afresh whose next voice under a number is already recognised does not show it, so that name is put on the
+  unrecognised lines held under the number.
+
+## Sounds
+
+- **A sound that is no speech is a message of its own,** of kind `live-sound`, holding its recording, its labels and
+  the line `sound: {names}`. It is carried to none of the room's other providers and is never transcribed.
+- **It wakes the room only shortly after a part of its talk** (the policy's `sound_wake_ms`), as a sound the speaker
+  wants heard, and then goes to the talk's session as a part does, without counting towards a summary.
+- **Any other sound wakes nobody,** a restart's backlog included. The talk's next part names each under its line; one
+  no part took up is named under the talk's summary, and stands among the lines where there is none.
+
+## Claiming a voice
+
+A voice print is made from a live talk alone, out of what a person said in it (the voice's
+`docs/boundary-api.md`, 「Voice prints」).
+
+- **A recognised voice's print takes in a part's utterance at once** where the engine is sure of it. An unrecognised
+  voice is saved only when it is claimed.
+- **The room's supervisor claims a voice** with `bmo/voice_claim`, naming the part its speaker said it in, with the
+  name they gave where they are not the talk's account. Only that supervisor's own working round is taken, and only
+  while the running service holds the part.
+- **A claim saves the voice** under the account's number, or for another person under `sender:<id>`, a record identity
+  made for them with their name. What the voice said in the talk is learned with the policy's
+  `spoken_claim_consent`. A voice recognised as another person's, or too short to be judged, is saved as nobody's.
+- **A saved voice is linked to the person** in the agent's brain as a fact about them, and recorded in `voice_links`.
+- **A saved voice is listed and deleted by its account** (`docs/api.md`, `GET /accounts/{account}/voices`): the
+  delete ends the brain's link, deletes the print and removes the record.
+- **None of this grants anything:** a voice only recognised holds no right.
 
 ## Every kind of message
 
@@ -227,14 +324,15 @@ and when a room sees it typing.
 
 ## What an agent can send back
 
-- **Words go into a room only as a `say` of the agent's own round.** The round's send text goes out as no
-  message: it stands in the round log alone, and every round ends as a silent one does, its read mark kept and
-  its room answered. A `say` of the working round puts its words into the room its round works in, through the
-  round's own gates, and everything that follows the room's answer going out follows that send: the room's
-  window, its situation note, the sent event, the hand to the receiver and the relays waiting on the round's
-  orders. The summary of a notice round is no part of a `say`: the round keeps the last line it sent into its own
-  room and asks the session for the summary at its end, before it lets the room go. A line is pinned to the message the call names and, where it names none, to
-  no message; an answer folded where its road's dialect folds (`docs/wake.md`, 「Folds」).
+- **Words go into a room only as a `say` of the agent's own round.** The round's send text goes out as no message: it stands in the round log alone, and
+  every round ends as a silent one does, its read mark kept and its room answered. A `say` of the working
+  round puts its words into the room it names, its own or another the agent answers, through that room's
+  gates, and everything that follows the room's answer going out follows that send: the room's window, its
+  situation note, the sent event, the hand to the receiver and the relays waiting on the round's orders. The
+  summary of a notice round is no part of a `say`: the round keeps the last line it sent into its own room
+  and asks the session for the summary at its end, before it lets the room go. A line is pinned to the
+  message the call names and, where it names none, to no message; an answer folded where its road's dialect
+  folds (`docs/wake.md`, 「Folds」).
 - **Each send is an entry of the send tool** (`docs/chat-mcp.md`), and some are a noun of the receiver's command
   line (docs/boundary-api.md, 「The unit command」). A send holding no words is carried in the agent's own round,
   into any room the agent answers, and anything asked from outside that round is handed to the room's supervisor
@@ -247,15 +345,16 @@ and when a room sees it typing.
   - a pinned message (`pin`; `bmo pin`, the owner's alone by the session's judgement);
   - a fair draw and its room line (`random_draw`; `bmo draw draw`, `docs/random-draw.md`).
 - **A line, a spoken talk, a voice note, words said aloud and a caption are words.** `say` (`bmo room say`),
-  `voice`, `speak`, and a `photo` or `file` naming a `caption` go straight into the room the agent's own round
-  works in; asked for any other room, even one the same agent answers, they are handed to that room's supervisor
-  (「Words handed to the room's supervisor」). A spoken talk (`bmo talk --voice`, the act `talk`) is asked by its
-  words alone and is handed.
+  `voice`, `speak`, and a `photo` or `file` naming a `caption` go straight into the room the agent's own
+  round works in or any other room the agent answers; asked for another supervisor's room, they are handed
+  to that supervisor (「Words handed to the room's supervisor」). A spoken talk (`bmo talk --voice`, the act
+  `talk`) is asked by its words alone and is handed.
 - **`speak` says the agent's own words aloud.** In the agent's own round its words go out as a voice note in the
-  agent's own voice, the same send every other `say` makes (`docs/voiced-notices.md`, 「An answer said
-  aloud」); asked outside its round it is handed like any other words.
-- **A send asks the room's road first:** the road its caller's round is read on (`via`) where that road answers in
-  the room, the room's own otherwise; the agent whose round it is, which sends only into a room it answers and only
+  agent's own voice, the same send every other `say` makes, and in a room whose own road is the record the
+  words stand first and the sound joins them (`docs/voiced-notices.md`, 「An answer said aloud」); asked outside its round it is handed like any other words.
+- **A send asks the room's road first:** the road it names (`via`), and where it names none the road the round is
+  read on in the round's own room and the room's own road in any other; a road that does not answer in the room
+  gives way to the room's own. Then the agent whose round it is, which sends only into a room it answers and only
   where its role gives sending; and whether the road performs the verb at all, as its chat service's capabilities
   declare. A refusal is the road's one sentence, and nothing is sent.
 - **Every send goes through bmo-chat-client** to the chat service the room's road names (`POST /send`,
@@ -310,9 +409,9 @@ and when a room sees it typing.
 ## Words handed to the room's supervisor
 
 Every message a room receives comes from that room's supervisor, the one that answers it. The agent's own round
-says its words straight into the room its round works in; anything else that wants something said there — words for
-any other room, even one the same agent answers — hands them to that room's supervisor, whose round there takes
-them up in its own round, or lets them go.
+says its words straight into the room its round works in or any other room the agent answers; anything else that
+wants something said in a room — words for another supervisor's room, or a send from outside a round — hands them to
+that room's supervisor, whose round there takes them up, or lets them go.
 
 - **A send is carried only in its supervisor's own round, and only where it holds no words.** `POST /sends`
   carries an act as asked where its asker names an agent, no job asks it, that agent has a round working at that
@@ -324,11 +423,20 @@ them up in its own round, or lets them go.
   words said aloud, or a picture or a file with a caption, asked in the agent's own round for the room its round
   works in, goes out through the round's own gates and carries the round's name, its road and the message it
   answers.
-- **Words for any other room are handed to that room's session.** The same acts asked for any other room — even
-  one the same agent answers — are handed to that room's supervisor as below, so a round that wants words in
-  another room asks that room's own session to take them up.
+- **Words for a room the same agent answers go straight there.** The same acts asked in the agent's own round for
+  another room it answers go out at once through that room's own gates. A `reply` asked with them does nothing: that
+  room's answer reaches the agent as the room's words. Only another supervisor's room is handed, as below.
 - **Nor is a quiet round.** A round no room's words opened that holds only agent-only rows refuses a send its agent
   asks into that room, `quiet` (`docs/bmo-window.md`, 「Quiet instruction」).
+- **Nor is one past words its round has not read.** A `say`, `speak`, `voice`, `photo` or `file` the round puts
+  straight into a room is judged once, right before it goes: where a person said words there that the round's
+  program has not read, nothing goes and nothing is recorded, and the call is refused `new-words` with their lines.
+  Unread are the words the receiver still holds or a push is carrying, which are waited for up to `settle_ms`,
+  words pushed in that stand queued in the program, as the agency names them, and a live talk's line for `fresh_ms`
+  after it went in. Other rooms' words, agents' lines, a live talk's sounds and quiet instructions do not count. A
+  room's sends are held at most `limit` times in a row for new words; words already told hold another call only
+  while they stand unread and for `again_ms`. An agency that does not answer in `ask_ms` names none
+  (`chat-round.toml`, `[unread]`).
 - **Every other send is handed over, and nothing reaches the room on that call.** A command at a shell, a job's
   run, a worker, a runner, a unit's own process, a script or a round's tool call that failed over to the shell asks
   the same route, and the receiver queues a quiet instruction marked as words handed to the supervisor and
@@ -337,10 +445,10 @@ them up in its own round, or lets them go.
   talk, the reaction, the pin, the sticker or the draw) and the road it named. The rule the marker stands for
   stands in the room's block. The asker is answered with one line naming the agent it was handed to, and the
   instruction's number as `handed`.
-- **Who it is handed to:** the asker's own agent where that agent answers the room (a round of its own in another
-  room, its shell outside its round, a process of its own past its round), and the room's voice otherwise — words
-  handed to a room the same agent answers therefore reach that agent's own session there, which takes them up in
-  its own round (`docs/voiced-notices.md`, 「The rule」).
+- **Who it is handed to:** the asker's own agent where that agent answers the room (its shell outside its
+  round, a process of its own past its round), and the room's voice otherwise — words handed to a room the
+  same agent answers therefore reach that agent's own session there, which takes them up in its own round
+  (`docs/voiced-notices.md`, 「The rule」).
 - **The supervisor says it in its own round.** The instruction is an order of the sort `handed`, queued for
   the room the words are for and on the road the asker named; it opens a round there and never rides. The
   supervisor says the handed words with its own `say`, in its own words and voice, as its rule for handed
@@ -384,10 +492,16 @@ them up in its own round, or lets them go.
 - **A count counts while the service of its room tells reads:** only a service of the room that declares
   `readCounts` now is counted, so a count a service told before it stopped declaring them counts for nothing,
   though the record keeps the last one it told.
-- **A message's count is every telling service's counted together,** and none where no service of the room tells
-  one: a room whose services tell no reads leaves its messages with none, never nought. It is no message and no
-  act: it wakes nobody, moves no read marker and stands in no round, and a change of it is told on the stream as the
-  message's `message.changed`.
+- **A room of one person and one supervisor (`personAndSupervisor`, `docs/api.md`, 「Rooms」) is counted on the
+  receiver's own mark alone:** the moment one of the room's messages is handed to the agent's session — pushed into
+  its working send, or carried into the send that opens the round once the program is seen to take it — the record
+  counts the message read by one, kept under the record's own key, and no chat service of the room is counted there.
+  A mark once put stands through a round that later fails: the message was delivered. A group room keeps counting
+  what its services tell.
+- **A message's count is every read teller's counted together** — the telling services, or the record's own mark in
+  a room of one person and one supervisor — and none where none of them tells one: a room whose tellers tell no
+  reads leaves its messages with none, never nought. It is no message and no act: it wakes nobody, moves no read
+  marker and stands in no round, and a change of it is told on the stream as the message's `message.changed`.
 - **The console colours its sent mark by it:** a message of this side that one person or more has read shows its
   mark read.
 
@@ -406,7 +520,7 @@ them up in its own round, or lets them go.
   Where a counted failure leaves words waiting and no row of the agent waits in the room to open their next round —
   the failure order among them — the lane opens that round itself once the repeat window has passed, and says so;
   a send refused because the session is in another send is no failure, since the round waits for that
-  send and sends its own again (`docs/bmo-window.md`, 「Rounds」). They are kept by the running service alone:
+  send and sends its own again (`docs/bmo-window.md`, 「Every road into the agent」). They are kept by the running service alone:
   after a restart the backlog finds them unread.
 - **Words a replaced session left unanswered are the fresh session's.** Where the agent's one session is replaced
   or handed off, the words it never answered — given back by a failed round, buffered for a round still to come,
@@ -415,8 +529,8 @@ them up in its own round, or lets them go.
   (`docs/unified-bmo.md`, 「Replacing the session」).
 - **It only ever moves forward in the room's line:** a conversation handed older words after newer ones still marks
   the newest it read.
-- **The brain's read marks are another record:** one per agent and message, kept for its recollectors
-  (`POST /read-marks/keep`), and never moved by a conversation.
+- **The brain's read marks are another record:** one per agent and message, kept for its recollectors, and
+  never moved by a conversation.
 
 ## Backlog
 
@@ -431,7 +545,7 @@ them up in its own round, or lets them go.
   the call that woke it, so the words a round cut by the restart held are handed again whole. A line older than
   the while wakes nothing, so a restart never answers a call gone cold, and the lines before the first waking one
   open no round: they are read once a round's read mark passes them.
-- **The same scan runs as a rest lifts** (`docs/receiver.md`, 「What it carries」): no room is read past the words
+- **The same scan runs as a rest lifts** (`docs/receiver.md`, 「Where it stands」): no room is read past the words
   the rest held, and each agent is served from the first unread line that wakes it, sent since the rest first held
   a word however long ago that was, or within the policy's while where that reaches further back. A room whose
   agent kept answering on a road the rest did not close holds nothing unread, so it is not served again.

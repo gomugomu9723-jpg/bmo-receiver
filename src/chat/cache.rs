@@ -268,6 +268,25 @@ pub async fn forget_state(db: &DatabaseConnection, agent: &str, session: &str) -
   forget_setting(db, &state_key(agent, session)).await
 }
 
+/// The head recorded for the agent's standing session let go as another is to be opened in its place: that one
+/// stands on the head as it is, so nothing is compared until a send records it.
+pub async fn forget_head(db: &DatabaseConnection, agent: &str) -> Result<(), Fault> {
+  let Some(session) = active_route(db, agent).await?.and_then(|route| route.session) else {
+    return Ok(());
+  };
+  let key = state_key(agent, &session);
+  let Some(mut state) = settings::get(db, &key)
+    .await?
+    .and_then(|held| serde_json::from_str::<CacheState>(&held).ok())
+  else {
+    return Ok(());
+  };
+
+  state.head.clear();
+
+  settings::set(db, &key, &serde_json::to_string(&state).unwrap_or_default()).await
+}
+
 /// The transcript the road keeps of what the agent's sessions answered, where it holds any: the note a replaced
 /// session's successor falls back on.
 pub async fn transcript(db: &DatabaseConnection, agent: &str) -> Result<Option<String>, Fault> {
@@ -363,7 +382,17 @@ pub async fn remember(db: &DatabaseConnection, agent: &str, leaving: &Leaving) -
   }
 
   let previous = active_route(db, agent).await?;
-  let transcript =
+  let mut route = leaving.route.clone();
+
+  // A state that named no road says nothing of it, so the road last named stands.
+  if (route.provider.is_empty() || route.model.is_empty())
+    && let Some(held) = &previous
+  {
+    route.provider.clone_from(&held.provider);
+    route.model.clone_from(&held.model);
+  }
+
+  route.transcript =
     transcript_of(agent, leaving.chat_id, previous.and_then(|held| held.transcript), &leaving.text);
   let room_key = room_transcript_key(agent, leaving.chat_id);
   let room_kept = settings::get(db, &room_key).await?;
@@ -373,10 +402,6 @@ pub async fn remember(db: &DatabaseConnection, agent: &str, leaving: &Leaving) -
   if let Some(room) = transcript_of(agent, leaving.chat_id, room_kept, &leaving.text) {
     settings::set(db, &room_key, &room).await?;
   }
-
-  let mut route = leaving.route.clone();
-
-  route.transcript = transcript;
 
   set_active_route(db, agent, &route).await
 }

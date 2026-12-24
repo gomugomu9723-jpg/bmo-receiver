@@ -9,12 +9,17 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use receiver_policy::chat_round::CHAT_ROUND;
 
 use super::conversation::{BoxFuture, Conversations, Failure, Hooks, Talking, Timings, Touching, Typing};
 use super::lane::Lane;
 use super::talk::{TalkFailure, TalkRequest};
+use super::talk_lane::Word;
 use super::touch::TouchAnswer;
 use crate::Fault;
+use crate::now_ms;
 use crate::receiver::{Inbound, Receiver, Room};
 use crate::room_record::RoomForget;
 use crate::room_record::forget::Forgetting;
@@ -84,6 +89,38 @@ impl Runner {
     self.of(&lane.key())
   }
 
+  // The talk's lane where it takes this word of the room's, its idle clock set on it.
+  async fn talking(&self, agent: &str, message: &Inbound) -> Option<Conversations> {
+    let receiver = &self.0.receiver;
+    let room = message.chat_id;
+    let line = super::live::line_of(receiver.db(), room, message.message_id)
+      .await
+      .unwrap_or_else(|why| {
+        eprintln!("chat {room}: whether a line was said in a talk was not read: {}", why.detail);
+
+        None
+      });
+    let word = match line {
+      Some(super::live::Line::Part(_)) => Word::Said,
+      Some(super::live::Line::Sound(_)) => Word::Heard,
+      None => Word::Written,
+    };
+    let taken = receiver.talk_lanes().takes(room, agent, word)?;
+
+    if taken.woke {
+      super::talk_lane::reopened(receiver, room).await;
+    }
+
+    super::talk_lane::idle_clock(receiver.clone(), room, taken.talk, taken.count);
+
+    Some(self.of(&Lane::live(agent, room).key()))
+  }
+
+  /// How the room's talk takes a row addressed to its lane.
+  pub(super) fn talk_takes_rows(&self, agent: &str, chat_id: i64) -> super::instructions::TalkTakes {
+    self.0.receiver.talk_lanes().takes_rows(chat_id, agent)
+  }
+
   /// A lane's conversations by its key, where they stand already.
   pub fn standing(&self, lane: &str) -> Option<Conversations> {
     self.0.standing.lock().unwrap_or_else(PoisonError::into_inner).get(lane).cloned()
@@ -100,6 +137,15 @@ impl Runner {
       .find(|conversations| conversations.in_round(chat_id))
       .or_else(|| lanes.iter().find(|conversations| conversations.is_active(chat_id)))
       .cloned()
+  }
+
+  // The lane a call of the agent's was made in: the lane of the session it names, never another, and the lane
+  // holding the room's conversation where it names none.
+  fn asking(&self, agent: &str, session: Option<&str>, chat_id: i64) -> Option<Conversations> {
+    match session {
+      Some(session) => self.standing(&Lane::of_session(agent, session)?.key()),
+      None => self.holding(agent, chat_id),
+    }
   }
 
   /// Every lane of an agent's that stands now, its main lane among them where it stands.
@@ -123,6 +169,26 @@ impl Runner {
       .collect()
   }
 
+  /// Every lane looked at for words that stand still, at `now` in epoch milliseconds.
+  pub async fn take_up_stalled(&self, now: i64) {
+    for conversations in self.every() {
+      conversations.take_up_stalled(now).await;
+    }
+  }
+
+  /// The watch over every lane, on the round policy's clock, for as long as the process stands.
+  pub fn keep_watch(&self) {
+    let this = self.clone();
+    let every = Duration::from_secs(CHAT_ROUND.conversation.stalled_look_seconds);
+
+    tokio::spawn(async move {
+      loop {
+        tokio::time::sleep(every).await;
+        this.take_up_stalled(now_ms()).await;
+      }
+    });
+  }
+
   /// Whether no agent's conversations have anything waiting or running.
   pub fn idle(&self) -> bool {
     self.every().iter().all(Conversations::idle)
@@ -141,7 +207,21 @@ impl crate::receiver::Runner for Runner {
     _window_only: bool,
   ) -> BoxFuture<'a, bool> {
     Box::pin(async move {
-      let conversations = self.in_room(agent, message.chat_id).await;
+      let lanes = self.0.receiver.talk_lanes();
+      let apart = lanes.stands(message.chat_id);
+      // Held only where a talk stands, so no other room's word waits on this one's.
+      let _routing = match apart {
+        true => Some(lanes.routing().await),
+        false => None,
+      };
+      let talking = match apart {
+        true => self.talking(agent, message).await,
+        false => None,
+      };
+      let conversations = match talking {
+        Some(conversations) => conversations,
+        None => self.in_room(agent, message.chat_id).await,
+      };
 
       for file in files {
         conversations.enqueue(file.clone(), room, false).await;
@@ -150,6 +230,20 @@ impl crate::receiver::Runner for Runner {
       conversations.enqueue(message.clone(), room, opens_window).await;
 
       true
+    })
+  }
+
+  fn lane(&self, key: &str) -> Option<super::conversation::Conversations> {
+    Some(self.of(key))
+  }
+
+  fn hand_to<'a>(&'a self, agent: &'a str, chat_id: i64, words: Vec<(Inbound, Room)>) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+      let conversations = self.in_room(agent, chat_id).await;
+
+      for (word, room) in words {
+        conversations.enqueue(word, room, false).await;
+      }
     })
   }
 
@@ -163,6 +257,8 @@ impl crate::receiver::Runner for Runner {
 
   fn forget(&self, chat_id: i64) -> BoxFuture<'_, ()> {
     Box::pin(async move {
+      self.0.receiver.talk_lanes().forget(chat_id);
+
       for conversations in self.every() {
         conversations.forget_room(chat_id).await;
       }
@@ -177,42 +273,83 @@ impl crate::receiver::Runner for Runner {
     self.lanes(agent).iter().any(|conversations| conversations.in_round(chat_id))
   }
 
-  fn round_conversations(&self, agent: &str, chat_id: i64) -> Option<super::conversation::Conversations> {
-    self.holding(agent, chat_id)
+  fn asking_round(&self, agent: &str, session: Option<&str>, chat_id: i64) -> bool {
+    match session {
+      Some(_) => self.asking(agent, session, chat_id).is_some_and(|lane| lane.in_round(chat_id)),
+      None => self.in_round(agent, chat_id),
+    }
   }
 
-  // The one round an agent carries now. Where its lanes carry several at once, no one round is the agent's: none is
-  // answered, so nothing judged off it reads one person's round for another's.
-  fn answering(&self, agent: &str) -> Option<super::conversation::Answering> {
-    let mut answering = self.lanes(agent).into_iter().filter_map(|conversations| conversations.answering());
-    let one = answering.next();
+  fn round_conversations(
+    &self,
+    agent: &str,
+    session: Option<&str>,
+    chat_id: i64,
+  ) -> Option<super::conversation::Conversations> {
+    self.asking(agent, session, chat_id)
+  }
 
-    if answering.next().is_some() { None } else { one }
+  fn answering(&self, agent: &str) -> Vec<super::conversation::Answering> {
+    self
+      .lanes(agent)
+      .into_iter()
+      .filter_map(|conversations| conversations.answering())
+      .collect()
+  }
+
+  fn heard(&self, agent: &str, session: Option<&str>, room: i64) -> Vec<super::conversation::HeardMessage> {
+    self
+      .asking(agent, session, room)
+      .map(|conversations| conversations.heard(room))
+      .unwrap_or_default()
   }
 
   fn room_lane_answering(&self, agent: &str) -> bool {
-    self
-      .lanes(agent)
-      .iter()
-      .any(|conversations| conversations.own_room().is_some() && conversations.answering().is_some())
+    self.lanes(agent).iter().any(|conversations| {
+      (conversations.own_room().is_some() || conversations.live_room().is_some())
+        && conversations.answering().is_some()
+    })
   }
 
-  fn in_quiet_round(&self, agent: &str, chat_id: i64) -> bool {
-    self.lanes(agent).iter().any(|conversations| conversations.in_quiet_round(chat_id))
+  fn in_quiet_round(&self, agent: &str, session: Option<&str>, chat_id: i64) -> bool {
+    match session {
+      Some(_) => self.asking(agent, session, chat_id).is_some_and(|lane| lane.in_quiet_round(chat_id)),
+      None => self.lanes(agent).iter().any(|conversations| conversations.in_quiet_round(chat_id)),
+    }
+  }
+
+  fn unread_words<'a>(
+    &'a self,
+    agent: &'a str,
+    session: Option<&'a str>,
+    round_chat: i64,
+    chat_id: i64,
+  ) -> BoxFuture<'a, Vec<Inbound>> {
+    Box::pin(async move {
+      match self.asking(agent, session, round_chat) {
+        Some(asking) => asking.unread_words(round_chat, chat_id).await,
+        None => Vec::new(),
+      }
+    })
   }
 
   fn say<'a>(
     &'a self,
     agent: &'a str,
+    session: Option<&'a str>,
     round_chat: i64,
     chat_id: i64,
     said: super::conversation::Saying,
   ) -> BoxFuture<'a, Result<super::conversation::Sent, String>> {
     Box::pin(async move {
-      let Some(asking) = self.holding(agent, round_chat) else {
+      let Some(asking) = self.asking(agent, session, round_chat) else {
         return Err(format!("no round of {agent} is working in chat {round_chat}"));
       };
-      let target = self.in_room(agent, chat_id).await;
+      // What a talk's session says in its own room stays on the talk's lane.
+      let target = match asking.live_room() == Some(chat_id) {
+        true => asking.clone(),
+        false => self.in_room(agent, chat_id).await,
+      };
 
       asking.say(&target, round_chat, chat_id, said).await
     })

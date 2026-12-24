@@ -1,23 +1,17 @@
-//! The receiver's routes standing as one service (docs/boundary-api.md, 「Routes served」 and 「The receiver's
-//! own error shape」): every route of the table answers something of its own rather than the no-route
-//! refusal, a request that carries no token is turned away before any route reads it, a token is taken bare
-//! as before or with the install's prefix, a path no route answers is refused `no-route` naming the method
-//! and the path, a route whose needs are not met is refused naming what is missing, and the routes that
-//! file a person's words are taken under the console relay's credential or a key holding them (docs/api.md, 「Auth」).
+//! The receiver's routes standing as one service (docs/api.md, 「The wire」 and 「Codes」): every route of the
+//! table answers something of its own rather than the no-route refusal, a request that carries no token is
+//! turned away before any route reads it, a token is taken bare as before or with the install's prefix, a
+//! path no route answers is refused `no-route` naming the method and the path, a route whose needs are not
+//! met is refused naming what is missing, and the routes that file a person's words are taken under the
+//! console relay's credential or a key holding them (docs/receiver.md, 「Who may call the receiver」).
 
-use axum::{
-  Router,
-  body::{Body, to_bytes},
-  extract::Request,
-  http::StatusCode,
-  response::Response,
-};
+use axum::{Router, body::Body, extract::Request, http::StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::integration::common::Scratch;
 use crate::integration::common::queue::{
-  Front, RECEIVER_TOKEN, TOKEN, get, patch, post, put, remove, stood,
+  Front, RECEIVER_TOKEN, TOKEN, get, patch, post, put, read, remove, stood,
 };
 use crate::integration::common::units::OWNER;
 
@@ -94,14 +88,6 @@ fn every_route_the_protocol_serves_on_the_receiving_side_stands_in_the_list() {
   assert_eq!(seen, HANDOVERS.len(), "the hand-overs list names no route the protocol does not serve");
 }
 
-/// A response's status and JSON body.
-async fn read(answer: Response) -> (StatusCode, Value) {
-  let status = answer.status();
-  let written = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-
-  (status, serde_json::from_slice(&written).unwrap_or(Value::Null))
-}
-
 /// A request asked with no token at all, which is what a stranger brings.
 async fn bare(front: &Front, path: &str) -> (StatusCode, Value) {
   let answer = front
@@ -115,11 +101,15 @@ async fn bare(front: &Front, path: &str) -> (StatusCode, Value) {
 }
 
 // The routes that file a person's words, each its method and a path naming a room and a message.
-const PERSONS_WORDS: [(&str, &str); 4] = [
+const PERSONS_WORDS: [(&str, &str); 8] = [
   ("POST", "/rooms/42/words"),
   ("POST", "/rooms/42/word-files"),
   ("PATCH", "/rooms/42/messages/21"),
   ("POST", "/rooms/42/messages/21/forwards"),
+  ("POST", "/rooms/42/live-talks"),
+  ("DELETE", "/rooms/42/live-talks"),
+  ("POST", "/rooms/42/live-parts"),
+  ("POST", "/rooms/42/live-sounds"),
 ];
 
 /// A request asked of routes under a bearer, with an empty JSON body where the method carries one.

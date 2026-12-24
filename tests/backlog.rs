@@ -56,6 +56,7 @@ impl Group {
       queue: Duration::from_millis(1),
       window: Some(Duration::from_secs(60)),
       look: Duration::from_millis(5),
+      ..Timings::of_policy()
     };
     let runner = Runner::new(receiver.clone(), Arc::new(Around::new(receiver.clone())), timings, AGENT);
 
@@ -87,7 +88,6 @@ async fn a_restart_serves_each_room_from_the_line_that_wakes_its_agent_once_and_
   let now = bmo_receiver::now_ms();
   let cold = now - (CHAT_ROUND.backlog.within_minutes + 1) * 60_000;
 
-  round.standing.web.watching(&[ROOM_B, ROOM]);
   // Both rooms name the agent and another beside it, since a chat service's group room naming nobody is answered
   // by nobody, and two answerers wait for their calls as a group room's do.
   round.standing.agency.registering(vec![
@@ -144,7 +144,7 @@ async fn a_restart_serves_each_room_from_the_line_that_wakes_its_agent_once_and_
 
   assert_eq!(round.session.prompts().len(), 2, "the read marks hold every line served");
 
-  // A room the console does not watch is served too: the backlog is every room's, not the open windows'.
+  // A line kept after the restart's pass is served by the next.
   round
     .scratch
     .run(
@@ -153,7 +153,6 @@ async fn a_restart_serves_each_room_from_the_line_that_wakes_its_agent_once_and_
       vec![ROOM_B.into(), OWNER.into(), now.into()],
     )
     .await;
-  round.standing.web.watching(&[ROOM]);
 
   resume_backlog(&round.standing.receiver, &round.runner).await.unwrap();
 
@@ -163,4 +162,34 @@ async fn a_restart_serves_each_room_from_the_line_that_wakes_its_agent_once_and_
 
   round.runner.default_answerer().close(ROOM).await;
   round.runner.default_answerer().close(ROOM_B).await;
+}
+
+#[tokio::test]
+async fn a_restart_serves_the_parts_of_a_live_talk_no_send_read() {
+  let round = Group::new(StandInSession::new(SESSION, "here").hiding_situations()).await;
+  let now = bmo_receiver::now_ms();
+
+  round
+    .scratch
+    .run(
+      r#"INSERT INTO "room_supervisors" ("chat_id", "supervisor") VALUES ($1, 'agent-a')"#,
+      vec![ROOM.into()],
+    )
+    .await;
+  round
+    .scratch
+    .run(
+      r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "via", "kind")
+         VALUES ($1, 2, $2, 'owner', $3, 'agent-a, the first part', 'road-a', 'live'),
+                ($1, 3, $2, 'owner', $4, 'agent-a, the second part', 'road-a', 'live')"#,
+      vec![ROOM.into(), OWNER.into(), (now - 4_000).into(), (now - 3_000).into()],
+    )
+    .await;
+  rows::set_last_read(round.scratch.db(), ROOM, 1).await.unwrap();
+
+  resume_backlog(&round.standing.receiver, &round.runner).await.unwrap();
+
+  assert_eq!(round.session.answered(), [vec![2, 3]]);
+
+  round.runner.default_answerer().close(ROOM).await;
 }

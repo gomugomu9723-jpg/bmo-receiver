@@ -8,11 +8,15 @@ use std::collections::HashSet;
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::fill_marks;
 
+use super::answer_watch::watch_lines;
 use super::cache::{self, Route};
 use super::conversation::unified_session;
+use super::lane::Lane;
+use super::output_language;
+use super::room_brief;
 use super::shape::{Reading, sends};
+use crate::Fault;
 use crate::receiver::{Inbound, Receiver, rows};
-use crate::{Fault, one};
 
 /// What a round is composed for: its room, the words it reads, its quiet instructions with the rows they carry, and
 /// what the conversation knows of the round.
@@ -38,11 +42,18 @@ pub struct Round<'a> {
 pub struct Composed {
   pub prompt: String,
   pub context: Vec<(String, String)>,
+  /// The room's messages carried into the prompt as past conversation, by their numbers.
+  pub archived: Vec<i64>,
+  /// The languages line the prompt carries, recorded once the round's send is taken.
+  pub told: Option<output_language::Told>,
+  /// The room brief's line the prompt carries, recorded once the round's send is taken.
+  pub briefed: Option<room_brief::Told>,
 }
 
 // Whether the round opens on a session that does not hold the room's conversation: a handover, to a session the
 // agency never opened or one this round will replace, or a return to a room the agent's one session has not
-// answered in (docs/instruction.md, 「The round」; docs/unified-bmo.md, 「Moving between rooms」).
+// answered in (docs/instruction.md, 「The round」; docs/unified-bmo.md, 「The system prompt and the room
+// switch」).
 async fn opening_round(
   receiver: &Receiver,
   round: &Round<'_>,
@@ -62,13 +73,7 @@ async fn opening_round(
   }
 
   let seen = match standing {
-    Some(session) => one(
-      receiver.db(),
-      r#"SELECT 1 AS "one" FROM "bmo_session_rooms" WHERE "session_id" = $1 AND "chat_id" = $2"#,
-      vec![session.into(), round.chat_id.into()],
-    )
-    .await?
-    .is_some(),
+    Some(session) => rows::session_saw(receiver.db(), session, round.chat_id).await?,
     None => false,
   };
 
@@ -120,13 +125,7 @@ async fn archived(
 
   let unified = unified_session(receiver, round.agent).await;
   let seen = match standing {
-    Some(session) if unified => one(
-      db,
-      r#"SELECT 1 AS "one" FROM "bmo_session_rooms" WHERE "session_id" = $1 AND "chat_id" = $2"#,
-      vec![session.into(), round.chat_id.into()],
-    )
-    .await?
-    .is_some(),
+    Some(session) if unified => rows::session_saw(db, session, round.chat_id).await?,
     _ => false,
   };
   let context = match last_read {
@@ -250,10 +249,16 @@ pub async fn compose(receiver: &Receiver, round: &Round<'_>) -> Result<Composed,
   // session fresh to the room reads the room's recent messages there before it answers.
   let reopening = round.first_call && !round.batch.is_empty();
   let fresh_session = reopening && opening_round(receiver, round, standing.as_deref()).await?;
-  let unread: Vec<Inbound> = archived(receiver, round, standing.as_deref(), reopening, fresh_session)
-    .await?
+  // A talk's session is told the room by its opening note.
+  let read_back = match Lane::of_key(round.lane).live_room() {
+    Some(_) => Vec::new(),
+    None => archived(receiver, round, standing.as_deref(), reopening, fresh_session).await?,
+  };
+  // A sound a part of this round names as heard before it is told under that part alone.
+  let named = super::live::told_by(receiver.db(), round.batch).await?;
+  let unread: Vec<Inbound> = read_back
     .into_iter()
-    .filter(|message| !round.pending.contains(&message.message_id))
+    .filter(|message| !round.pending.contains(&message.message_id) && !named.contains(&message.message_id))
     .collect();
   let (archived, _) = carried_unread(unread, CHAT_ROUND.archived_messages as usize);
 
@@ -267,9 +272,32 @@ pub async fn compose(receiver: &Receiver, round: &Round<'_>) -> Result<Composed,
       .await?
       .0,
   );
+  lines.extend(watch_lines(receiver, round.agent, round.batch).await?);
+
+  let mut told = None;
+  let mut briefed = None;
+
+  if let Some(session) = standing.as_deref().filter(|_| !lines.is_empty()) {
+    let unified = unified_session(receiver, round.agent).await;
+    let scope = super::ask::scope_of(round.lane, unified, chat_id);
+
+    // Each goes to the head, so the languages line stands over the brief's.
+    if let Some((line, owed)) = room_brief::line(receiver, round.lane, unified, chat_id, session).await? {
+      lines.insert(0, line);
+      briefed = Some(owed);
+    }
+
+    if let Some((line, owed)) = output_language::line(receiver, round.agent, scope, session).await? {
+      lines.insert(0, line);
+      told = Some(owed);
+    }
+  }
 
   Ok(Composed {
+    told,
+    briefed,
     prompt: lines.join("\n"),
     context,
+    archived: archived.iter().map(|message| message.message_id).collect(),
   })
 }

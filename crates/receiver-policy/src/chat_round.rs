@@ -17,6 +17,66 @@ impl Voice {
   }
 }
 
+/// A live talk answered apart: its clocks and what its session and the working session are told.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveLane {
+  /// How long a talk its web let go is held for a reconnect.
+  pub grace_ms: u64,
+  /// How long a talk may hear nothing before the room goes back to the working lane.
+  pub idle_ms: u64,
+  /// How long a talk's end waits on the round working in its lane.
+  pub round_wait_ms: u64,
+  /// The room's latest lines a new talk session is told.
+  pub recent_lines: u64,
+  /// The parts he has to have said for a talk to be worth a summary.
+  pub summary_parts: u32,
+  /// How long after the talk's last part a sound still wakes the room.
+  pub sound_wake_ms: i64,
+  /// The publisher the working session's rows of a talk are kept under.
+  pub tag: String,
+  pub opening: String,
+  /// `{room}` the chat.
+  pub own_session: String,
+  pub again: String,
+  pub exchange_on: String,
+  pub exchange_off: String,
+  pub rules: String,
+  pub lines_head: String,
+  pub since_head: String,
+  pub note_head: String,
+  /// What a talk's session is told as the room's note is renewed during the talk, `{note}` the note.
+  pub note_renewed: String,
+  pub summary_ask: String,
+  /// `{summary}` the talk session's words.
+  pub summary_row: String,
+  /// The line under a summary for the sounds no part took up, with `{sounds}` each as `summary_sound` words it.
+  pub summary_sounds: String,
+  /// One of them, with `{names}` its labels and `{id}` its message.
+  pub summary_sound: String,
+  /// `{lines}` the talk's lines.
+  pub lines_row: String,
+  pub report_row: String,
+  pub report_asked: String,
+  /// `{room}` the chat, `{how}` the send and `{text}` its words.
+  pub handed_down: String,
+  /// `{room}` the chat.
+  pub handed_down_line: String,
+  /// `{room}` the chat, `{what}` what was sent and `{text}` its caption.
+  pub handed_sent: String,
+  /// `{state}`, `{room}` and `{tools}` of the working session's send.
+  pub work_now: String,
+  pub work_idle: String,
+  pub work_elsewhere: String,
+  /// How long the running jobs are waited for.
+  pub work_jobs_wait_ms: u64,
+  /// `{jobs}` the running jobs.
+  pub work_jobs: String,
+  pub work_jobs_unread: String,
+  /// `{asked}` what the talk handed over.
+  pub work_handed: String,
+}
+
 /// What the `brief` tool answers with: the briefing the engine took for a message, a full reading the line
 /// already has, and a summary not made while the voice briefing is switched off.
 #[derive(Debug, Deserialize)]
@@ -37,7 +97,6 @@ pub struct Reads {
   pub range: String,
   pub one: String,
   pub span: String,
-  pub quoted: String,
 }
 
 /// The head every line a session reads opens with, as the grammar of docs/messages.md, 「The line grammar」 states.
@@ -49,6 +108,8 @@ pub struct Line {
   /// How the time is written, as a chrono format string, and the bracketed field it stands in, `{at}` the time.
   pub time_format: String,
   pub time: String,
+  /// How the time of a part said in a live talk is written.
+  pub live_time_format: String,
   /// What the words' own later lines are indented with.
   pub indent: String,
   /// The separator between a line's head and its words.
@@ -59,12 +120,21 @@ pub struct Line {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
-  /// The head of a message's line: `{chat}`, `{user}` and `{message}`.
+  /// The head of a message's line: `{chat}`, `{voice}` the voice mark or nothing, `{user}` and `{message}`.
   pub head: String,
   /// The fields that follow the head where the message carries them: `{id}` the message it replies to and
   /// `{seconds}` the length of a voice message.
   pub reply: String,
   pub audio: String,
+  /// The mark of words said aloud and written down by machine.
+  pub voice: String,
+  /// The fields of a part said in a live talk: that it was one, `{seconds}` the silence before it, and that its
+  /// speaker had not finished.
+  pub live: String,
+  pub after: String,
+  pub more: String,
+  /// The note of a part said over the agent's voice: `{id}` the message and `{seconds}` how far it was heard.
+  pub cut: String,
   /// The sender a line names where neither the message nor the agent's record names one.
   pub unknown: String,
   pub album: String,
@@ -75,6 +145,16 @@ pub struct Shape {
   pub image_attached: String,
   pub voice_empty: String,
   pub voice_failed: String,
+  /// Who a voice message's voice sounded like, with `{name}` the shown name; recognised by voice only.
+  pub voice_heard_as: String,
+  /// The line of a live talk's sound, with `{names}` its labels.
+  pub sound: String,
+  /// The note under a part of a sound heard before it, with `{names}` its labels and `{id}` its message.
+  pub sound_before: String,
+  /// A voice message's unrecognised voice, with `{number}` its number within the talk.
+  pub voice_heard_unknown: String,
+  /// A voice message's voice still being told apart, with `{number}` its number within the talk.
+  pub voice_heard_telling: String,
   pub file_saved: String,
   pub file_not_stored: String,
   /// The note of a small emoticon set among a message's words, with `{path}` its picture.
@@ -90,6 +170,8 @@ pub struct Shape {
 pub struct Conversation {
   pub queue_ms: u64,
   pub window_seconds: i64,
+  pub stalled_seconds: i64,
+  pub stalled_look_seconds: u64,
 }
 
 /// The answer one room sent back to another, as a quiet instruction: its tag and its words, `{chat}` the room that
@@ -99,6 +181,15 @@ pub struct Conversation {
 pub struct Relay {
   pub tag: String,
   pub answer: String,
+}
+
+/// The line a round carries for a watched sender's words: its tag and its words, `{id}` the watch, `{room}` and
+/// `{person}` whom it watches, and `{asked}`, `{awaited}`, `{why}` and `{then}` what it was opened with.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerWatch {
+  pub tag: String,
+  pub line: String,
 }
 
 /// A send asked outside its agent's own round, handed to the room's supervisor as an order: who handed it, each
@@ -142,13 +233,12 @@ pub struct Said {
 }
 
 /// The continuation a round whose send was cut is carried on with: the tag its line stands under, its words with
-/// the moment and the cause, and the words each cause is named by.
+/// the moment and the cause, and the words the rest is named by.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cut {
   pub tag: String,
   pub line: String,
-  pub agency: String,
   pub rest: String,
 }
 
@@ -158,16 +248,29 @@ pub struct Cut {
 #[serde(deny_unknown_fields)]
 pub struct Pushing {
   pub look_ms: u64,
-  pub refused_gap_ms: u64,
+}
+
+/// When a working round's send is held for words its program has not read: the holds in a row for new words, how
+/// long told words hold again, how long a live talk's line counts as unread after it went in, and how long a push
+/// under way and the agency's answer are waited for.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unread {
+  pub limit: u32,
+  pub again_ms: i64,
+  pub fresh_ms: i64,
+  pub settle_ms: u64,
+  pub ask_ms: u64,
 }
 
 /// How a send cut from the round that follows it is re-attached to: the wait between two tries while the agency
-/// answers nothing, and how long the round keeps trying before it fails.
+/// answers nothing, how long the round keeps trying before it fails, and how long one of its calls is waited on.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attach {
   pub pace_ms: u64,
   pub reattach_ms: u64,
+  pub answer_ms: u64,
 }
 
 /// How a round's message is put into its room: how many times its send is tried before the round fails, and the
@@ -233,6 +336,28 @@ pub struct Typing {
   pub every_ms: u64,
 }
 
+/// The clocks of the loop told to the rooms.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loops {
+  pub told_gap_ms: u64,
+  pub typed_poll_ms: u64,
+  pub typed_wait_ms: u64,
+  pub tools: ToolStates,
+}
+
+/// The tools whose calls name the state a loop is told in, each by its lowercased name; a tool in none is told as
+/// a tool.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolStates {
+  pub command: Vec<String>,
+  pub reading: Vec<String>,
+  pub editing: Vec<String>,
+  pub searching: Vec<String>,
+  pub web: Vec<String>,
+}
+
 /// A line typed into the default answerer's program: the tag its line stands under.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,6 +368,7 @@ pub struct Typed {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatRound {
+  pub live_lane: LiveLane,
   pub recent_messages: u64,
   pub archived_messages: u64,
   pub voice: Voice,
@@ -252,19 +378,57 @@ pub struct ChatRound {
   pub shape: Shape,
   pub conversation: Conversation,
   pub relay: Relay,
+  pub answer_watch: AnswerWatch,
   pub handed: Handed,
   pub said: Said,
   pub cut: Cut,
   pub pushing: Pushing,
+  pub unread: Unread,
   pub attach: Attach,
   pub send: Send,
   pub progress: Progress,
   pub thinking: Thinking,
   pub typing: Typing,
+  pub loops: Loops,
   pub instructions: Instructions,
   pub backlog: Backlog,
   pub typed: Typed,
   pub situation: Situation,
+  pub voice_print: VoicePrint,
+  pub language: LanguageTold,
+  pub room_brief: RoomBriefTold,
+}
+
+/// The line that tells a session its room's brief.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomBriefTold {
+  pub tag: String,
+}
+
+/// The line that tells a session its output languages.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageTold {
+  pub tag: String,
+  /// The line: `{message}`, `{voice}` and `{briefing}` each `named` or `free`.
+  pub told: String,
+  /// A kind held to the language `{name}`.
+  pub named: String,
+  /// A kind held to none.
+  pub free: String,
+}
+
+/// A voice claimed in a live talk.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoicePrint {
+  /// The consent version a spoken claim stands for at the voice engine.
+  pub spoken_claim_consent: String,
+  /// The most utterances of one voice a talk holds to be learned with a claim.
+  pub kept_utterances: usize,
+  /// The fact the brain keeps of a claim, `{name}` the person and `{key}` the print.
+  pub link_fact: String,
 }
 
 /// The room's situation note, updated by one send before the supervisor's judgement.
@@ -275,7 +439,10 @@ pub struct Situation {
   /// The most messages between the note's mark and the newest before the update reads the newest this many alone;
   /// 0 reads every message since the mark.
   pub gap_messages: usize,
-  /// The tag the note send's line stands under, and its words, `{room}` the room the note is of.
+  /// How long after a working round a room's note is renewed for live talks.
+  pub renew_wait_ms: u64,
+  /// The tag the note send's line stands under, and its words, `{room}` the room the note is of and `{ceiling}`
+  /// the ceiling.
   pub tag: String,
   pub line: String,
   pub cut: String,

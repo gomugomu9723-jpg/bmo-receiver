@@ -24,7 +24,6 @@ const COMMANDS: [&str; 23] = [
   "private-rooms",
   "quiet",
   "owner-room",
-  "import",
   "room",
   "talk",
   "photo",
@@ -37,6 +36,7 @@ const COMMANDS: [&str; 23] = [
   "notice-switch",
   "default-answerer",
   "message",
+  "federation",
 ];
 
 // What the help lists: the commands, and the built-in `help` beside them.
@@ -51,7 +51,6 @@ const LISTED: [&str; 24] = [
   "private-rooms",
   "quiet",
   "owner-room",
-  "import",
   "room",
   "talk",
   "photo",
@@ -64,6 +63,7 @@ const LISTED: [&str; 24] = [
   "notice-switch",
   "default-answerer",
   "message",
+  "federation",
   "help",
 ];
 
@@ -199,16 +199,11 @@ fn every_noun_reads_as_the_command_bmo_dispatches() {
 }
 
 #[test]
-fn the_handoff_help_says_the_session_hands_over_at_its_next_round() {
+fn the_handoff_help_names_no_room() {
   let help = run(&["handoff", "--help"]);
   let words = said(&help);
 
   assert!(help.status.success(), "the help was refused: {words}");
-  assert!(
-    words
-      .contains("hands over at its next round: it writes its handoff note and a fresh session opens on it"),
-    "{words}"
-  );
   assert!(!words.contains("--room"), "the handover is the agent's, not a room's: {words}");
 }
 

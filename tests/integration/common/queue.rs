@@ -1,4 +1,4 @@
-//! What the receiver's own route tests stand on (`docs/boundary-api.md`, 「Routes served」): the receiver's
+//! What the receiver's own route tests stand on (`docs/api.md`, 「The wire」): the receiver's
 //! routes standing as one router over a scratch schema and a data root of the test's own, asked one request at
 //! a time with no listener, and a recording instruction pass so a test can see that queuing a row woke a round.
 
@@ -131,6 +131,15 @@ pub async fn stood_keeping_for(
   stood_holding(scratch, chats, move |receiver| receiver.keeping_listings_for(spans.clone())).await
 }
 
+/// The same front, waiting `wait` for the number of a send on its way rather than the policy's span.
+pub async fn stood_waiting_for_echoes(
+  scratch: &Scratch,
+  chats: Vec<Arc<StandInChat>>,
+  wait: std::time::Duration,
+) -> Front {
+  stood_holding(scratch, chats, move |receiver| receiver.waiting_for_echoes(wait)).await
+}
+
 async fn stood_holding(
   scratch: &Scratch,
   chats: Vec<Arc<StandInChat>>,
@@ -141,7 +150,14 @@ async fn stood_holding(
   let receiver = holding(standing.receiver.clone());
 
   // The receiver a test reaches through the front is the one the routes answer behind, spans and all.
-  standing.receiver = receiver.clone();
+  standing.receiver = receiver;
+
+  front_of(data, standing)
+}
+
+/// The front over a standing of the test's own.
+pub fn front_of(data: tempfile::TempDir, standing: Standing) -> Front {
+  let receiver = standing.receiver.clone();
 
   let kicked = Arc::new(Kicked(Mutex::default()));
 

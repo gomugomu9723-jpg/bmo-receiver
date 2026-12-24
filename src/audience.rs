@@ -43,6 +43,11 @@ pub async fn audience(receiver: &Receiver, room: i64, agent: &str) -> Audience {
 }
 
 async fn read(receiver: &Receiver, room: i64, agent: &str) -> Result<Audience, Unread> {
+  // A room shared with other servers holds people no company of this one vouches for.
+  if receiver.roads().federated(room).await? {
+    return Ok(Audience::External);
+  }
+
   let Some(company) = owners_company(receiver, agent).await? else {
     return Ok(Audience::External);
   };

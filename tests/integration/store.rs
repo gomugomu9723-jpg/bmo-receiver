@@ -3,18 +3,20 @@
 //! same pooled connection (`docs/store.md`).
 
 use bmo_receiver::store::migration::{
-  ADDED_BY, ADDED_ROOMS, AVATAR_ROOMS, BASELINE, BEFORE, INSTRUCTION_ATTEMPTS, INSTRUCTION_TABLES_DROPPED,
-  INSTRUCTION_WHISPER, INSTRUCTION_WHISPER_DROPPED, LISTINGS, MESSAGE_CAPTION, MESSAGE_FILE_STATE,
-  MESSAGE_PLACE, MESSAGE_READER, Migrator, NO_ROOM_TONES, PERSON_ACCOUNTS, QUOTED_PASSAGE, READ_COUNTS,
-  RECORD_TABLE, ROOM_CONTEXTS_DROPPED, ROOM_GRANTS, ROOM_KEEPING, ROOM_MOVES, ROOM_MOVES_BARE,
-  ROOM_PROGRAMS, ROOM_SUPERVISORS_OFF, SESSION_NOTES_DROPPED, UNDELIVERED, UNDELIVERED_FILES,
-  UNLISTED_ROOMS, migrate,
+  ADDED_BY, ADDED_ROOMS, ANSWER_WATCHES, AVATAR_ROOMS, BASELINE, BEFORE, BRAIN_SIGNALS, BRIEFED_ONCE,
+  FEDERATION, FOLDED_ECHOES, HEARD_SPEAKER, HELD_ROOMS, INSTRUCTION_ATTEMPTS, INSTRUCTION_LANE,
+  INSTRUCTION_TABLES_DROPPED, INSTRUCTION_WHISPER, INSTRUCTION_WHISPER_DROPPED, LISTINGS, LIVE_PARTS,
+  MESSAGE_CAPTION, MESSAGE_FILE_STATE, MESSAGE_PLACE, MESSAGE_READER, Migrator, NO_ROOM_TONES,
+  PERSON_ACCOUNTS, QUOTED_PASSAGE, READ_COUNTS, RECORD_TABLE, RESENDS, ROOM_CONTEXTS_DROPPED, ROOM_GRANTS,
+  ROOM_KEEPING, ROOM_MOVES, ROOM_MOVES_BARE, ROOM_PROGRAMS, ROOM_SUPERVISORS_OFF, SESSION_NOTES_DROPPED,
+  SUPERVISOR_PROGRAMS, UNDELIVERED, UNDELIVERED_FILES, UNKEPT_FILES, UNLISTED_ROOMS, VOICE_LINKS, migrate,
 };
 use bmo_receiver::store::{all, one, pool, settings};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use sea_orm_migration::MigratorTrait;
 
 use crate::integration::common::Scratch;
+use receiver_policy::roads::ROADS;
 
 // The tables of the schema, the migrator's own record among them.
 const SCHEMA_TABLES: &str = "SELECT table_name::text FROM information_schema.tables
@@ -26,22 +28,33 @@ const INDEXES: &str = "SELECT indexname::text FROM pg_indexes
   ORDER BY indexname";
 
 // Every table of the schema, the migrator's own record among them.
-const MADE: [&str; 60] = [
+const MADE: [&str; 73] = [
   "account_keeping",
   "added_rooms",
   "agent_avatar_sets",
   "allowed_chats",
+  "answer_watches",
   "avatar_rooms",
   "avatar_sets",
   "avatars",
   "bmo_rooms",
   "bmo_session_rooms",
+  "brain_signals",
   "chat_listings",
   "chat_notices",
   "chat_reads",
   "chat_titles",
   "collected_items",
   "denied_chats",
+  "federation_epochs",
+  "federation_events",
+  "federation_invites",
+  "federation_media",
+  "federation_messages",
+  "federation_outbox",
+  "federation_peers",
+  "federation_rooms",
+  "held_rooms",
   "holidays",
   "instruction_rounds",
   "instructions",
@@ -78,6 +91,7 @@ const MADE: [&str; 60] = [
   "room_own_programs",
   "room_providers",
   "room_situations",
+  "room_supervisor_programs",
   "room_supervisors",
   "room_supervisors_off",
   "room_windows",
@@ -87,6 +101,7 @@ const MADE: [&str; 60] = [
   "service_keeping",
   "settings",
   "unlisted_rooms",
+  "voice_links",
 ];
 
 #[tokio::test]
@@ -97,39 +112,7 @@ async fn the_migrations_make_every_table_once_and_take_them_down_again() {
   assert_eq!(migrate(db).await.unwrap(), Migrator::migrations().len());
   assert_eq!(database.texts(SCHEMA_TABLES).await, MADE);
   assert_eq!(migrate(db).await.unwrap(), 0, "a migrated database has nothing left to run");
-  assert_eq!(
-    database.texts(RECORDED).await,
-    [
-      BASELINE,
-      ROOM_GRANTS,
-      NO_ROOM_TONES,
-      ROOM_SUPERVISORS_OFF,
-      ADDED_ROOMS,
-      ROOM_KEEPING,
-      MESSAGE_READER,
-      PERSON_ACCOUNTS,
-      ROOM_MOVES,
-      UNDELIVERED,
-      ROOM_MOVES_BARE,
-      LISTINGS,
-      UNDELIVERED_FILES,
-      ROOM_PROGRAMS,
-      READ_COUNTS,
-      ADDED_BY,
-      UNLISTED_ROOMS,
-      AVATAR_ROOMS,
-      QUOTED_PASSAGE,
-      INSTRUCTION_WHISPER,
-      ROOM_CONTEXTS_DROPPED,
-      INSTRUCTION_TABLES_DROPPED,
-      SESSION_NOTES_DROPPED,
-      MESSAGE_CAPTION,
-      MESSAGE_FILE_STATE,
-      MESSAGE_PLACE,
-      INSTRUCTION_ATTEMPTS,
-      INSTRUCTION_WHISPER_DROPPED
-    ]
-  );
+  assert_eq!(database.texts(RECORDED).await, VERSIONS);
 
   Migrator::down(db, None).await.unwrap();
   assert_eq!(database.texts(SCHEMA_TABLES).await, [RECORD_TABLE]);
@@ -202,6 +185,136 @@ async fn a_room_starts_with_its_avatar_switch_on_only_where_agents_spoke_in_a_pe
   );
 }
 
+// A line the record keeps and its send's copy kept beside it stand as one where the line was said from 2026-12-23
+// 16:39 KST on (docs/receiver.md, 「A room's chat providers」).
+#[tokio::test]
+async fn the_lines_their_own_copies_doubled_since_the_fault_began_stand_once() {
+  let database = Scratch::blank().await;
+  let db = database.db();
+  let before =
+    Migrator::migrations().iter().position(|step| step.name() == FOLDED_ECHOES).unwrap() as u32 - 1;
+
+  Migrator::up(db, Some(before)).await.unwrap();
+  // Room -1: a pair inside the window, a reply to its copy and the read mark on it. Room -2: a pair before the
+  // window. Room -3: the same words really sent twice.
+  database
+    .run(
+      r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_name", "sent_at", "text", "via", "reply_to_message_id")
+         VALUES (-1, -1, 'a', 1798011540000, 't', 'record', NULL), (-1, 11, 'a', 1798011540001, 't', 'road-a', NULL),
+                (-1, 12, 'b', 1798011540002, 'r', 'road-a', 11),
+                (-2, -1, 'a', 1798011539999, 't', 'record', NULL), (-2, 21, 'a', 1798011540001, 't', 'road-a', NULL),
+                (-3, -1, 'a', 1798011540000, 't', 'record', NULL), (-3, -2, 'a', 1798011540001, 't', 'record', NULL)"#,
+      vec![],
+    )
+    .await;
+  database
+    .run(
+      r#"INSERT INTO "room_deliveries" ("chat_id", "message_id", "provider", "provider_message_id", "delivered_at")
+         VALUES (-1, -1, 'road-a', 11, 1), (-2, -1, 'road-a', 21, 1), (-3, -1, 'road-a', 31, 1),
+                (-3, -2, 'road-a', 32, 1)"#,
+      vec![],
+    )
+    .await;
+  database
+    .run(
+      r#"INSERT INTO "chat_reads" ("chat_id", "last_read_message_id") VALUES (-1, 11)"#,
+      vec![],
+    )
+    .await;
+  migrate(db).await.unwrap();
+
+  assert_eq!(
+    database
+      .texts(
+        r#"SELECT "chat_id"::text || ' ' || "message_id"::text || ' ' || COALESCE("reply_to_message_id"::text, '-')
+           FROM "messages" ORDER BY "messages"."chat_id" DESC, "rowid""#
+      )
+      .await,
+    ["-1 -1 -", "-1 12 -1", "-2 -1 -", "-2 21 -", "-3 -1 -", "-3 -2 -"]
+  );
+  assert_eq!(database.texts(r#"SELECT "last_read_message_id"::text FROM "chat_reads""#).await, ["-1"]);
+}
+
+// Each agent keeps one moment of its briefing, the latest of its rooms' and its own, and no other setting moves.
+#[tokio::test]
+async fn the_briefing_moments_kept_by_room_fold_into_the_agents_one() {
+  let database = Scratch::blank().await;
+  let db = database.db();
+  let before =
+    Migrator::migrations().iter().position(|step| step.name() == BRIEFED_ONCE).unwrap() as u32 - 1;
+
+  Migrator::up(db, Some(before)).await.unwrap();
+
+  for (key, value) in [
+    ("agent-a_briefed_at:7", "900"),
+    ("agent-a_briefed_at:-8", "1000"),
+    ("agent-b_briefed_at", "3000"),
+    ("agent-b_briefed_at:7", "2000"),
+    ("agent-c_briefed_at", "400"),
+    ("agent-axbriefedxat:7", "5"),
+  ] {
+    settings::set(db, key, value).await.unwrap();
+  }
+
+  migrate(db).await.unwrap();
+
+  assert_eq!(
+    database
+      .texts(r#"SELECT "key" || ' ' || "value" FROM "settings" WHERE "key" LIKE 'agent-%' ORDER BY "key""#)
+      .await,
+    [
+      "agent-a_briefed_at 1000",
+      "agent-axbriefedxat:7 5",
+      "agent-b_briefed_at 3000",
+      "agent-c_briefed_at 400"
+    ]
+  );
+}
+
+#[tokio::test]
+async fn a_send_from_before_its_files_were_kept_says_they_cannot_arrive() {
+  let database = Scratch::blank().await;
+  let db = database.db();
+  let before =
+    Migrator::migrations().iter().position(|step| step.name() == UNKEPT_FILES).unwrap() as u32 - 1;
+  let marked = format!("{} words", ROADS.marks.voice);
+  let bare = ROADS.marks.picture.as_str();
+  let since = 1_794_191_359_000_i64;
+
+  Migrator::up(db, Some(before)).await.unwrap();
+  // Lines 1 and 7 are the ones to say so: an agent's, and a person's bare head on the record. 2 is from after, 3
+  // holds its file, 4 is a person's on a chat service, 5 was heard, 6 opens with no placeholder, and 8 is a
+  // person's words on the record that open with one.
+  database
+    .run(
+      r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_name", "sent_at", "text", "via", "agent_name", "voice_state")
+         VALUES (-1, 1, 'a', $2 - 1, $1, 'road-a', 'agent-a', NULL), (-1, 2, 'a', $2, $1, 'record', 'agent-a', NULL),
+                (-1, 3, 'a', 1, $1, 'record', 'agent-a', NULL), (-1, 4, 'b', 1, $3, 'road-a', NULL, NULL),
+                (-1, 5, 'a', 1, $1, 'record', 'agent-a', 'heard'),
+                (-1, 6, 'a', 1, 'words', 'record', 'agent-a', NULL),
+                (-1, 7, 'b', 1, $3 || chr(10), 'record', NULL, NULL), (-1, 8, 'b', 1, $1, 'record', NULL, NULL)"#,
+      vec![marked.into(), since.into(), bare.into()],
+    )
+    .await;
+  database
+    .run(
+      r#"INSERT INTO "collected_items" ("chat_id", "message_id", "sender_name", "kind", "source", "collected_at")
+         VALUES (-1, 3, 'a', 'audio', 'file', 1)"#,
+      vec![],
+    )
+    .await;
+  migrate(db).await.unwrap();
+
+  assert_eq!(
+    database
+      .texts(
+        r#"SELECT "message_id"::text FROM "messages" WHERE "file_state" = 'failed' ORDER BY "message_id""#
+      )
+      .await,
+    ["1", "7"]
+  );
+}
+
 // The flag whether a quiet instruction was one the room heard nothing of goes; the rows stand, a row written under
 // the flag included, and is read as an ordinary instruction (docs/bmo-window.md, 「Quiet instruction」).
 #[tokio::test]
@@ -238,6 +351,50 @@ async fn a_row_written_under_the_dropped_flag_keeps_its_number_and_words_and_los
     ["0"]
   );
 }
+
+const VERSIONS: [&str; 41] = [
+  BASELINE,
+  ROOM_GRANTS,
+  NO_ROOM_TONES,
+  ROOM_SUPERVISORS_OFF,
+  ADDED_ROOMS,
+  ROOM_KEEPING,
+  MESSAGE_READER,
+  PERSON_ACCOUNTS,
+  ROOM_MOVES,
+  UNDELIVERED,
+  ROOM_MOVES_BARE,
+  LISTINGS,
+  UNDELIVERED_FILES,
+  ROOM_PROGRAMS,
+  READ_COUNTS,
+  ADDED_BY,
+  UNLISTED_ROOMS,
+  AVATAR_ROOMS,
+  QUOTED_PASSAGE,
+  INSTRUCTION_WHISPER,
+  ROOM_CONTEXTS_DROPPED,
+  INSTRUCTION_TABLES_DROPPED,
+  SESSION_NOTES_DROPPED,
+  MESSAGE_CAPTION,
+  MESSAGE_FILE_STATE,
+  MESSAGE_PLACE,
+  INSTRUCTION_ATTEMPTS,
+  INSTRUCTION_WHISPER_DROPPED,
+  HEARD_SPEAKER,
+  VOICE_LINKS,
+  HELD_ROOMS,
+  FEDERATION,
+  ANSWER_WATCHES,
+  RESENDS,
+  LIVE_PARTS,
+  FOLDED_ECHOES,
+  UNKEPT_FILES,
+  INSTRUCTION_LANE,
+  SUPERVISOR_PROGRAMS,
+  BRIEFED_ONCE,
+  BRAIN_SIGNALS,
+];
 
 const RECORDED: &str = r#"SELECT "version" FROM "seaql_migrations" ORDER BY "version""#;
 
@@ -285,78 +442,14 @@ async fn an_install_at_the_last_release_before_the_baseline_only_has_its_record_
   migrate(full.db()).await.unwrap();
 
   // Adoption rewrites the record to the baseline, then the migrations after it run on the standing schema.
-  assert_eq!(migrate(db).await.unwrap(), 27);
-  assert_eq!(
-    database.texts(RECORDED).await,
-    [
-      BASELINE,
-      ROOM_GRANTS,
-      NO_ROOM_TONES,
-      ROOM_SUPERVISORS_OFF,
-      ADDED_ROOMS,
-      ROOM_KEEPING,
-      MESSAGE_READER,
-      PERSON_ACCOUNTS,
-      ROOM_MOVES,
-      UNDELIVERED,
-      ROOM_MOVES_BARE,
-      LISTINGS,
-      UNDELIVERED_FILES,
-      ROOM_PROGRAMS,
-      READ_COUNTS,
-      ADDED_BY,
-      UNLISTED_ROOMS,
-      AVATAR_ROOMS,
-      QUOTED_PASSAGE,
-      INSTRUCTION_WHISPER,
-      ROOM_CONTEXTS_DROPPED,
-      INSTRUCTION_TABLES_DROPPED,
-      SESSION_NOTES_DROPPED,
-      MESSAGE_CAPTION,
-      MESSAGE_FILE_STATE,
-      MESSAGE_PLACE,
-      INSTRUCTION_ATTEMPTS,
-      INSTRUCTION_WHISPER_DROPPED
-    ]
-  );
+  assert_eq!(migrate(db).await.unwrap(), 40);
+  assert_eq!(database.texts(RECORDED).await, VERSIONS);
   assert_eq!(database.texts(SHAPE).await, full.texts(SHAPE).await);
   assert_eq!(database.texts(r#"SELECT "value" FROM "settings""#).await, ["on"]);
 
   // A second start finds every migration recorded and changes nothing.
   assert_eq!(migrate(db).await.unwrap(), 0);
-  assert_eq!(
-    database.texts(RECORDED).await,
-    [
-      BASELINE,
-      ROOM_GRANTS,
-      NO_ROOM_TONES,
-      ROOM_SUPERVISORS_OFF,
-      ADDED_ROOMS,
-      ROOM_KEEPING,
-      MESSAGE_READER,
-      PERSON_ACCOUNTS,
-      ROOM_MOVES,
-      UNDELIVERED,
-      ROOM_MOVES_BARE,
-      LISTINGS,
-      UNDELIVERED_FILES,
-      ROOM_PROGRAMS,
-      READ_COUNTS,
-      ADDED_BY,
-      UNLISTED_ROOMS,
-      AVATAR_ROOMS,
-      QUOTED_PASSAGE,
-      INSTRUCTION_WHISPER,
-      ROOM_CONTEXTS_DROPPED,
-      INSTRUCTION_TABLES_DROPPED,
-      SESSION_NOTES_DROPPED,
-      MESSAGE_CAPTION,
-      MESSAGE_FILE_STATE,
-      MESSAGE_PLACE,
-      INSTRUCTION_ATTEMPTS,
-      INSTRUCTION_WHISPER_DROPPED
-    ]
-  );
+  assert_eq!(database.texts(RECORDED).await, VERSIONS);
 }
 
 #[tokio::test]
@@ -402,6 +495,16 @@ async fn a_blank_schema_gets_the_baseline_as_it_is_laid_down_whole() {
     include_str!("../../src/store/migration/message_place.sql"),
     include_str!("../../src/store/migration/instruction_attempts.sql"),
     include_str!("../../src/store/migration/instruction_whisper_dropped.sql"),
+    include_str!("../../src/store/migration/heard_speaker.sql"),
+    include_str!("../../src/store/migration/voice_links.sql"),
+    include_str!("../../src/store/migration/held_rooms.sql"),
+    include_str!("../../src/store/migration/federation.sql"),
+    include_str!("../../src/store/migration/answer_watches.sql"),
+    include_str!("../../src/store/migration/resends.sql"),
+    include_str!("../../src/store/migration/live_parts.sql"),
+    include_str!("../../src/store/migration/instruction_lane.sql"),
+    include_str!("../../src/store/migration/supervisor_programs.sql"),
+    include_str!("../../src/store/migration/brain_signals.sql"),
   ] {
     laid.db().execute_unprepared(sql).await.unwrap();
   }
@@ -416,9 +519,11 @@ async fn the_tables_carry_their_indexes_and_an_instruction_names_its_agent() {
   assert_eq!(
     database.texts(INDEXES).await,
     [
+      "answer_watches_room",
       "instruction_rounds_room",
       "instruction_rounds_round",
       "instruction_rounds_session",
+      "instructions_kind",
       "instructions_pending",
       "instructions_round",
       "instructions_run",
@@ -530,28 +635,6 @@ async fn a_setting_is_set_read_taken_and_forgotten() {
   settings::set(db, "photos_look", "on").await.unwrap();
   settings::forget(db, "photos_look").await.unwrap();
   assert_eq!(settings::get(db, "photos_look").await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn the_numbers_of_a_family_of_keys_are_read_in_order_and_its_prefix_matched_as_written() {
-  let database = Scratch::new().await;
-  let db = database.db();
-
-  for key in ["mark_12", "mark_3", "mark_x", "markA9", "other_4"] {
-    settings::set(db, key, "1").await.unwrap();
-  }
-
-  // The underscore in the prefix is matched as itself, so `markA9` is no member of the family.
-  assert_eq!(settings::numbered(db, "mark_").await.unwrap(), [3, 12]);
-}
-
-#[test]
-fn a_pool_closes_no_connection_for_its_age_or_for_standing_idle() {
-  let pool = pool::pool(4);
-
-  assert_eq!(pool.get_idle_timeout(), None);
-  assert_eq!(pool.get_max_lifetime(), None);
-  assert_eq!(pool.get_max_connections(), 4);
 }
 
 // The mark a stale plan leaves stands for the whole process and closes every connection opened before

@@ -151,7 +151,7 @@
           },
           "held": {
             "default": false,
-            "description": "Whether the receiver holds the room: its own, one it keeps a title or a message of, or one added.",
+            "description": "Whether the receiver holds the room: one added, one it keeps a message of, or one kept as an account's private room; a title alone is not held.",
             "type": "boolean"
           },
           "id": {
@@ -205,6 +205,51 @@
         "required": [
           "account",
           "on"
+        ],
+        "type": "object"
+      },
+      "AccountVoice": {
+        "description": "One voice saved for an account.",
+        "properties": {
+          "consentedAt": {
+            "description": "When the person consented, in epoch milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "key": {
+            "description": "The key the voice engine keeps its print under.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name of the person whose voice it is.",
+            "type": "string"
+          },
+          "seconds": {
+            "description": "How much speech the print holds.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "seconds",
+          "consentedAt"
+        ],
+        "type": "object"
+      },
+      "AccountVoices": {
+        "description": "`GET /accounts/{account}/voices`: the voices claimed in the account's talks and the account's own.",
+        "properties": {
+          "voices": {
+            "items": {
+              "$ref": "#/components/schemas/AccountVoice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "voices"
         ],
         "type": "object"
       },
@@ -494,6 +539,16 @@
               "null"
             ]
           },
+          "ownPrograms": {
+            "description": "The agents of `supervisors` that keep a program of their own in the room from its start.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "supervisors": {
             "items": {
               "type": "string"
@@ -507,6 +562,99 @@
         "required": [
           "title",
           "supervisors"
+        ],
+        "type": "object"
+      },
+      "AnswerWatch": {
+        "description": "An answer watch that stands, `made_at` in epoch milliseconds.",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "asked": {
+            "type": "string"
+          },
+          "awaited": {
+            "type": "string"
+          },
+          "chat": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "madeAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "person": {
+            "type": "string"
+          },
+          "then": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agent",
+          "chat",
+          "person",
+          "asked",
+          "awaited",
+          "why",
+          "then",
+          "madeAt"
+        ],
+        "type": "object"
+      },
+      "AnswerWatchClosed": {
+        "description": "What closing an answer watch answers.",
+        "properties": {
+          "closed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "closed"
+        ],
+        "type": "object"
+      },
+      "AnswerWatchRequest": {
+        "additionalProperties": false,
+        "description": "An answer watch as it is opened: the room, the sender the awaited person's lines stand under, what was asked,\nthe answer awaited, why it waits and what the supervisor does then.",
+        "properties": {
+          "asked": {
+            "type": "string"
+          },
+          "awaited": {
+            "type": "string"
+          },
+          "chat": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "person": {
+            "type": "string"
+          },
+          "then": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat",
+          "person",
+          "asked",
+          "awaited",
+          "why",
+          "then"
         ],
         "type": "object"
       },
@@ -532,6 +680,11 @@
             "description": "Whether it answers there, or the room turned it off.",
             "type": "boolean"
           },
+          "ownProgram": {
+            "default": false,
+            "description": "Whether it keeps a program of its own there: its own choice, else the room's.",
+            "type": "boolean"
+          },
           "voice": {
             "description": "The account its words go out in there: `own-account`, `owner-account`, or `record` in a room on the record\nalone, where they stand under the agent's own number.",
             "type": "string"
@@ -543,7 +696,8 @@
           "named",
           "byAccount",
           "on",
-          "voice"
+          "voice",
+          "ownProgram"
         ],
         "type": "object"
       },
@@ -656,6 +810,13 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session the asking round goes on, which tells apart two rounds of one agent working in one room.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -1351,6 +1512,18 @@
         ],
         "type": "object"
       },
+      "Holder": {
+        "description": "The unit that holds a room.",
+        "properties": {
+          "holder": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder"
+        ],
+        "type": "object"
+      },
       "Holding": {
         "description": "One thing a unit holds of a room.",
         "properties": {
@@ -1452,7 +1625,12 @@
             ]
           },
           "line": {
-            "description": "A fixed line the room hears at once as the service's own as the row is written, its `code` and fields\n(docs/codes.md, 「Fixed lines」): one a unit may ask for alone, `supply-closed`."
+            "description": "A fixed line the room hears at once as the service's own as the row is written, its `code` and fields\n(docs/codes.md, 「Fixed lines」): those a unit may ask for alone, `supply-closed` and `research-failed`."
+          },
+          "once": {
+            "default": false,
+            "description": "Whether its publisher's `kind` is queued once for good: a repeat answers the row first written, delivered or\nnot, so it needs both.",
+            "type": "boolean"
           },
           "publisher": {
             "default": null,
@@ -1526,7 +1704,8 @@
           "ridesForGood",
           "via",
           "run",
-          "publisher"
+          "publisher",
+          "once"
         ],
         "type": "object"
       },
@@ -2247,7 +2426,7 @@
           },
           "readCount": {
             "default": null,
-            "description": "How many people other than its sender have read the message, every chat service of its room that tells reads\ncounted together; null where none told a count, as on a room whose services tell no reads.",
+            "description": "How many people other than its sender have read the message, every read teller of its room counted together —\nthe chat services that tell reads, or the receiver's own mark where the room is one account's private room;\nnull where none told a count, as on a room whose tellers tell no reads.",
             "format": "int64",
             "type": [
               "integer",
@@ -2395,6 +2574,22 @@
         ],
         "type": "object"
       },
+      "MessageHits": {
+        "description": "The messages of a room carrying a phrase, oldest first, each by its number.",
+        "properties": {
+          "items": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "MessageMetadata": {
         "description": "What a chat service handed over beside a message, opaque to the receiver.",
         "properties": {
@@ -2444,6 +2639,21 @@
           },
           "reason": {
             "type": "string"
+          },
+          "resend": {
+            "description": "Its writer may send it again (`POST /rooms/{roomId}/messages/{messageId}/resends`).",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "On a message's `undelivered` alone: `waiting` to be tried again, `sending` now, or `held` for its writer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unsure": {
+            "description": "The send got no answer, so the service may hold the message all the same.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2705,7 +2915,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/RoundPipeline"
+              "$ref": "#/components/schemas/SupervisorRoom"
             },
             "type": "array"
           },
@@ -2724,7 +2934,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/SupervisorRoom"
+              "$ref": "#/components/schemas/AnswerWatch"
             },
             "type": "array"
           },
@@ -3136,115 +3346,6 @@
         ],
         "type": "object"
       },
-      "PipelineRound": {
-        "description": "One send of a round, or its end.",
-        "properties": {
-          "agentName": {
-            "type": "string"
-          },
-          "answer": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "answerChars": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "at": {
-            "description": "Epoch milliseconds.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "changed": {
-            "type": "boolean"
-          },
-          "detail": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "kind": {
-            "description": "`round` (the round's own send) or `end`.",
-            "type": "string"
-          },
-          "loaded": {
-            "default": null,
-            "description": "On the end, how many pieces the room's earlier rounds of the same session read in full (`attached` or\n`read`), 0 for a session's first round in the room or a round on no session; null on every other row.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "ms": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "number": {
-            "description": "From 1: the round's own send, then the round's end.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "outcome": {
-            "description": "`answered` or `failed` for the send, `message` for the end.",
-            "type": "string"
-          },
-          "question": {
-            "description": "The row's name: `message` for the round's own send, empty for its end.",
-            "type": "string"
-          },
-          "reads": {
-            "default": [],
-            "description": "On the end, what the round read from the brain; empty on every other row.",
-            "items": {
-              "$ref": "#/components/schemas/RoundRead"
-            },
-            "type": "array"
-          },
-          "session": {
-            "default": null,
-            "description": "On the end, the agency session the round's send ran on, null where it ran on none; null on every other row.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "versions": {
-            "default": [],
-            "description": "On a send's row whose send spanned more than one round of the agent's program, each of those rounds' answers\nin order, the row's answer built from them; empty on every other row.",
-            "items": {
-              "$ref": "#/components/schemas/RoundVersion"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "agentName",
-          "number",
-          "question",
-          "kind",
-          "answerChars",
-          "changed",
-          "outcome",
-          "detail",
-          "answer",
-          "ms",
-          "at",
-          "reads",
-          "session",
-          "loaded",
-          "versions"
-        ],
-        "type": "object"
-      },
       "PresenceState": {
         "description": "Whether a person is reachable now: online, busy or not; away, signed in but idle; offline.",
         "enum": [
@@ -3637,6 +3738,19 @@
               "null"
             ]
           },
+          "federated": {
+            "default": false,
+            "description": "Whether the room is one shared with other servers, which no server hosts.",
+            "type": "boolean"
+          },
+          "holder": {
+            "default": null,
+            "description": "The unit that holds the room and alone removes it; null where no unit holds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "format": "int64",
             "type": "integer"
@@ -3680,6 +3794,11 @@
               "array",
               "null"
             ]
+          },
+          "personAndSupervisor": {
+            "default": false,
+            "description": "Whether the room holds one person and one supervisor, a private room among them: the room a console shows\nas a one-to-one.",
+            "type": "boolean"
           },
           "pinned": {
             "type": "boolean"
@@ -3743,11 +3862,14 @@
           "added",
           "privateOf",
           "sealed",
+          "personAndSupervisor",
           "ownProgram",
           "listed",
           "avatarMode",
           "brief",
-          "pair"
+          "pair",
+          "federated",
+          "holder"
         ],
         "type": "object"
       },
@@ -4406,76 +4528,6 @@
         ],
         "type": "object"
       },
-      "RoundPipeline": {
-        "description": "What a round's sends wrote in the round log, row by row (docs/instruction.md, 「The round log」).",
-        "properties": {
-          "round": {
-            "type": "string"
-          },
-          "rows": {
-            "items": {
-              "$ref": "#/components/schemas/PipelineRound"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "round",
-          "rows"
-        ],
-        "type": "object"
-      },
-      "RoundRead": {
-        "description": "One thing a round read from the brain (docs/instruction.md, 「The round log」).",
-        "properties": {
-          "holds": {
-            "description": "What it holds: the index's words for it where the gate's index lists it, else the name it went in with.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "how": {
-            "description": "`attached` (a piece of the send's core that went in full), `held` (one that went as a mark, the session\nholding that version, or a piece the agent read again through the index at a version the session already\nheld) or `read` (a piece the agent read itself through the index during the round at a version new to it).",
-            "type": "string"
-          },
-          "memoryId": {
-            "description": "The brain memory it is, where it is one.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "holds",
-          "how"
-        ],
-        "type": "object"
-      },
-      "RoundVersion": {
-        "description": "One answer of the program's rounds a send of the process spanned (docs/instruction.md, 「The round log」).",
-        "properties": {
-          "opened": {
-            "description": "What opened that round: `handed`, words handed over (the send's own prompt or words pushed into it), or\n`program`, the program on its own (a background task's notice).",
-            "type": "string"
-          },
-          "text": {
-            "description": "That round's answer as it wrote it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "text",
-          "opened"
-        ],
-        "type": "object"
-      },
       "RunningWork": {
         "description": "The branch a change takes for the work running under it (docs/api.md, the rooms' supervisors): the work\nfinishes as it started and the change holds from the next round; the work cannot go on and is taken up again\nfrom where it stood; or the work is stopped, on an explicit word or for safety.",
         "enum": [
@@ -4745,6 +4797,22 @@
           "supervisor",
           "brain",
           "room"
+        ],
+        "type": "object"
+      },
+      "SupervisorOwnProgram": {
+        "description": "One supervisor's choice of a program of its own in a room, as it now stands.",
+        "properties": {
+          "agentName": {
+            "type": "string"
+          },
+          "ownProgram": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agentName",
+          "ownProgram"
         ],
         "type": "object"
       },
@@ -5382,6 +5450,104 @@
         ]
       }
     },
+    "/accounts/{account}/voices": {
+      "get": {
+        "operationId": "accountVoices",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountVoices"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, upstream-failed, failed"
+          }
+        },
+        "summary": "The voices saved for an account: those claimed in its live talks and the print under its own number, each with its person's name, the speech it holds and when the person consented.",
+        "tags": [
+          "Rooms"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "upstream-failed",
+          "failed"
+        ]
+      }
+    },
+    "/accounts/{account}/voices/{key}": {
+      "delete": {
+        "operationId": "deleteAccountVoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, not-found, upstream-failed, failed"
+          }
+        },
+        "summary": "A saved voice of the account deleted: its print at the voice engine, its link in each agent's brain and its record.",
+        "tags": [
+          "Rooms"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "not-found",
+          "upstream-failed",
+          "failed"
+        ]
+      }
+    },
     "/acting-account": {
       "get": {
         "operationId": "actingAccount",
@@ -5392,6 +5558,14 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "room",
+            "required": false,
+            "schema": {
+              "type": "integer"
             }
           }
         ],
@@ -5417,7 +5591,7 @@
             "description": "A refusal or failure: unauthorized, bad-request, not-found, conflict, upstream-failed, failed"
           }
         },
-        "summary": "The account the agent verbs of an agent act as: the named agent's own owner account alone, a call naming none refused no-agent; and whether the relation store names that account a platform administrator.",
+        "summary": "The account the agent verbs of an agent act as: the named agent's own owner account alone, a call naming none refused no-agent; and whether the relation store names that account a platform administrator. With room, personalRound is judged by the rounds carried in that room alone.",
         "tags": [
           "Supervisors"
         ],
@@ -5897,6 +6071,336 @@
           "unauthorized",
           "bad-request",
           "not-found"
+        ]
+      }
+    },
+    "/federation/joins": {
+      "post": {
+        "operationId": "joinFederatedRoom",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Created."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, federation-off, federation-unreached, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "An account brought into the room an invite code names.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "federation-off",
+          "federation-unreached",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/federation/rooms": {
+      "post": {
+        "operationId": "makeFederatedRoom",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Created."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, federation-off, failed"
+          }
+        },
+        "summary": "A room shared with other servers made, the account its owner.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "federation-off",
+          "failed"
+        ]
+      }
+    },
+    "/federation/v1/events": {
+      "put": {
+        "operationId": "federationEvents",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: federation-off, federation-unsigned, federation-rate, bad-request, federation-denied, failed"
+          }
+        },
+        "summary": "Events of federated rooms another server sends, signed by its key.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "federation-off",
+          "federation-unsigned",
+          "federation-rate",
+          "bad-request",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/federation/v1/media/{hash}": {
+      "get": {
+        "operationId": "federationMedia",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: federation-off, federation-unsigned, federation-rate, federation-unknown, failed"
+          }
+        },
+        "summary": "An encrypted file of a room the asking server is in.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "federation-off",
+          "federation-unsigned",
+          "federation-rate",
+          "federation-unknown",
+          "failed"
+        ]
+      }
+    },
+    "/federation/v1/rooms/{room}/join": {
+      "post": {
+        "operationId": "federationJoin",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: federation-off, federation-unsigned, federation-rate, bad-request, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "Where a join on an invite follows, or the join taken in and the room's events.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "federation-off",
+          "federation-unsigned",
+          "federation-rate",
+          "bad-request",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/federation/v1/rooms/{room}/missing": {
+      "post": {
+        "operationId": "federationMissing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: federation-off, federation-unsigned, federation-rate, bad-request, federation-unknown, federation-not-member, failed"
+          }
+        },
+        "summary": "The events of a room not among or before those another server has.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "federation-off",
+          "federation-unsigned",
+          "federation-rate",
+          "bad-request",
+          "federation-unknown",
+          "federation-not-member",
+          "failed"
+        ]
+      }
+    },
+    "/federation/v1/server": {
+      "get": {
+        "operationId": "federationServer",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: federation-off, failed"
+          }
+        },
+        "summary": "This server's key document, for another server of a federated room.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "federation-off",
+          "failed"
         ]
       }
     },
@@ -7590,7 +8094,7 @@
           {
             "in": "query",
             "name": "by",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -7601,6 +8105,14 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "holder",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -7621,10 +8133,10 @@
                 }
               }
             },
-            "description": "A refusal or failure: unauthorized, bad-request, private-room, not-administrator, not-room-leader, seeded-room, infrastructure, upstream-failed, not-ready, failed"
+            "description": "A refusal or failure: unauthorized, bad-request, private-room, not-administrator, not-room-leader, seeded-room, infrastructure, held-room, not-found, upstream-failed, not-ready, failed"
           }
         },
-        "summary": "A room's registration removed, or with dryRun what the removal would do, by the administrator in a room he governs and never in another account's private room.",
+        "summary": "A room's registration removed, or with dryRun what the removal would do, by the administrator in a room he governs and never in another account's private room, or with holder by the unit that holds it, naming no account.",
         "tags": [
           "Rooms"
         ],
@@ -7636,6 +8148,8 @@
           "not-room-leader",
           "seeded-room",
           "infrastructure",
+          "held-room",
+          "not-found",
           "upstream-failed",
           "not-ready",
           "failed"
@@ -7837,7 +8351,7 @@
                 }
               }
             },
-            "description": "A refusal or failure: unauthorized, bad-request, not-found, private-room, upstream-failed, failed"
+            "description": "A refusal or failure: unauthorized, bad-request, not-found, private-room, federation-denied, upstream-failed, failed"
           }
         },
         "summary": "A member taken out of a room, or leaving it where by is itself, with a line saying so.",
@@ -7849,6 +8363,7 @@
           "bad-request",
           "not-found",
           "private-room",
+          "federation-denied",
           "upstream-failed",
           "failed"
         ]
@@ -8870,6 +9385,644 @@
         ]
       }
     },
+    "/rooms/{roomId}/federation": {
+      "get": {
+        "operationId": "getFederatedRoom",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, federation-unknown, failed"
+          }
+        },
+        "summary": "A federated room's owner, admins, members, settings and succession.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "federation-unknown",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/admins/{user}": {
+      "delete": {
+        "operationId": "dismissFederatedAdmin",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "An admin dismissed by the owner.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      },
+      "put": {
+        "operationId": "appointFederatedAdmin",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "A member appointed an admin by the owner.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/grants/{user}": {
+      "put": {
+        "operationId": "setFederatedGrants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "The permissions a member holds from now on.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/invites": {
+      "post": {
+        "operationId": "inviteToFederatedRoom",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Created."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, federation-off, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "An invite code for a federated room, by an account that may invite.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "federation-off",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/invites/{tokenId}": {
+      "delete": {
+        "operationId": "revokeFederatedInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tokenId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "An invite code taken back.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/kicks": {
+      "post": {
+        "operationId": "kickFederatedMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "A member put out of a federated room.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/leave": {
+      "post": {
+        "operationId": "leaveFederatedRoom",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "An account's own leaving.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/ownership": {
+      "post": {
+        "operationId": "transferFederatedRoom",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "The ownership offered to a member.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/ownership/accept": {
+      "post": {
+        "operationId": "acceptFederatedRoom",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "The offered ownership taken up.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/settings": {
+      "put": {
+        "operationId": "setFederatedSettings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "A federated room's settings changed.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/federation/votes": {
+      "post": {
+        "operationId": "voteFederatedOwner",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, federation-unknown, federation-denied, failed"
+          }
+        },
+        "summary": "A voter's candidate in an open succession.",
+        "tags": [
+          "Federation"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "federation-unknown",
+          "federation-denied",
+          "failed"
+        ]
+      }
+    },
     "/rooms/{roomId}/figures": {
       "get": {
         "operationId": "figures",
@@ -8990,6 +10143,63 @@
           "room-files-filling",
           "private-room",
           "upstream-failed",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/holder": {
+      "put": {
+        "operationId": "setHolder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Holder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Holder"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, failed"
+          }
+        },
+        "summary": "Sets the unit that holds a room, which alone removes it from then on; a unit's own call, naming no account.",
+        "tags": [
+          "Rooms"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
           "failed"
         ]
       }
@@ -9236,6 +10446,306 @@
           "unauthorized",
           "bad-request",
           "private-room",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/live-parts": {
+      "post": {
+        "operationId": "livePart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, no-route, no-talk, room-archived, private-room, unkept, upstream-failed, failed"
+          }
+        },
+        "summary": "One part of a live talk, as a form of talk, part (the hearing stream's part event as JSON), passing, cut and the part's sound, kept and handed to the room's agents and answered with messageId, speaker and unknown.",
+        "tags": [
+          "Sends"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "no-route",
+          "no-talk",
+          "room-archived",
+          "private-room",
+          "unkept",
+          "upstream-failed",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/live-parts/{messageId}/claim": {
+      "put": {
+        "operationId": "claimLiveVoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, not-own-round, not-their-part, no-part, unjudged, not-saved, failed"
+          }
+        },
+        "summary": "The voice that spoke a live talk's part saved as its speaker's, asked by the part's supervisor in its own round, its body asker and name.",
+        "tags": [
+          "Sends"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "not-own-round",
+          "not-their-part",
+          "no-part",
+          "unjudged",
+          "not-saved",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/live-sounds": {
+      "post": {
+        "operationId": "liveSound",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, no-route, no-talk, room-archived, private-room, unkept, upstream-failed, failed"
+          }
+        },
+        "summary": "One sound of a live talk that is no speech, as a form of talk, sound (the hearing stream's sound event as JSON) and the sound itself, kept in the room and answered with messageId.",
+        "tags": [
+          "Sends"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "no-route",
+          "no-talk",
+          "room-archived",
+          "private-room",
+          "unkept",
+          "upstream-failed",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/live-talks": {
+      "delete": {
+        "operationId": "closeLiveTalk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, private-room, upstream-failed, failed"
+          }
+        },
+        "summary": "The account's live talk switched on at since let go, its body account and since.",
+        "tags": [
+          "Sends"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "private-room",
+          "upstream-failed",
+          "failed"
+        ]
+      },
+      "post": {
+        "operationId": "openLiveTalk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, forbidden, bad-request, no-route, not-own-room, room-archived, private-room, upstream-failed, failed"
+          }
+        },
+        "summary": "A live voice talk held open in a supervisor's own room or the speaker's private room, its body account, name and since, answered with the talk's name, the voices the account knows and the names its hearing is to be told of.",
+        "tags": [
+          "Sends"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "forbidden",
+          "bad-request",
+          "no-route",
+          "not-own-room",
+          "room-archived",
+          "private-room",
+          "upstream-failed",
           "failed"
         ]
       }
@@ -9490,6 +11000,60 @@
           "owner-not-muted",
           "not-room-leader",
           "upstream-failed",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/message-hits": {
+      "get": {
+        "operationId": "messageHits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageHits"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, failed"
+          }
+        },
+        "summary": "Every message of the whole room carrying the phrase `q`, oldest first, by number; none for a blank phrase.",
+        "tags": [
+          "Messages"
+        ],
+        "x-codes": [
+          "unauthorized",
           "failed"
         ]
       }
@@ -10441,7 +12005,7 @@
                 }
               }
             },
-            "description": "A refusal or failure: unauthorized, bad-request, not-found, voiceless, unreachable, private-room, upstream-failed"
+            "description": "A refusal or failure: unauthorized, bad-request, not-found, voiceless, untranslated, unreachable, private-room, upstream-failed"
           }
         },
         "summary": "A line's full reading, made from the line's own words in the voice engine where none stands, answered as it stands there otherwise.",
@@ -10453,9 +12017,81 @@
           "bad-request",
           "not-found",
           "voiceless",
+          "untranslated",
           "unreachable",
           "private-room",
           "upstream-failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/messages/{messageId}/resends": {
+      "post": {
+        "operationId": "resendAsMe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, no-caller, message-unknown, message-deleted, message-forbidden, room-archived, private-room, upstream-failed, failed"
+          }
+        },
+        "summary": "The signed-in person's own message sent again to each messenger its send is held for.",
+        "tags": [
+          "Messages"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "no-caller",
+          "message-unknown",
+          "message-deleted",
+          "message-forbidden",
+          "room-archived",
+          "private-room",
+          "upstream-failed",
+          "failed"
         ]
       }
     },
@@ -12019,6 +13655,137 @@
         ]
       }
     },
+    "/rooms/{roomId}/supervisors/{supervisorName}/own-program": {
+      "put": {
+        "operationId": "setRoomSupervisorOwnProgram",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "supervisorName",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnProgram"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupervisorOwnProgram"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, not-found, private-room, upstream-failed, failed"
+          }
+        },
+        "summary": "Sets whether one supervisor keeps a program of its own in a room, over the room's choice, from its next round there.",
+        "tags": [
+          "Rooms"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "not-found",
+          "private-room",
+          "upstream-failed",
+          "failed"
+        ]
+      }
+    },
+    "/rooms/{roomId}/talk-reports": {
+      "post": {
+        "operationId": "reportLiveTalk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "roomId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": true
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, not-talk-session, exchange-off, failed"
+          }
+        },
+        "summary": "Asked work, a correction or a cancel handed from a live talk to the supervisor's working session, asked by the talk's own session in its round, its body asker, kind and content.",
+        "tags": [
+          "Sends"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "not-talk-session",
+          "exchange-off",
+          "failed"
+        ]
+      }
+    },
     "/rooms/{roomId}/title": {
       "get": {
         "operationId": "roomTitle",
@@ -12529,68 +14296,6 @@
         ]
       }
     },
-    "/rounds/pipeline": {
-      "get": {
-        "operationId": "roundPipeline",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "room",
-            "required": true,
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "rounds",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page11"
-                }
-              }
-            },
-            "description": "Answered."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WireError"
-                }
-              }
-            },
-            "description": "A refusal or failure: unauthorized, bad-request, failed"
-          }
-        },
-        "summary": "For a room and the rounds named, or its newest rounds where none is named, every row each round's log wrote.",
-        "tags": [
-          "Rounds"
-        ],
-        "x-codes": [
-          "unauthorized",
-          "bad-request",
-          "failed"
-        ]
-      }
-    },
     "/senders/{sender}/private-room": {
       "get": {
         "operationId": "senderPrivateRoom",
@@ -12914,7 +14619,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page12"
+                  "$ref": "#/components/schemas/Page11"
                 }
               }
             },
@@ -13017,6 +14722,170 @@
           "unauthorized",
           "not-a-group",
           "not-a-member",
+          "not-found",
+          "failed"
+        ]
+      }
+    },
+    "/supervisors/{supervisorName}/watches": {
+      "get": {
+        "operationId": "answerWatches",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "supervisorName",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "chat",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page12"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, failed"
+          }
+        },
+        "summary": "A supervisor's standing answer watches, those of one room where one is named, oldest first.",
+        "tags": [
+          "Supervisors"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "failed"
+        ]
+      },
+      "post": {
+        "operationId": "openAnswerWatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "supervisorName",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerWatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerWatch"
+                }
+              }
+            },
+            "description": "Created."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, bad-request, not-found, failed"
+          }
+        },
+        "summary": "An answer watch opened on a person in a room the receiver holds.",
+        "tags": [
+          "Supervisors"
+        ],
+        "x-codes": [
+          "unauthorized",
+          "bad-request",
+          "not-found",
+          "failed"
+        ]
+      }
+    },
+    "/supervisors/{supervisorName}/watches/{watchId}": {
+      "delete": {
+        "operationId": "closeAnswerWatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "supervisorName",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "watchId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerWatchClosed"
+                }
+              }
+            },
+            "description": "Answered."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WireError"
+                }
+              }
+            },
+            "description": "A refusal or failure: unauthorized, not-found, failed"
+          }
+        },
+        "summary": "One of a supervisor's answer watches closed.",
+        "tags": [
+          "Supervisors"
+        ],
+        "x-codes": [
+          "unauthorized",
           "not-found",
           "failed"
         ]

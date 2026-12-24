@@ -11,6 +11,7 @@ use sea_orm::{DatabaseConnection, DbErr, QueryResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::resends;
 use crate::Fault;
 use crate::now_ms;
 
@@ -86,6 +87,10 @@ pub struct Page {
   pub transcript: Option<String>,
   pub voice_seconds: Option<f64>,
   pub voice_state: Option<String>,
+  /// The shown name of the account whose voice a live talk took the speaker's for, none where it took none.
+  pub heard_speaker: Option<String>,
+  /// The number of an unrecognised voice within its live talk, none where it was none.
+  pub heard_unknown: Option<i64>,
   /// `gathering` while the message's file is on its way, `failed` where it cannot arrive, none otherwise.
   pub file_state: Option<String>,
   pub reply_to_message_id: Option<i64>,
@@ -151,6 +156,8 @@ impl Page {
       transcript: row.try_get("", "transcript")?,
       voice_seconds: row.try_get("", "voice_seconds")?,
       voice_state: row.try_get("", "voice_state")?,
+      heard_speaker: row.try_get("", "heard_speaker")?,
+      heard_unknown: row.try_get("", "heard_unknown")?,
       file_state: row.try_get("", "file_state")?,
       reply_to_message_id: row.try_get("", "reply_to_message_id")?,
       quoted_passage: row.try_get("", "quoted_passage")?,
@@ -189,22 +196,6 @@ impl Page {
         changed: row.try_get::<Option<bool>>("", "situation_changed").unwrap_or(None).unwrap_or(false),
       }),
     })
-  }
-
-  /// The message as every reader of a room is handed it, without the files the screen carries beside it.
-  pub fn message(&self) -> Message {
-    Message {
-      chat_id: self.chat_id,
-      message_id: self.message_id,
-      sender_id: self.sender_id,
-      sender_name: self.sender_name.clone(),
-      sent_at: self.sent_at,
-      text: self.text.clone(),
-      reply_to_message_id: self.reply_to_message_id,
-      quoted_passage: self.quoted_passage.clone(),
-      agent_name: self.agent_name.clone(),
-      voice: self.voice.clone(),
-    }
   }
 }
 
@@ -315,9 +306,11 @@ pub async fn undelivered(
 ) -> Result<Vec<Value>, Fault> {
   all(
     db,
-    r#"SELECT "provider", "reason", "code", "detail", "files" FROM "message_undelivered"
-       WHERE "chat_id" = $1 AND "message_id" = $2 ORDER BY "provider""#,
-    vec![chat_id.into(), message_id.into()],
+    r#"SELECT "provider", "reason", "code", "detail", "files", "state", "unsure",
+         "state" = 'held' AND "carried" IS NOT NULL AS "resend"
+       FROM "message_undelivered"
+       WHERE "chat_id" = $1 AND "message_id" = $2 AND "reason" <> $3 ORDER BY "provider""#,
+    vec![chat_id.into(), message_id.into(), resends::PENDING.into()],
   )
   .await?
   .iter()
@@ -339,14 +332,18 @@ pub async fn undelivered(
       "code": row.try_get::<Option<String>>("", "code")?,
       "detail": row.try_get::<Option<String>>("", "detail")?,
       "files": files,
+      "state": row.try_get::<String>("", "state")?,
+      "unsure": row.try_get::<bool>("", "unsure")?,
+      "resend": row.try_get::<bool>("", "resend")?,
     }))
   })
   .collect()
 }
 
-/// How many people other than its sender have read a message, every chat service of its room that tells reads
-/// counted together; none where no service of the room tells one (docs/messages.md, 「Read counts」). `telling` is
-/// those services' keys, so a count a service told before it stopped telling reads counts for nothing.
+/// How many people other than its sender have read a message, every key `telling` names counted together; none
+/// where it names none or none of them told a count (docs/messages.md, 「Read counts」). `telling` is the room's
+/// read tellers' keys — the chat services that tell reads, or the record's own key where the room is one account's
+/// private room — so a count a service told before it stopped telling reads counts for nothing.
 pub async fn readers(
   db: &DatabaseConnection,
   chat_id: i64,
@@ -440,15 +437,16 @@ pub async fn rooms(db: &DatabaseConnection) -> Result<Vec<i64>, Fault> {
 pub async fn shown(db: &DatabaseConnection) -> Result<Vec<RoomLine>, Fault> {
   let rows = all(
     db,
-    r#"SELECT "chat_id", "title", "message_count", "last_message_at" FROM (
-           SELECT c."chat_id" AS "chat_id", t."title" AS "title",
-             COALESCE(s."message_count", 0) AS "message_count", s."last_message_at" AS "last_message_at"
-           FROM (SELECT "chat_id" FROM "chat_titles" "c" UNION SELECT "chat_id" FROM "messages" "m"
-                 UNION SELECT "chat_id" FROM "added_rooms" "a") "c"
-           LEFT JOIN "chat_titles" "t" ON "t"."chat_id" = "c"."chat_id"
-           LEFT JOIN (SELECT "chat_id", COUNT(*) AS "message_count", MAX("sent_at") AS "last_message_at"
-                      FROM "messages" GROUP BY "chat_id") "s" ON "s"."chat_id" = "c"."chat_id"
-         ) "l" ORDER BY "l"."last_message_at" IS NULL, "l"."last_message_at" DESC"#,
+    r#"WITH "s" AS MATERIALIZED (
+           SELECT "chat_id", COUNT(*) AS "message_count", MAX("sent_at") AS "last_message_at"
+           FROM "messages" GROUP BY "chat_id")
+         SELECT "c"."chat_id" AS "chat_id", "t"."title" AS "title",
+           COALESCE("s"."message_count", 0) AS "message_count", "s"."last_message_at" AS "last_message_at"
+         FROM (SELECT "chat_id" FROM "chat_titles" UNION SELECT "chat_id" FROM "s"
+               UNION SELECT "chat_id" FROM "added_rooms") "c"
+         LEFT JOIN "chat_titles" "t" ON "t"."chat_id" = "c"."chat_id"
+         LEFT JOIN "s" ON "s"."chat_id" = "c"."chat_id"
+         ORDER BY "s"."last_message_at" IS NULL, "s"."last_message_at" DESC"#,
     vec![],
   )
   .await?;
@@ -476,6 +474,26 @@ pub struct RoomLine {
   pub last_message_at: Option<i64>,
 }
 
+/// One room's line, read from that room's rows alone; a room the record holds nothing of reads as empty.
+pub async fn line(db: &DatabaseConnection, chat_id: i64) -> Result<RoomLine, Fault> {
+  let row = one(
+    db,
+    r#"SELECT (SELECT "title" FROM "chat_titles" WHERE "chat_id" = $1) AS "title",
+           COUNT(*) AS "message_count", MAX("sent_at") AS "last_message_at"
+         FROM "messages" WHERE "chat_id" = $1"#,
+    vec![chat_id.into()],
+  )
+  .await?;
+  let row = row.ok_or_else(|| DbErr::RecordNotFound("an aggregate answered no row".into()))?;
+
+  Ok(RoomLine {
+    chat_id,
+    title: row.try_get::<Option<String>>("", "title")?,
+    message_count: row.try_get::<i64>("", "message_count")?,
+    last_message_at: row.try_get::<Option<i64>>("", "last_message_at")?,
+  })
+}
+
 /// Whether the record holds a title or a message for the room.
 pub async fn recorded(db: &DatabaseConnection, chat_id: i64) -> Result<bool, Fault> {
   let titled =
@@ -485,14 +503,19 @@ pub async fn recorded(db: &DatabaseConnection, chat_id: i64) -> Result<bool, Fau
     return Ok(true);
   }
 
-  let spoken = one(
+  spoken(db, chat_id).await
+}
+
+/// Whether the record holds a message of the room.
+pub async fn spoken(db: &DatabaseConnection, chat_id: i64) -> Result<bool, Fault> {
+  let said = one(
     db,
     r#"SELECT 1 AS "one" FROM "messages" WHERE "chat_id" = $1 LIMIT 1"#,
     vec![chat_id.into()],
   )
   .await?;
 
-  Ok(spoken.is_some())
+  Ok(said.is_some())
 }
 
 /// A room's title, where it has one.
@@ -566,6 +589,32 @@ pub async fn matching(
     .map(Page::of)
     .collect::<Result<_, _>>()?,
   )
+}
+
+/// Every message of the room that carries `text` in its words, its sender's name or the name that person goes by,
+/// its agent's name, what was heard in it or a kept file's name, case set aside and the text read as given: each by
+/// its number and its words, oldest first. A message whose words a deletion cleared is none of them.
+pub async fn hits(db: &DatabaseConnection, chat_id: i64, text: &str) -> Result<Vec<(i64, String)>, Fault> {
+  all(
+    db,
+    r#"SELECT "m"."message_id", "m"."text" FROM "messages" "m" WHERE "m"."chat_id" = $1
+       AND NOT ("m"."deleted_at" IS NOT NULL AND "m"."text" = '')
+       AND (strpos(lower("m"."text"), lower($2)) > 0
+         OR strpos(lower("m"."sender_name"), lower($2)) > 0
+         OR strpos(lower("m"."agent_name"), lower($2)) > 0
+         OR strpos(lower("m"."transcript"), lower($2)) > 0
+         OR EXISTS (SELECT 1 FROM "people_names" "n"
+           WHERE "n"."sender_id" = "m"."sender_id" AND strpos(lower("n"."name"), lower($2)) > 0)
+         OR EXISTS (SELECT 1 FROM "collected_items" "f"
+           WHERE "f"."chat_id" = "m"."chat_id" AND "f"."message_id" = "m"."message_id"
+             AND strpos(lower("f"."source"), lower($2)) > 0))
+       ORDER BY "m"."sent_at", "m"."rowid""#,
+    vec![chat_id.into(), text.into()],
+  )
+  .await?
+  .iter()
+  .map(|row| Ok((row.try_get::<i64>("", "message_id")?, row.try_get::<String>("", "text")?)))
+  .collect()
 }
 
 /// What a message holds, as a room's messages are asked for by it (docs/api.md, 「Messages」; docs/room-files.md,
@@ -1082,8 +1131,15 @@ pub async fn rooms_spoken_in(db: &DatabaseConnection, people: &[i64]) -> Result<
 pub async fn senders(db: &DatabaseConnection, chat_id: i64) -> Result<Vec<i64>, Fault> {
   let rows = all(
     db,
-    r#"SELECT DISTINCT "sender_id" FROM "messages" "m"
-       WHERE "m"."chat_id" = $1 AND "sender_id" IS NOT NULL"#,
+    r#"WITH RECURSIVE "s" AS (
+           (SELECT "sender_id" FROM "messages" WHERE "chat_id" = $1 AND "sender_id" IS NOT NULL
+              ORDER BY "sender_id" LIMIT 1)
+           UNION ALL
+           SELECT (SELECT "m"."sender_id" FROM "messages" "m"
+                     WHERE "m"."chat_id" = $1 AND "m"."sender_id" > "s"."sender_id"
+                     ORDER BY "m"."sender_id" LIMIT 1)
+           FROM "s" WHERE "s"."sender_id" IS NOT NULL)
+         SELECT "sender_id" FROM "s" WHERE "sender_id" IS NOT NULL"#,
     vec![chat_id.into()],
   )
   .await?;

@@ -156,9 +156,12 @@ async fn bench() -> Bench {
     INSERT INTO room_deliveries (chat_id, message_id, provider, provider_message_id, delivered_at) VALUES
       ({OLD}, -1, 'road-a', -988, 2000), ({OLD}, -2, 'road-a', -987, 3000), ({OLD}, -2, 'road-a', -986, 3000),
       ({OLD}, -3, 'road-a', NULL, 4000);
+    INSERT INTO answer_watches (agent, chat_id, person, asked, awaited, why, "then", made_at)
+      VALUES ('agent-a', {OLD}, '55', 'which day', 'a day', 'to book', 'book it', 2600);
     INSERT INTO message_reactions (chat_id, message_id, by, emoji, at) VALUES ({OLD}, -1, '55', '👍', 2500);
     INSERT INTO chat_titles (chat_id, title) VALUES ({OLD}, 'Mina at work'), ({NEW}, 'Mina K');
     INSERT INTO added_rooms (chat_id, added_at) VALUES ({OLD}, 900);
+    INSERT INTO brain_signals (id, event, chat_id, at) VALUES ('waiting', 'spoken', {OLD}, 2600);
     INSERT INTO denied_chats (chat_id) VALUES ({NEW});
     INSERT INTO allowed_chats (chat_id) VALUES ({OLD});
     INSERT INTO chat_reads (chat_id, last_read_message_id) VALUES ({OLD}, -980), ({NEW}, 30);
@@ -237,6 +240,7 @@ async fn two_rooms_of_one_chat_become_one_and_an_undoing_puts_them_back() {
   assert!(of("added_rooms").contains(&NEW.to_string()));
   assert!(of("chat_reads").contains(r#""last_read_message_id": 30"#));
   assert!(of("message_reactions").contains(r#""message_id": 12"#));
+  assert!(of("answer_watches").contains("which day"));
   assert!(of("messages").contains(&format!(r#""forwarded_room": {NEW}"#)));
   assert!(of("messages").contains(r#""forwarded_message": 10"#));
   assert!(of("room_situations").contains("a note"));
@@ -435,9 +439,17 @@ fn a_setting_s_key_follows_its_room_alone() {
 /// the move: a new one is declared beside the others or found here.
 #[tokio::test]
 async fn every_column_the_move_must_know_is_declared() {
-  // The columns whose name says one of them and which hold another thing: a room's number on the road, the note a
+  // The columns whose name says one of them and which hold another thing: a room's number on the road or its
+  // name among servers, the note a
   // message wore, a picture set's file and what is read of a setting.
-  const APART: [(&str, &str); 6] = [
+  const APART: [(&str, &str); 13] = [
+    ("federation_rooms", "room_id"),
+    ("federation_events", "room_id"),
+    ("federation_outbox", "room_id"),
+    ("federation_epochs", "room_id"),
+    ("federation_invites", "room_id"),
+    ("federation_media", "room_id"),
+    ("federation_messages", "room_id"),
     ("agent_avatar_sets", "path"),
     ("avatar_sets", "path"),
     ("reload_pending", "path"),

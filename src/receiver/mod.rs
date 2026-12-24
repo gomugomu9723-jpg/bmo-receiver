@@ -15,7 +15,6 @@ pub mod handover;
 pub mod hearing;
 pub mod incoming;
 pub mod labels;
-pub mod left_board;
 pub mod line_mends;
 pub mod listening;
 pub mod metadata;
@@ -26,6 +25,7 @@ pub mod pinned;
 pub mod platform;
 pub mod readers;
 pub mod reads;
+pub mod resends;
 pub mod rows;
 pub mod senders;
 pub mod speech;
@@ -56,6 +56,7 @@ use serde_json::{Value, json};
 
 use crate::Fault;
 use crate::chat::conversation::{Talking, Touching, Typing};
+use crate::chat::output_language::OutputLanguages;
 use crate::chat::talk::Standing;
 use crate::data_root::DataRoot;
 use crate::now_ms;
@@ -348,6 +349,21 @@ pub trait Runner: Send + Sync {
 
   fn forget(&self, chat_id: i64) -> BoxFuture<'_, ()>;
 
+  /// A lane's conversations by its key, none where no conversations stand.
+  fn lane(&self, _key: &str) -> Option<crate::chat::conversation::Conversations> {
+    None
+  }
+
+  /// Words another lane of the agent's let go, queued on the lane its rounds in the room go on.
+  fn hand_to<'a>(
+    &'a self,
+    _agent: &'a str,
+    _chat_id: i64,
+    _words: Vec<(Inbound, Room)>,
+  ) -> BoxFuture<'a, ()> {
+    Box::pin(async {})
+  }
+
   /// Whether nothing of the room's is being answered or waits to be, by any agent: no round and no words on their
   /// way to one. A room nothing converses in is at rest.
   fn at_rest(&self, _chat_id: i64) -> bool {
@@ -368,21 +384,38 @@ pub trait Runner: Send + Sync {
     false
   }
 
+  /// Whether a round a call of the agent's was made in works in the room now: the round of the session the call
+  /// names, and any round of the agent's where it names none.
+  fn asking_round(&self, agent: &str, _session: Option<&str>, chat_id: i64) -> bool {
+    self.in_round(agent, chat_id)
+  }
+
   /// The conversations whose round of the agent's works in the room now, found for the `brief` tool's own reading
   /// of its last line; none where no such conversations stand.
   fn round_conversations(
     &self,
     _agent: &str,
+    _session: Option<&str>,
     _chat_id: i64,
   ) -> Option<crate::chat::conversation::Conversations> {
     None
   }
 
-  /// The round of the agent that is being carried now, and whose words it answers: none where no conversations stand
-  /// or it carries no round. The route naming the account an agent's verbs act as reads it to say whether the round
-  /// is one person's own (docs/api.md, 「Supervisors」).
-  fn answering(&self, _agent: &str) -> Option<crate::chat::conversation::Answering> {
-    None
+  /// The rounds of the agent's that are being carried now, one to a lane, and whose words each answers. The route
+  /// naming the account an agent's verbs act as reads them to say whether the round is one person's own
+  /// (docs/api.md, 「Supervisors」).
+  fn answering(&self, _agent: &str) -> Vec<crate::chat::conversation::Answering> {
+    Vec::new()
+  }
+
+  /// The people's messages held by the agent's round that answers in `room`; none where no such round is carried.
+  fn heard(
+    &self,
+    _agent: &str,
+    _session: Option<&str>,
+    _room: i64,
+  ) -> Vec<crate::chat::conversation::HeardMessage> {
+    Vec::new()
   }
 
   /// Whether a lane of a room's own program carries a round of the agent now: a program apart from the one in its
@@ -394,8 +427,21 @@ pub trait Runner: Send + Sync {
   /// Whether a quiet round of the agent's is working in the room now: no room's words opened it and it holds only
   /// agent-only rows, so no send of the agent's into the room is carried (docs/bmo-window.md, 「Quiet
   /// instruction」); none is where no conversations stand.
-  fn in_quiet_round(&self, _agent: &str, _chat_id: i64) -> bool {
+  fn in_quiet_round(&self, _agent: &str, _session: Option<&str>, _chat_id: i64) -> bool {
     false
+  }
+
+  /// The words people said in `chat_id` that the program of the agent's round working in `round_chat` has not
+  /// read, oldest first, which a send of the round into the room is held for; none where it may go, and none where
+  /// no conversations stand.
+  fn unread_words<'a>(
+    &'a self,
+    _agent: &'a str,
+    _session: Option<&'a str>,
+    _round_chat: i64,
+    _chat_id: i64,
+  ) -> BoxFuture<'a, Vec<Inbound>> {
+    Box::pin(async { Vec::new() })
   }
 
   /// The agent's own round puts words into a room it answers: the room's gates, the send on the road the round
@@ -406,39 +452,12 @@ pub trait Runner: Send + Sync {
   fn say<'a>(
     &'a self,
     _agent: &'a str,
+    _session: Option<&'a str>,
     _round_chat: i64,
     _chat_id: i64,
     _said: crate::chat::conversation::Saying,
   ) -> BoxFuture<'a, Result<crate::chat::conversation::Sent, String>> {
     Box::pin(async { Err("no conversations stand to say anything".to_owned()) })
-  }
-}
-
-/// The conversations where none stand: no round is taken.
-pub struct NoRunner;
-
-impl Runner for NoRunner {
-  fn hand<'a>(
-    &'a self,
-    _agent: &'a str,
-    _files: &'a [Inbound],
-    message: &'a Inbound,
-    _room: Room,
-    _opens_window: bool,
-    _window_only: bool,
-  ) -> BoxFuture<'a, bool> {
-    Box::pin(async {
-      eprintln!(
-        "chat {}: no conversations stand to take message {}",
-        message.chat_id, message.message_id
-      );
-
-      false
-    })
-  }
-
-  fn forget(&self, _chat_id: i64) -> BoxFuture<'_, ()> {
-    Box::pin(async {})
   }
 }
 
@@ -474,7 +493,7 @@ pub struct Units {
   pub voice: Option<Arc<dyn VoiceEngine>>,
   /// The listening tool, where the tool host stands: a deployment without it hears no voice note.
   pub hearing: Option<Arc<dyn Hearing>>,
-  /// The brain, where the deployment names it: a deployment without it tells no round of a due consolidation and
+  /// The brain, where the deployment names it: a deployment without it
   /// reports no fold.
   pub brain: Option<Arc<dyn BrainUnit>>,
   /// The units declared holders of rows naming a room, each asked at the address its declaration names.
@@ -510,6 +529,8 @@ pub struct Receiver {
   typing: Arc<OnceLock<Arc<dyn Typing>>>,
   touching: Arc<OnceLock<Arc<dyn Touching>>>,
   place: Arc<OnceLock<Arc<str>>>,
+  // This server's part among the servers of a federated room, where it has an address for them.
+  federation: Option<Arc<crate::federation::Federation>>,
   // The rooms this receiver has launched for and the moment the last first launch was given, by which a room's
   // first launch is spaced from another room's (docs/bmo-window.md, 「Quiet instruction」).
   launches: Arc<tokio::sync::Mutex<Launches>>,
@@ -519,12 +540,16 @@ pub struct Receiver {
   // How many replacements and handoffs of each agent's session have ended since the service stood, by which a
   // round tells that its session was replaced while it went.
   handovers: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+  // The output languages last read of each agent, held to while the agency answers nothing.
+  output_languages: Arc<std::sync::Mutex<std::collections::HashMap<String, OutputLanguages>>>,
   // How many rounds of each agent wait on the agency now, their send gone out and not ended or refused and waited
   // out: a handoff the agency asks from such a send never waits for that round (docs/unified-bmo.md,
   // 「Replacing the session」).
   at_agency: Arc<tokio::sync::watch::Sender<std::collections::HashMap<String, usize>>>,
   // The agents whose handoff send waits on the agency now, counted as `at_agency` is.
   handing_at_agency: Arc<tokio::sync::watch::Sender<std::collections::HashMap<String, usize>>>,
+  // The console messages' sends under way, which a stopping service waits for.
+  sends: resends::InFlight,
   // Whether the service was told to stop: a request that waits without a bound ends on it.
   stop: Arc<tokio::sync::watch::Sender<bool>>,
   // Whether the agent's session writes the situation notes it owes, at a handoff and a keepalive touch, and a
@@ -535,8 +560,15 @@ pub struct Receiver {
   // message sent unchecked.
   // How long a round waits between two tries to re-attach to a cut round while the agency answers nothing.
   re_attach_pace: Duration,
+  // How long one call to the agency made while a send is followed is waited on.
+  answer_within: Duration,
+  // How often a carried send's run is read by the stall watch, and how long it may read as over.
+  stall_watch: (Duration, Duration),
   // How long a round waits between two tries to put its message into its room.
   send_again_pace: Duration,
+  // How long a line handed over waits for the number of a send on its way, and between two looks.
+  echo_wait: Duration,
+  echo_pause: Duration,
   // How long the receiver waits before asking the voice engine again to stop its briefings, once a stop failed.
   voice_stop_pace: Duration,
   // How long a lane waits, after a counted failure leaves a room's words waiting with no row to open their next
@@ -545,7 +577,17 @@ pub struct Receiver {
   // Who is writing in a room now and who is reachable now, held in memory alone (docs/receiver.md, 「Typing and
   // presence」).
   present: crate::presence::Present,
+  // The sends under way by lane, told to the rooms their supervisors answer (docs/receiver.md, 「The event
+  // stream」), and the clocks that telling goes by.
+  loops: Arc<crate::chat::loops::Loops>,
+  loop_pace: LoopPace,
   moves: Arc<crate::room_moves::Moves>,
+  live_talks: crate::chat::live::Talks,
+  // The talks answered apart, and how long one is held for a reconnect and may hear nothing.
+  talk_lanes: crate::chat::talk_lane::Lanes,
+  talk_pace: (Duration, Duration),
+  note_wait: Duration,
+  live_voices: crate::chat::voices::Voices,
 }
 
 // The infrastructure room the configuration names: the board for the machines, which hears none of the agent's own
@@ -581,6 +623,46 @@ crate::room_holding!(RoomHolding::Refuses {
   refuses: own_room_refusal,
 });
 
+// A room a unit holds, which that unit alone removes.
+fn held_room_refusal<'a>(facing: &'a Facing<'a>) -> Says<'a, RoomRemovalRefusal> {
+  Box::pin(async move {
+    Ok(
+      crate::roads::held::holder(facing.receiver.db(), facing.room)
+        .await?
+        .map(|_| RoomRemovalRefusal::HeldRoom),
+    )
+  })
+}
+
+crate::room_holding!(RoomHolding::Refuses {
+  what: "a room a unit holds",
+  refuses: held_room_refusal,
+});
+
+/// The clocks of the loops told to the rooms: the least gap between two tellings of a loop that moves, how often a
+/// typed line is looked for, and how long its first sight is waited for.
+#[derive(Clone, Copy, Debug)]
+pub struct LoopPace {
+  pub told_gap: Duration,
+  /// How often a handoff's send is looked at for what its run does.
+  pub look: Duration,
+  pub typed_poll: Duration,
+  pub typed_wait: Duration,
+}
+
+impl Default for LoopPace {
+  fn default() -> Self {
+    let loops = &receiver_policy::chat_round::CHAT_ROUND.loops;
+
+    Self {
+      told_gap: Duration::from_millis(loops.told_gap_ms),
+      look: Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.pushing.look_ms),
+      typed_poll: Duration::from_millis(loops.typed_poll_ms.max(1)),
+      typed_wait: Duration::from_millis(loops.typed_wait_ms),
+    }
+  }
+}
+
 /// The mark of a round waiting on the agency, taken away as it is dropped.
 pub struct AtAgency {
   waiting: Arc<tokio::sync::watch::Sender<std::collections::HashMap<String, usize>>>,
@@ -614,6 +696,8 @@ impl Receiver {
     let leaders = Self::leaders(&db, &units, Duration::from_secs(KEPT.agents_seconds));
     let listings = Arc::new(crate::listings::Listings::new(db.clone()));
 
+    let sends = resends::InFlight::default();
+
     Self {
       speech: Speech::new(
         db.clone(),
@@ -621,6 +705,8 @@ impl Receiver {
         default_answerer.clone(),
         units.clone(),
         news.clone(),
+        data_root.clone(),
+        sends.clone(),
       ),
       db,
       data_root,
@@ -639,15 +725,29 @@ impl Receiver {
       typing: Arc::default(),
       touching: Arc::default(),
       place: Arc::default(),
+      federation: None,
       launches: Arc::default(),
       replacing: Arc::default(),
       handovers: Arc::default(),
+      output_languages: Arc::default(),
       at_agency: Arc::new(tokio::sync::watch::channel(Default::default()).0),
       handing_at_agency: Arc::new(tokio::sync::watch::channel(Default::default()).0),
+      sends,
       stop: Arc::new(tokio::sync::watch::channel(false).0),
       situation_updates: true,
       re_attach_pace: Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.attach.pace_ms.max(1)),
+      answer_within: Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.attach.answer_ms),
+      stall_watch: (
+        Duration::from_secs(
+          receiver_policy::chat_round::CHAT_ROUND.conversation.stalled_look_seconds.max(1),
+        ),
+        Duration::from_secs(
+          receiver_policy::chat_round::CHAT_ROUND.conversation.stalled_seconds.max(0) as u64
+        ),
+      ),
       send_again_pace: Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.send.gap_ms.max(1)),
+      echo_wait: Duration::from_millis(receiver_policy::roads::ROADS.echo.wait_ms),
+      echo_pause: Duration::from_millis(receiver_policy::roads::ROADS.echo.pause_ms.max(1)),
       voice_stop_pace: Duration::from_millis(
         receiver_policy::voice_briefing::VOICE_BRIEFING.stop_again_ms.max(1),
       ),
@@ -658,7 +758,17 @@ impl Receiver {
         Duration::from_secs(KEPT.link_seconds),
         Duration::from_secs(receiver_policy::presence::PRESENCE.provider_look_seconds),
       ),
+      loops: Arc::default(),
+      loop_pace: LoopPace::default(),
       moves: Arc::default(),
+      live_talks: Default::default(),
+      talk_lanes: Default::default(),
+      note_wait: Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.situation.renew_wait_ms),
+      talk_pace: (
+        Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.live_lane.grace_ms),
+        Duration::from_millis(receiver_policy::chat_round::CHAT_ROUND.live_lane.idle_ms),
+      ),
+      live_voices: Default::default(),
     }
   }
 
@@ -692,6 +802,16 @@ impl Receiver {
     self.stop.send_replace(true);
   }
 
+  /// Whether the service was told to stop.
+  pub fn stopping(&self) -> bool {
+    *self.stop.borrow()
+  }
+
+  /// The console messages' sends under way.
+  pub fn sends(&self) -> &resends::InFlight {
+    &self.sends
+  }
+
   /// Ends once the service is told to stop; never where it is not.
   pub async fn stopped(&self) {
     let mut told = self.stop.subscribe();
@@ -699,6 +819,20 @@ impl Receiver {
     if told.wait_for(|told| *told).await.is_err() {
       std::future::pending::<()>().await;
     }
+  }
+
+  /// The agent's output languages as last read.
+  pub fn kept_output_languages(&self, agent: &str) -> Option<OutputLanguages> {
+    let kept = self.output_languages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    kept.get(agent).copied()
+  }
+
+  /// The agent's output languages kept as just read.
+  pub fn keep_output_languages(&self, agent: &str, languages: OutputLanguages) {
+    let mut kept = self.output_languages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    kept.insert(agent.to_owned(), languages);
   }
 
   /// The holder of the agent's round marked as waiting on the agency, until the mark is dropped.
@@ -709,6 +843,11 @@ impl Receiver {
       waiting: self.at_agency.clone(),
       agent: agent.to_owned(),
     }
+  }
+
+  /// How many holders of the agent's round wait on the agency now.
+  pub fn at_agency_count(&self, agent: &str) -> usize {
+    self.at_agency.borrow().get(agent).copied().unwrap_or_default()
   }
 
   /// The agent's handoff send marked as waiting on the agency, until the mark is dropped.
@@ -776,6 +915,21 @@ impl Receiver {
     self
   }
 
+  /// The same receiver, reaching and answering other servers as `federation` sets out.
+  pub fn in_federation(mut self, federation: crate::federation::Federation) -> Self {
+    let federation = Arc::new(federation);
+    self.units.roads.with_federation(Arc::new(crate::federation::outgoing::Outgoing {
+      db: self.db.clone(),
+      federation: federation.clone(),
+    }));
+    self.federation = Some(federation);
+    self
+  }
+
+  pub fn federation(&self) -> Option<&Arc<crate::federation::Federation>> {
+    self.federation.as_ref()
+  }
+
   /// How the receiver judges permissions.
   pub fn platform_mode(&self) -> crate::platform_mode::PlatformMode {
     self.platform_mode
@@ -803,6 +957,30 @@ impl Receiver {
     self.re_attach_pace
   }
 
+  /// The same receiver, waiting `bound` for the agency to answer a call made while a send is followed rather than
+  /// the policy's.
+  pub fn answering_within(mut self, bound: Duration) -> Self {
+    self.answer_within = bound;
+    self
+  }
+
+  /// How long a call to the agency made while a send is followed is waited on.
+  pub fn answer_within(&self) -> Duration {
+    self.answer_within
+  }
+
+  /// The same receiver, reading a carried send's run every `look` and cutting a round whose run has read as over
+  /// for `span`, rather than at the policy's.
+  pub fn watching_stalls(mut self, look: Duration, span: Duration) -> Self {
+    self.stall_watch = (look.max(Duration::from_millis(1)), span);
+    self
+  }
+
+  /// How often a carried send's run is read by the stall watch, and how long it may read as over.
+  pub fn stall_watch(&self) -> (Duration, Duration) {
+    self.stall_watch
+  }
+
   /// The same receiver, waiting `pace` between two tries to put a round's message into its room rather than the
   /// policy's.
   pub fn sending_again_every(mut self, pace: Duration) -> Self {
@@ -815,11 +993,55 @@ impl Receiver {
     self.send_again_pace
   }
 
+  /// The same receiver, waiting `wait` for the number of a send on its way rather than the policy's.
+  pub fn waiting_for_echoes(mut self, wait: Duration) -> Self {
+    self.echo_wait = wait;
+    self
+  }
+
+  /// How long a line handed over waits for the number of a send on its way.
+  pub fn echo_wait(&self) -> Duration {
+    self.echo_wait
+  }
+
+  /// The wait between two looks for that number.
+  pub fn echo_pause(&self) -> Duration {
+    self.echo_pause
+  }
+
   /// The same receiver, waiting `pace` before a lane opens itself the next round of a room whose waiting words
   /// no row would open, rather than the policy's repeat window.
   pub fn reopening_after(mut self, pace: Duration) -> Self {
     self.reopen_wait = pace;
     self
+  }
+
+  /// The same receiver, holding a talk its web let go for `grace` and one that hears nothing for `idle` rather than
+  /// the policy's.
+  pub fn keeping_talks_for(mut self, grace: Duration, idle: Duration) -> Self {
+    self.talk_pace = (grace, idle);
+    self
+  }
+
+  /// The same receiver, renewing a room's note for live talks `wait` after a round rather than the policy's.
+  pub fn renewing_notes_after(mut self, wait: Duration) -> Self {
+    self.note_wait = wait;
+    self
+  }
+
+  /// How long after a round a room's note for live talks is renewed, so rounds close together share one note.
+  pub fn note_wait(&self) -> Duration {
+    self.note_wait
+  }
+
+  /// How long a live talk answered apart is held for a reconnect, and how long it may hear nothing.
+  pub fn talk_pace(&self) -> (Duration, Duration) {
+    self.talk_pace
+  }
+
+  /// The live talks answered apart.
+  pub fn talk_lanes(&self) -> &crate::chat::talk_lane::Lanes {
+    &self.talk_lanes
   }
 
   /// How long a lane waits, after a counted failure leaves a room's words waiting with no row to open their next
@@ -846,6 +1068,21 @@ impl Receiver {
   pub fn looking_at_providers_every(mut self, look: Duration, link_span: Duration) -> Self {
     self.present = crate::presence::Present::new(link_span, look);
     self
+  }
+
+  /// The same receiver, telling its loops and watching a typed line by `pace` rather than the policy's.
+  pub fn pacing_loops(mut self, pace: LoopPace) -> Self {
+    self.loop_pace = pace;
+    self
+  }
+
+  pub fn loop_pace(&self) -> LoopPace {
+    self.loop_pace
+  }
+
+  /// The sends under way by lane, as the rooms are told of them.
+  pub fn loops(&self) -> &Arc<crate::chat::loops::Loops> {
+    &self.loops
   }
 
   /// Who is writing in a room now and who is reachable now.
@@ -897,6 +1134,8 @@ impl Receiver {
       self.default_answerer.clone(),
       self.units.clone(),
       news.clone(),
+      self.data_root.clone(),
+      self.sends.clone(),
     );
     self.news = news;
     self
@@ -1079,6 +1318,16 @@ impl Receiver {
   /// The lines the receiver says itself in a room.
   pub fn speech(&self) -> &Speech {
     &self.speech
+  }
+
+  /// What the voices of the latest live talks said to their agents.
+  pub fn live_voices(&self) -> &crate::chat::voices::Voices {
+    &self.live_voices
+  }
+
+  /// The live talks held open.
+  pub fn live_talks(&self) -> &crate::chat::live::Talks {
+    &self.live_talks
   }
 
   /// Where the receiver's news is heard.

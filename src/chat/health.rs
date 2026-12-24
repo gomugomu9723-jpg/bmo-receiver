@@ -1,8 +1,8 @@
-//! The health of the rooms' sessions as the conversations read it (docs/voiced-notices.md, 「A broken run」;
-//! docs/bmo-window.md, 「What stands in the window」): whether a room has fallen silent, and the failure order a
-//! broken run of the agent's own raises as a quiet instruction row — looked over on the health policy's minute,
-//! with the service's own line as the last resort where no session answers the order. A round that stopped,
-//! failed or ended with nothing said sends no line to its room.
+//! The health of the rooms' sessions as the conversations read it (docs/voiced-notices.md, 「What each path
+//! says」; docs/bmo-window.md, 「The shape」): whether a room has fallen silent, and the failure order a
+//! broken run of the agent's own raises as a quiet instruction row — looked over on the health policy's
+//! minute, with the service's own line as the last resort where no session answers the order. A round that
+//! stopped, failed or ended with nothing said sends no line to its room.
 
 use receiver_codes::FixedLine;
 use receiver_policy::chat_health::CHAT_HEALTH;
@@ -103,6 +103,8 @@ pub async fn raise_order(
     via: None,
     run_id: None,
     publisher: None,
+    once: false,
+    lane: Default::default(),
   };
 
   queue_row(receiver.db(), answerer, room, &text, &row).await.map(drop)
@@ -117,15 +119,16 @@ pub async fn continue_cut(
   agent: &str,
   chat_id: i64,
   by: CutBy,
+  why: &str,
   at_ms: i64,
 ) -> Result<i64, Fault> {
   let cut = &CHAT_ROUND.cut;
   let at = super::shape::clock(at_ms);
   let cause = match by {
-    CutBy::Agency => &cut.agency,
-    CutBy::Rest => &cut.rest,
+    CutBy::Agency => why.split_whitespace().collect::<Vec<_>>().join(" "),
+    CutBy::Rest => cut.rest.clone(),
   };
-  let text = fill_marks(&cut.line, &[("at", &at), ("cause", cause)]);
+  let text = fill_marks(&cut.line, &[("at", &at), ("cause", &cause)]);
   let row = Queued {
     kind: Some(CUT_KIND),
     events: vec![],
@@ -139,6 +142,8 @@ pub async fn continue_cut(
     via: None,
     run_id: None,
     publisher: Some(&cut.tag),
+    once: false,
+    lane: Default::default(),
   };
 
   queue_row(receiver.db(), agent, chat_id, &text, &row).await
@@ -179,7 +184,7 @@ impl crate::chat::conversation::Health for RoomHealth {
 
       // A cut send is no broken run: its round is continued, never ordered.
       if let Failure::Cut { by, .. } = failure {
-        if let Err(why) = continue_cut(receiver, agent, chat_id, *by, now_ms()).await {
+        if let Err(why) = continue_cut(receiver, agent, chat_id, *by, &failure.said(), now_ms()).await {
           eprintln!("chat {chat_id}: the continuation of {agent}'s cut round: {}", why.detail);
         }
 
@@ -201,13 +206,6 @@ impl crate::chat::conversation::Health for RoomHealth {
         eprintln!("chat {chat_id}: the failure order: {}", why.detail);
       }
     })
-  }
-
-  /// The rows just written are the room's next round's: the pass is handed to it now.
-  fn orders(&self, receiver: &Receiver) {
-    if let Some(pass) = receiver.pass() {
-      pass.kick();
-    }
   }
 }
 

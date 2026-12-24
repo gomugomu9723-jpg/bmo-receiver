@@ -3,12 +3,14 @@
 //! schema in rooms of their own, reaching the agency's registrations, bmo-job's questions and the web unit's
 //! account model through their stand-ins.
 
+mod bound;
 mod question;
 mod sent_lines;
 
 use std::sync::Arc;
 
 use bmo_chat_client::MessageFile;
+use bmo_receiver::answer_watches::{self, Opening};
 use bmo_receiver::chat::health;
 use bmo_receiver::data_root::DataRoot;
 use bmo_receiver::receiver::rows;
@@ -21,6 +23,7 @@ use receiver_ports::web::UserNode;
 use serde_json::json;
 
 use crate::integration::common::Scratch;
+use crate::integration::common::helpers::{agent_room as room, inbound, screen_picture as picture};
 
 // The reading every test below asks a room's answerers for: what a message weighs.
 const WAKE: bmo_receiver::listings::Asked = bmo_receiver::listings::Asked::Wake;
@@ -34,43 +37,11 @@ const AGENT_NUMBER: i64 = 7;
 /// A person of a group room who is not the owner.
 const MEMBER: i64 = 4242;
 
-fn room() -> Room {
-  Room {
-    identity: Some(AGENT_NUMBER),
-    private_to: None,
-    sealed: false,
-  }
-}
-
 fn owners_room() -> Room {
   Room {
     identity: Some(AGENT_NUMBER),
     private_to: Some(OWNER),
     sealed: false,
-  }
-}
-
-fn inbound(chat_id: i64, message_id: i64, sender_id: i64, text: &str) -> Inbound {
-  Inbound {
-    chat_id,
-    message_id,
-    sender_id: Some(sender_id),
-    sender_name: "tester".into(),
-    sent_at: 1_760_000_000,
-    text: text.into(),
-    image_path: None,
-    image_state: None,
-    transcript: None,
-    voice_seconds: None,
-    voice_state: None,
-    reply_to_message_id: None,
-    quoted_passage: None,
-    via: "road-a".into(),
-    mode: Some("bot-account".into()),
-    via_reader: None,
-    agents_own: None,
-    reader_account: None,
-    album: None,
   }
 }
 
@@ -157,16 +128,6 @@ async fn sent_file(
   };
 
   standing.receiver.attachment(&message, &context, room, &[file]).await.unwrap();
-}
-
-fn picture() -> MessageFile {
-  MessageFile {
-    id: "1".into(),
-    name: "screen.jpg".into(),
-    mime: "image/jpeg".into(),
-    bytes: vec![0xff, 0xd8].into(),
-    kind: None,
-  }
 }
 
 fn document() -> MessageFile {
@@ -760,6 +721,7 @@ fn a_send_goes_out_in_the_account_of_the_leader_it_speaks_as_or_of_the_one_leade
     window_seconds: None,
     owner_account: account,
     owner_unit: None,
+    bound_room: None,
     default_answerer: false,
   };
   let two = [named("agent-a", Some(77)), named("agent-b", Some(79)), named("agent-c", None)];
@@ -850,6 +812,64 @@ async fn the_chat_agents_own_words_filed_in_a_room_wake_nobody_and_a_later_word_
 
   assert_eq!(woken.len(), 1);
   assert_eq!(woken[0].message_id, 2);
+}
+
+#[tokio::test]
+async fn an_answer_watch_wakes_its_agent_on_the_watched_senders_lines_alone_until_it_is_closed() {
+  let (scratch, _data, standing) = stood(&[-135]).await;
+  let watching = |person: &str| Opening {
+    agent: AGENT.into(),
+    chat_id: -135,
+    person: person.into(),
+    asked: "which day".into(),
+    awaited: "a day".into(),
+    why: "to book".into(),
+    then: "book it".into(),
+  };
+
+  named(&scratch, &[-135]).await;
+  standing
+    .agency
+    .registering([registration(AGENT, "Agent A", vec![ADDRESS], None)].to_vec());
+  everyone_heard(&scratch).await;
+
+  let member = answer_watches::open(scratch.db(), &watching(&MEMBER.to_string())).await.unwrap();
+  let other_agent = answer_watches::open(scratch.db(), &watching("88")).await.unwrap();
+  let message = |id, sender| inbound(-135, id, sender, "friday, I think");
+
+  standing.receiver.message(&message(1, 55), &Context::default(), room()).await.unwrap();
+  assert!(standing.taken.handed().is_empty(), "{:?}", standing.taken.handed());
+
+  standing
+    .receiver
+    .message(&message(2, MEMBER), &Context::default(), room())
+    .await
+    .unwrap();
+
+  scratch
+    .run(
+      r#"INSERT INTO "messages" ("chat_id", "message_id", "sender_id", "sender_name", "sent_at", "text", "via", "agent_name")
+         VALUES (-135, 3, 88, 'Agent B', 1760000001, 'saturday', 'road-a', 'agent-b')"#,
+      vec![],
+    )
+    .await;
+  standing.receiver.filed(-135, 3, "road-a", room()).await.unwrap();
+
+  let woken = standing.taken.handed();
+
+  assert_eq!(woken.iter().map(|one| one.message_id).collect::<Vec<_>>(), [2, 3]);
+  assert!(woken.iter().all(|one| one.agent == AGENT && !one.opens_window), "{woken:?}");
+
+  for id in [member, other_agent] {
+    assert!(answer_watches::close(scratch.db(), AGENT, id).await.unwrap());
+  }
+  standing
+    .receiver
+    .message(&message(4, MEMBER), &Context::default(), room())
+    .await
+    .unwrap();
+
+  assert_eq!(standing.taken.handed().len(), 2);
 }
 
 #[tokio::test]
@@ -1029,42 +1049,6 @@ async fn the_rest_silences_a_room_only_for_an_agent_whose_own_road_it_closes() {
 }
 
 #[tokio::test]
-async fn a_chat_service_member_with_an_account_calls_their_own_supervisor_into_a_group_room_by_name() {
-  let (scratch, _data, standing) = stood(&[-161]).await;
-  let member = 9411;
-
-  standing.web.linking(member, "81".to_owned());
-
-  let mut own = registration("agent-c", "Agent C", vec!["agent-c"], None);
-  own.row.insert("ownerAccount".to_owned(), json!(81));
-  standing
-    .agency
-    .registering(vec![registration(AGENT, "Agent A", vec![ADDRESS], None), own]);
-  everyone_heard(&scratch).await;
-
-  // Words the chat service carrying the room handed over are a member's: the call reaches the member's own
-  // supervisor with no grant, though the room names the default answerer alone.
-  standing
-    .receiver
-    .message(&inbound(-161, 1, member, "agent-c, sum this up"), &Context::default(), room())
-    .await
-    .unwrap();
-
-  let woken = standing.taken.handed();
-
-  assert_eq!(woken.len(), 1, "{woken:?}");
-  assert_eq!(woken[0].message_id, 1);
-
-  // A word that does not name it wakes it not.
-  standing
-    .receiver
-    .message(&inbound(-161, 2, member, "thanks all"), &Context::default(), room())
-    .await
-    .unwrap();
-  assert_eq!(standing.taken.handed().len(), 1);
-}
-
-#[tokio::test]
 async fn one_who_is_no_member_of_the_room_calls_no_supervisor_into_it() {
   let (scratch, _data, standing) = stood(&[-163]).await;
   let outsider = 9413;
@@ -1123,7 +1107,15 @@ async fn a_room_keeps_membership_as_the_call_right_though_it_names_supervisors()
   let woken = standing.taken.handed();
 
   assert_eq!(woken.len(), 1, "{woken:?}");
-  assert_eq!(woken[0].agent, "agent-c");
+  assert_eq!((woken[0].agent.as_str(), woken[0].message_id), ("agent-c", 1));
+
+  // A word that does not name it wakes it not.
+  standing
+    .receiver
+    .message(&inbound(-166, 2, member, "thanks all"), &Context::default(), room())
+    .await
+    .unwrap();
+  assert_eq!(standing.taken.handed().len(), 1);
 }
 
 // A supervisor with no account of its own in a room answers only in the owner's account, so where the room's
@@ -1235,6 +1227,7 @@ fn a_supervisor_stands_in_a_room_where_one_of_its_accounts_on_that_service_is_a_
     window_seconds: None,
     owner_account: Some(77),
     owner_unit: None,
+    bound_room: None,
     default_answerer: false,
     name_tag: agents::default_name_tag("agent-b"),
     accounts: vec![("telegram".to_owned(), "1234567".to_owned()), ("discord".to_owned(), "99".to_owned())],

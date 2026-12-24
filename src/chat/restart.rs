@@ -1,8 +1,8 @@
-//! The restart as the process holding the conversations meets it (docs/voiced-notices.md, 「Deploy and restart」;
-//! docs/receiver.md): a rest lifted once its moment has passed, the words it held answered as a backlog and the
-//! owner told where it was a limit's rest; and, as the process starts, the owner's back notice
-//! with the deployment's purpose, then the words a restart left unread handed to the rooms where they wake the
-//! agent.
+//! The restart as the process holding the conversations meets it (docs/voiced-notices.md, 「What each path
+//! says」; docs/receiver.md): a rest lifted once its moment has passed, the words it held answered as a
+//! backlog and the owner told where it was a limit's rest; and, as the process starts, the owner's back
+//! notice with the deployment's purpose, then the words a restart left unread handed to the rooms where
+//! they wake the agent.
 
 use std::time::Duration;
 
@@ -65,11 +65,12 @@ async fn latest(db: &DatabaseConnection, chat_id: i64) -> Option<i64> {
     .and_then(|row| row.try_get::<i64>("", "message_id").ok())
 }
 
-/// A rest past its end lifted (docs/receiver.md, 「What it carries」): the owner told where it was a limit's rest
-/// and his private chat's rest switch is on — an outage's lifts in silence, since whether the service is back is
-/// known only when a run answers — and the moment the backlog that answers the words the rest held reaches back to
-/// answered: the earlier of the moment the rest first held a word and the backlog's own while. No room is read
-/// past those words. None where no rest lifted, or where words were held and the deployment still rests.
+/// A rest past its end lifted (docs/receiver.md, 「Where it stands」): the owner told where it was a limit's
+/// rest and his private chat's rest switch is on — an outage's lifts in silence, since whether the service
+/// is back is known only when a run answers — and the moment the backlog that answers the words the rest
+/// held reaches back to answered: the earlier of the moment the rest first held a word and the backlog's
+/// own while. No room is read past those words. None where no rest lifted, or where words were held and the
+/// deployment still rests.
 pub async fn lift_rest_if_due(receiver: &Receiver) -> Result<Option<i64>, Fault> {
   let passed = rest::clear_passed_rests(receiver).await;
   let kind = match passed {
@@ -109,7 +110,7 @@ pub async fn lift_rest_if_due(receiver: &Receiver) -> Result<Option<i64>, Fault>
       fact: said.fact.clone(),
       kind: Some(said.kind.clone()),
       events: vec![],
-      rides_ms: None,
+      rides: false,
     };
 
     told |= notices::queue_notice(receiver, room, &notice).await.is_ok();
@@ -138,8 +139,8 @@ pub fn backlog_since(held: Option<i64>, now: i64) -> i64 {
 }
 
 /// Why the process restarted, read once and spent: the reason a deployment recorded, else the receiver's own
-/// deployment record where it went live within the fresh window (docs/voiced-notices.md, 「Deploy and restart」);
-/// none where neither speaks for this start.
+/// deployment record where it went live within the fresh window (docs/voiced-notices.md, 「What each path
+/// says」); none where neither speaks for this start.
 pub async fn take_reason(db: &DatabaseConnection, own: Option<&Deployed>) -> Option<Value> {
   let raw = settings::get(db, REASON_KEY).await.ok().flatten();
 
@@ -226,7 +227,7 @@ pub fn back_notice(reason: Option<&Value>) -> Voiced {
       fact: said.fact.clone(),
       kind,
       events: vec![],
-      rides_ms: None,
+      rides: false,
     };
   };
   let said = &RESTART.deployed;
@@ -280,7 +281,7 @@ pub fn back_notice(reason: Option<&Value>) -> Voiced {
     fact: facts.join(&said.joiner),
     kind,
     events: vec![],
-    rides_ms: Some(RESTART.ride_minutes * 60_000),
+    rides: true,
   }
 }
 
@@ -332,8 +333,21 @@ async fn from_first_waking(
   room: Room,
   since: i64,
 ) -> Vec<Inbound> {
+  // A live talk's sound starts no round: what woke the room was answered as it came, or waits for a part.
+  let room_id = unread.first().map_or(0, |message| message.chat_id);
+  let sounds = match crate::chat::live::sound_lines(receiver.db(), room_id, unread).await {
+    Ok(sounds) => sounds,
+    Err(why) => {
+      eprintln!("restart: chat {room_id}'s sounds were not read, so its backlog waits: {}", why.detail);
+      return vec![];
+    }
+  };
+
   for (at, message) in unread.iter().enumerate() {
-    if message.sent_at >= since && wake::wakes(receiver, agent, message, room).await.unwrap_or(false) {
+    if !sounds.contains(&message.message_id)
+      && message.sent_at >= since
+      && wake::wakes(receiver, agent, message, room).await.unwrap_or(false)
+    {
       return unread[at..].to_vec();
     }
   }
@@ -398,7 +412,6 @@ pub async fn resume_backlog_since(receiver: &Receiver, runner: &Runner, since: i
     // number says nothing where a person's account carries the agent's lines too (docs/messages.md,
     // 「The archive」).
     let agents = rows::agent_message_ids(db, chat_id, &after).await.unwrap_or_default();
-
     for message in after {
       let sender = message.sender_id;
 

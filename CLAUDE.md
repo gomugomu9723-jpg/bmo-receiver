@@ -4,7 +4,7 @@ This repository is the chat receiver, `bmo-receiver`: what becomes of a message 
 it over. It owns the rooms and their messages, the rights and windows of each room, the envelope a round
 goes out in (the room's context, the round's scope, the queue and the quiet instructions), and the waking of the
 agents a room's words, a quiet instruction or a job's end calls for. It reaches every chat service through the
-base library `bmo-chat-client`, hands rounds' sends to the agency's sessions, sends the envelope to the gate, and is
+base library `bmo-chat-client`, hands rounds' sends to the agency's sessions, reads the gate's index and writes judgements to it, and is
 read by the brain, bmo-job and the console over HTTP. The tools bound to it, `send` and `wait`, are this
 repository's, under `tools/`, each with its `tool.toml`.
 
@@ -15,8 +15,8 @@ repository's, under `tools/`, each with its `tool.toml`.
 - **No `bmo-*` dependency but the base libraries** `bmo-app-transport`, `bmo-chat`, `bmo-chat-client`,
   `bmo-chain`, `bmo-secret-shapes` and `bmo-ui`. Another unit is reached through a port in this repository,
   over HTTP on the road the transport gives it; a
-  helper an old shared crate held is copied into a crate here. The testbed's `dependencies` check fails on any other `bmo-*` dependency, and
-  `tests/repository.rs` on the old shared crate names (`docs/checks.md`).
+  helper an old shared crate held is copied into a crate here. The testbed's `dependencies` check fails on any other `bmo-*` dependency
+  (`docs/checks.md`).
 - **A base never knows its consumers.** A port, a crate or a route supplies the mechanism and a safe
   default; no code here names the unit or agent that calls it, and nothing branches on a chat service's
   name: what differs between them is asked of what each declares.

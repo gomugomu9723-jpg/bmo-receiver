@@ -3,6 +3,7 @@
 
 use sea_orm::DatabaseConnection;
 
+use super::rows;
 use crate::{Fault, now_ms, one, run};
 
 /// The message's reactions as the platform shows them: each reactor listed takes their emoji, or none, and where the
@@ -14,13 +15,7 @@ pub async fn reactions(
   reactors: &[(String, Option<String>)],
   whole: bool,
 ) -> Result<bool, Fault> {
-  let stands = one(
-    db,
-    r#"SELECT 1 AS "one" FROM "messages" WHERE "chat_id" = $1 AND "message_id" = $2"#,
-    vec![chat_id.into(), message_id.into()],
-  )
-  .await?
-  .is_some();
+  let stands = rows::holds_message(db, chat_id, message_id).await?;
 
   if !stands {
     return Ok(false);
@@ -93,9 +88,10 @@ pub async fn deleted(
   Ok(marked)
 }
 
-/// How many people other than its sender have read a message, as the chat service `provider` tells it now: the
-/// newest count of that service stands over the one it told before (docs/messages.md, 「Read counts」). Whether the
-/// count changed; a message the room does not hold keeps nothing and reads as unchanged.
+/// How many people other than its sender have read a message, as `provider` tells it now — a chat service's key,
+/// or the record's own where the receiver marks the message of a room of one person and one supervisor read itself: the newest count of that
+/// teller stands over the one it told before (docs/messages.md, 「Read counts」). Whether the count changed; a
+/// message the room does not hold keeps nothing and reads as unchanged.
 pub async fn read_count(
   db: &DatabaseConnection,
   chat_id: i64,

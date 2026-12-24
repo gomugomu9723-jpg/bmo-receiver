@@ -1,7 +1,9 @@
 //! The voice engine's port against a stand-in of the engine's published routes (the voice's `docs/boundary-api.md`,
 //! 「Briefings」).
 
-use receiver_ports::voice::{Briefing, HttpVoice, NewBriefing, VoiceEngine};
+use receiver_ports::voice::{
+  Briefing, Conversion, HttpVoice, NewBriefing, NewConversion, Print, VoiceEngine,
+};
 use serde_json::json;
 
 use crate::stand_in::{StandIn, call};
@@ -36,6 +38,10 @@ async fn a_briefing_a_lines_lookup_and_a_stop_of_one_kind_go_out_as_the_engine_p
       plays: false,
       key: None,
       asked_by: "agent-a".to_owned(),
+      spoken: None,
+      language: None,
+      service: None,
+      service_account: None,
     })
     .await
     .unwrap();
@@ -46,6 +52,7 @@ async fn a_briefing_a_lines_lookup_and_a_stop_of_one_kind_go_out_as_the_engine_p
     kind: kind.to_owned(),
     state: state.to_owned(),
     synthesis_id: None,
+    text: None,
   };
 
   assert_eq!(
@@ -78,4 +85,119 @@ async fn a_briefing_a_lines_lookup_and_a_stop_of_one_kind_go_out_as_the_engine_p
     "the stop names its kind and no room, so it stops that kind in every room"
   );
   assert!(unit.calls().iter().all(|call| call.authorization.as_deref() == Some("Bearer t")));
+}
+
+#[tokio::test]
+async fn a_lines_spoken_words_are_put_to_the_engine_s_check_and_its_refusal_comes_back_with_its_code() {
+  let unit = StandIn::start().await;
+  let voice = HttpVoice::new(&unit.peer("t"));
+  let asked = NewConversion {
+    text: "The PR is merged.".to_owned(),
+    spoken: "The pee are is merged.".to_owned(),
+    language: None,
+  };
+
+  unit.answer(
+    "POST /spoken-conversions",
+    200,
+    json!({
+      "language": "en",
+      "converted": "The pee are is merged.",
+      "changed": [],
+      "left": [],
+      "found": null,
+      "spoken": "The pee are is merged.",
+    }),
+  );
+
+  assert_eq!(
+    voice.convert(&asked).await,
+    Ok(Conversion {
+      spoken: "The pee are is merged.".to_owned()
+    })
+  );
+
+  unit.answer(
+    "POST /spoken-conversions",
+    422,
+    json!({ "code": "unconverted-run", "error": "the spoken words hold a digit" }),
+  );
+
+  let refused = voice.convert(&asked).await.unwrap_err();
+
+  assert_eq!(refused.code(), Some("unconverted-run"));
+  assert_eq!(refused.status(), Some(422));
+  assert_eq!(
+    unit.took()[0],
+    call(
+      "POST /spoken-conversions",
+      "",
+      Some(json!({ "text": "The PR is merged.", "spoken": "The pee are is merged." }))
+    )
+  );
+}
+
+#[tokio::test]
+async fn a_learning_names_the_talk_and_utterances_with_a_consent_only_where_one_is_given() {
+  let unit = StandIn::start().await;
+  let voice = HttpVoice::new(&unit.peer("t"));
+
+  unit.answer(
+    "POST /voiceprints/sender:-92/learnings",
+    200,
+    json!({ "key": "sender:-92", "model": "m", "seconds": 4.5, "consentedAt": 1 }),
+  );
+
+  voice.learn("sender:-92", "-600-0", &[5, 7], Some("v1")).await.unwrap();
+  voice.learn("sender:-92", "-600-0", &[8], None).await.unwrap();
+
+  assert_eq!(
+    unit.took(),
+    [
+      call(
+        "POST /voiceprints/sender:-92/learnings",
+        "",
+        Some(json!({ "talk": "-600-0", "utterances": [5, 7], "consent": "v1" }))
+      ),
+      call(
+        "POST /voiceprints/sender:-92/learnings",
+        "",
+        Some(json!({ "talk": "-600-0", "utterances": [8] }))
+      ),
+    ]
+  );
+}
+
+#[tokio::test]
+async fn a_print_is_read_and_deleted_and_one_the_engine_keeps_none_of_is_no_failure() {
+  let unit = StandIn::start().await;
+  let voice = HttpVoice::new(&unit.peer("t"));
+
+  unit.answer(
+    "GET /voiceprints/3",
+    200,
+    json!({ "key": "3", "model": "m", "seconds": 4.5, "consentedAt": 7 }),
+  );
+  unit.answer_empty("DELETE /voiceprints/3", 204);
+
+  assert_eq!(
+    voice.print("3").await,
+    Ok(Some(Print {
+      seconds: 4.5,
+      consented_at: 7
+    }))
+  );
+  assert_eq!(voice.delete_print("3").await, Ok(()));
+
+  let gone = json!({ "code": "not-found", "error": "no voice print" });
+
+  unit.answer("GET /voiceprints/3", 404, gone.clone());
+  unit.answer("DELETE /voiceprints/3", 404, gone);
+
+  assert_eq!(voice.print("3").await, Ok(None));
+  assert_eq!(voice.delete_print("3").await, Ok(()));
+  assert_eq!(
+    unit.took()[..2],
+    [call("GET /voiceprints/3", "", None), call("DELETE /voiceprints/3", "", None)]
+  );
 }

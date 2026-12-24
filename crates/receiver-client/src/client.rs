@@ -356,6 +356,13 @@ impl ReceiverClient {
       .await
   }
 
+  /// `GET /rooms/{roomId}/message-hits`.
+  pub async fn message_hits(&self, room_id: i64, q: &str) -> Answer<MessageHits> {
+    self
+      .answered(self.get(&["rooms", &room_id.to_string(), "message-hits"], &[("q", q)]))
+      .await
+  }
+
   /// `GET /rooms/{roomId}/pictures`.
   pub async fn pictures(&self, room_id: i64, query: &PictureQuery) -> Answer<Pictures> {
     self.answered(self.get(&["rooms", &room_id.to_string(), "pictures"], query)).await
@@ -457,10 +464,29 @@ impl ReceiverClient {
       .await
   }
 
+  /// `PUT /rooms/{roomId}/supervisors/{supervisorName}/own-program`.
+  pub async fn set_supervisor_own_program(
+    &self,
+    room_id: i64,
+    supervisor_name: &str,
+    own: &OwnProgram,
+  ) -> Answer<SupervisorOwnProgram> {
+    let path = ["rooms", &room_id.to_string(), "supervisors", supervisor_name, "own-program"];
+
+    self.answered(self.send(Method::PUT, &path, own)).await
+  }
+
   /// `PUT /rooms/{roomId}/listed`.
   pub async fn set_listed(&self, room_id: i64, listed: &Listed) -> Answer<Listed> {
     self
       .answered(self.send(Method::PUT, &["rooms", &room_id.to_string(), "listed"], listed))
+      .await
+  }
+
+  /// `PUT /rooms/{roomId}/holder`.
+  pub async fn set_holder(&self, room_id: i64, holder: &Holder) -> Answer<Holder> {
+    self
+      .answered(self.send(Method::PUT, &["rooms", &room_id.to_string(), "holder"], holder))
       .await
   }
 
@@ -560,6 +586,20 @@ impl ReceiverClient {
     let path = ["rooms", &room_id.to_string(), "accounts", &account.to_string()];
 
     self.nothing(self.request(Method::DELETE, &path).query(&[("by", by.to_string())])).await
+  }
+
+  /// `GET /accounts/{account}/voices`.
+  pub async fn account_voices(&self, account: i64) -> Answer<AccountVoices> {
+    let asked = self.request(Method::GET, &["accounts", &account.to_string(), "voices"]);
+
+    self.answered(asked).await
+  }
+
+  /// `DELETE /accounts/{account}/voices/{key}`.
+  pub async fn delete_account_voice(&self, account: i64, key: &str) -> Answer<()> {
+    let path = ["accounts", &account.to_string(), "voices", key];
+
+    self.nothing(self.request(Method::DELETE, &path)).await
   }
 
   /// `GET /accounts/{account}/removal`, asked as the administrator `key` names.
@@ -834,10 +874,41 @@ impl ReceiverClient {
     self.answered(self.request(Method::GET, &["supervisors", name, "rooms"])).await
   }
 
+  /// `GET /supervisors/{supervisorName}/watches`: every room's, or one room's where one is named.
+  pub async fn answer_watches(&self, name: &str, chat: Option<i64>) -> Answer<Page<AnswerWatch>> {
+    let query: Vec<(&str, String)> = chat.map(|chat| ("chat", chat.to_string())).into_iter().collect();
+
+    self.answered(self.get(&["supervisors", name, "watches"], &query)).await
+  }
+
+  /// `POST /supervisors/{supervisorName}/watches`.
+  pub async fn open_answer_watch(&self, name: &str, watch: &AnswerWatchRequest) -> Answer<AnswerWatch> {
+    self.answered(self.send(Method::POST, &["supervisors", name, "watches"], watch)).await
+  }
+
+  /// `DELETE /supervisors/{supervisorName}/watches/{watchId}`.
+  pub async fn close_answer_watch(&self, name: &str, id: i64) -> Answer<AnswerWatchClosed> {
+    let id = id.to_string();
+
+    self
+      .answered(self.request(Method::DELETE, &["supervisors", name, "watches", &id]))
+      .await
+  }
+
   /// `GET /acting-account`: the named agent's own owner account; a call naming none is refused `no-agent`.
   pub async fn acting_account(&self, supervisor: Option<&str>) -> Answer<ActingAccount> {
     let query: Vec<(&str, String)> =
       supervisor.map(|name| ("supervisor", name.to_owned())).into_iter().collect();
+
+    self.answered(self.get(&["acting-account"], &query)).await
+  }
+
+  /// `GET /acting-account` for a call made from `room`: `personalRound` is judged by that room's rounds alone, and
+  /// with no room as [`Self::acting_account`] judges it.
+  pub async fn acting_account_in_room(&self, supervisor: &str, room: Option<i64>) -> Answer<ActingAccount> {
+    let mut query = vec![("supervisor", supervisor.to_owned())];
+
+    query.extend(room.map(|room| ("room", room.to_string())));
 
     self.answered(self.get(&["acting-account"], &query)).await
   }

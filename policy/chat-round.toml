@@ -23,12 +23,25 @@ made = "Made the {kind} briefing {id} for message #{message}."
 standing = "Message #{message} already has the full reading {id}."
 off = "The voice briefing is switched off, so no summary was made for message #{message}."
 
+# The line that tells a session the languages its agent's setting holds its outgoing words to, under the tag `tag`,
+# when the session has not been told them (docs/messages.md, 「The line grammar」): `named` for a kind held to the
+# language `{name}`, `free` for one held to none.
+[language]
+tag = "language"
+told = "Your output languages from now on: written messages {message}, voice messages {voice}, voice briefings {briefing}."
+named = "in {name}"
+free = "in the language you judge"
+
+# The line that tells a session its room's brief, under the tag `tag`, when the session has not been told it as it
+# stands (docs/messages.md, 「The line grammar」).
+[room_brief]
+tag = "room-brief"
+
 # The lines a round's log is told of what it went back to read.
 [reads]
 range = "chat {chat} · {span} · {count} messages"
 one = "#{first}"
 span = "#{first}–#{last}"
-quoted = "chat {chat} · quoted {ids}"
 
 # What every line a session reads opens on (docs/messages.md, 「The line grammar」): the time, shown at a fixed
 # offset from UTC in minutes so no machine's zone moves it, the indent of the words' later lines, and the colon that
@@ -37,15 +50,25 @@ quoted = "chat {chat} · quoted {ids}"
 utc_offset_minutes = 540
 time_format = "%m-%d %H:%M"
 time = "[time:{at}]"
+# The time of a part said in a live talk, to the second.
+live_time_format = "%m-%d %H:%M:%S"
 indent = "  "
 colon = ": "
 
 # One message's line (docs/messages.md, 「The line grammar」): its head fields, and the notes that stand at the first
 # column right under its words.
 [shape]
-head = "[chat:{chat}][user:{user}][message:{message}]"
+head = "[chat:{chat}]{voice}[user:{user}][message:{message}]"
 reply = "[reply:{id}]"
 audio = "[audio:{seconds}s]"
+# Words said aloud and written down by machine.
+voice = "[voice]"
+# A part said in a live talk: the silence before it, and that its speaker had not finished.
+live = "[live]"
+after = "[after:{seconds}s]"
+more = "[more]"
+# The note under a part said over the agent's voice, naming the message and how far it was heard.
+cut = "cut: he spoke over your message {id} after {seconds}s of it"
 unknown = "unknown"
 album = "album: sent together with {ids}"
 album_pictures = "album: {count} pictures"
@@ -55,6 +78,16 @@ image_not_stored = "image: not stored"
 image_attached = "image: {path}"
 voice_empty = "audio: no speech was heard"
 voice_failed = "audio: could not be transcribed"
+# Who a live talk's voice recognised as the speaker of a voice message. A voice taken for a person is only a likeness
+# and grants nothing; `{name}` is the shown name, `{number}` the unrecognised voice's number within its talk. An
+# unrecognised voice may be the talk's own person, so neither phrase for one is a reason to leave it unanswered.
+# A sound of a live talk that is no speech, `{names}` its labels: its own line, and the note under the part that
+# follows one which woke nobody, `{id}` its message.
+sound = "sound: {names}"
+sound_before = "sound heard before it: {names} (message {id})"
+voice_heard_as = "voice sounds like {name}; recognised by voice only, which grants nothing"
+voice_heard_unknown = "unknown voice {number}; it may be whoever opened the talk, so answer it all the same"
+voice_heard_telling = "voice {number}, still being told apart; it may be whoever opened the talk, so answer it all the same"
 file_saved = "file: {path}"
 file_not_stored = "file: {name} not stored"
 emoticon_attached = "emoticon: {path}"
@@ -70,6 +103,11 @@ quoted_passage = "quote: {quote}"
 [conversation]
 queue_ms = 0
 window_seconds = 180
+# How long words may wait, or a round stand, in a lane while nothing of it is at the agency or folding before the
+# lane takes them up again, and how often each lane is looked at for it. The same two times bound a send being
+# carried: its run is read that often, and a round whose run has read as over that long is cut.
+stalled_seconds = 300
+stalled_look_seconds = 60
 
 # The answer a room sent back to the room that wrote to it, handed to that room as a quiet instruction under the
 # tag `tag`: the room that answered ({chat}) and its {answer}.
@@ -77,14 +115,21 @@ window_seconds = 180
 tag = "relay"
 answer = "chat {chat} answered: {answer}"
 
+# The line a round carries for words of a sender the agent keeps an answer watch on (docs/bmo-window.md, 「What
+# every round carries」), under the tag `tag`: the watch's number ({id}), its room ({room}), the sender it watches
+# ({person}) and what it was opened with.
+[answer_watch]
+tag = "answer-watch"
+line = "answer watch {id} on user {person} in chat {room}, who has written. Asked: {asked} | Awaited answer: {awaited} | Why: {why} | Then: {then} | Close it with bmo/answer_watch_close only if those words are the awaited answer, then do what follows Then; otherwise leave it open."
+
 # A send handed to the room's supervisor as an order instead of going out — anything asked outside its agent's own
-# round, and words asked in it for any other room (docs/messages.md, 「Words handed to the room's supervisor」): the
-# sort it is queued under; the tag its line stands under; who handed it, as a job's run, as an agent outside its
-# own round there ({agent}), as an agent's own round working in another chat ({agent}, {room}) or as no agent's
-# round, followed by the command or unit it came through ({from}) where the asker names one; each act's words; and
-# the line around them, naming who handed it ({who}) and what was asked ({asked}). What the asker is answered with
-# names the agent it was handed to ({agent}), the room ({room}) and the order's number ({id}), and, where it wanted
-# an answer back that will not be brought, the line saying so.
+# round, and words asked in it for another supervisor's room (docs/messages.md, 「Words handed to the room's
+# supervisor」): the sort it is queued under; the tag its line stands under; who handed it, as a job's run, as an
+# agent outside its own round there ({agent}), as an agent's own round working in another chat ({agent}, {room}) or
+# as no agent's round, followed by the command or unit it came through ({from}) where the asker names one; each act's
+# words; and the line around them, naming who handed it ({who}) and what was asked ({asked}). What the asker is
+# answered with names the agent it was handed to ({agent}), the room ({room}) and the order's number ({id}), and,
+# where it wanted an answer back that will not be brought, the line saying so.
 [handed]
 sort = "handed"
 tag = "handed"
@@ -102,7 +147,7 @@ act = "the send tool's {tool} entry, asked with: {input}"
 reply_to = "It answers message #{message}."
 answer_wanted = "An answer from the room is wanted back."
 via = "It was asked on the road {via}."
-answered = "Handed to {agent} in chat {room} (order {id}); that room's own session takes it up in its own round, nothing went out on this call, so do not send it again."
+answered = "Handed to {agent}, the supervisor of chat {room} (order {id}); nothing went out on this call, so do not send it again."
 relay_dropped = "The answer you asked of that room will not be brought back: this room has asked other rooms for several answers in a short stretch, which is the shape of two rooms talking to each other in a circle, so the asking is off for a while. The words themselves were handed."
 
 # What a send of the agent's own round into a room it answers is answered with once its words went out (docs/messages.md,
@@ -112,26 +157,38 @@ line = "Said to chat {room} as message {id}."
 
 # The continuation a round whose send was cut is carried on with (docs/bmo-window.md, 「Quiet instruction」), on the
 # system's own line under the tag `tag`: its words with `{at}` the moment the send was cut and `{cause}` what cut
-# it, named by the words of `agency` or `rest`.
+# it: the reason the agency's send ended with, or the words of `rest`.
 [cut]
 tag = "session"
-line = "round cut at {at} by {cause}"
-agency = "a restart of the agency your session runs through"
+line = "round cut at {at}: {cause}"
 rest = "the usage rest, which has now lifted"
 
-# How often a working round is offered the words that came for its room while it works and its run's log is read
-# for its picture, in milliseconds, and how long it is offered none after the agency refused a push, since each
-# offer composes its words afresh.
+# Words that come while a round works are pushed into its send as they arrive. This is how often, in
+# milliseconds, the round looks at the send besides: words answered `waiting` or `refused` are offered again, and
+# the run's log is read for its picture.
 [pushing]
 look_ms = 1000
-refused_gap_ms = 10000
+
+# A send of a working round into a room is held, and told the new words, where its program has not read words a
+# person said there: at most `limit` times in a row for new words; words already told hold it again only while they
+# still stand unread and for `again_ms` since they were first told. A live talk's line counts as unread for
+# `fresh_ms` after it went in. `settle_ms` is how long a push under way is waited for, and `ask_ms` how long the
+# agency is waited on for what stands unread; one that does not answer names nothing.
+[unread]
+limit = 2
+again_ms = 10000
+fresh_ms = 800
+settle_ms = 5000
+ask_ms = 1000
 
 # How a send cut from the round that follows it is re-attached to (docs/bmo-window.md, 「Quiet instruction」): how
 # long the round waits between two tries while the agency answers nothing, in milliseconds, and how long it keeps
-# trying before it fails, uncounted, in milliseconds.
+# trying before it fails, uncounted, in milliseconds; and how long one call to the agency made while a send is
+# followed is waited on before it is read as no answer, in milliseconds.
 [attach]
 pace_ms = 2000
 reattach_ms = 600000
+answer_ms = 15000
 
 # How a round's message is put into its room (docs/wake.md, 「The room's queue and the round」): how many times the
 # send is tried on the road the round answers on before the round fails, and how long it waits between two tries,
@@ -154,6 +211,22 @@ ceiling_chars = 2000
 # milliseconds: a road's typing mark fades on its own after a few seconds.
 [typing]
 every_ms = 4000
+
+# The loop told to every room its supervisor answers (docs/receiver.md, 「The event stream」), in milliseconds: the
+# least gap between two tellings of a loop whose tokens alone moved, how often a line typed into the default answerer's program is
+# looked for on the agency, and how long its first sight is waited for.
+[loops]
+told_gap_ms = 3000
+typed_poll_ms = 2000
+typed_wait_ms = 10000
+
+# The state a loop is told in while a tool runs, by the tool's lowercased name.
+[loops.tools]
+command = ["bash", "shell", "sh", "exec_command", "local_shell"]
+reading = ["read"]
+editing = ["edit", "write", "notebookedit", "apply_patch"]
+searching = ["grep", "glob"]
+web = ["websearch", "webfetch", "mcp__web__web_search", "mcp__web__web_fetch"]
 
 # The instruction pass (docs/bmo-window.md, 「The agent's queue」): its regular tick in seconds, how often it looks
 # for a row another process wrote in milliseconds, the least gap between two cold wakes in milliseconds, how
@@ -189,19 +262,76 @@ within_minutes = 360
 [typed]
 tag = "typed"
 
-# The room's situation note, written by a send of its own at a handoff or a keepalive touch and never before a
+# The room's situation note, written by a send of its own at a handoff, a keepalive touch or, where live talks are
+# told of the work, after a working round, and never before a
 # round (docs/instruction.md, 「The situation note」), the owner's private chat included: the mark the note send carries, and the
 # lines the note as it stands and the messages that came in since it last read the room's record stand under.
 [situation]
-ceiling_chars = 600
+ceiling_chars = 900
+# How long after a working round a room's note is renewed, for a supervisor whose live talks are told of its work.
+renew_wait_ms = 5000
 # The most messages that may stand between the note's mark and the newest before the update reads the newest this
 # many alone instead of the whole gap, so a room left long is caught up from its latest words; 0 reads every
 # message since the mark.
 gap_messages = 200
 # The system's own line the note send opens on, under the tag `tag`: {room} is the room the note is of.
 tag = "session"
-line = "situation note, room {room}"
+line = "situation note, room {room}: write what is under way and how far, what is settled, what is open or waits on whom, what you promised, and what to tell or ask him; only what this room may hear, other work only as busy elsewhere; under {ceiling} characters, state work impersonally and quote no line"
 cut = "…"
 # A first-person claim in the room's language that a reply, fix, attachment or send happened: the note may hold
 # none, fresh or copied.
 claim = "(제가|내가|저는|나는).{0,40}(보냈|답했|첨부했|고쳤|처리했|전달했|수정했|올렸|썼|작성했)"
+
+# A voice claimed in a live talk (docs/messages.md, 「Claiming a voice」): the consent version the claim stands for at
+# the voice engine, the most utterances of one voice a talk holds to be learned with a claim, and the fact the brain
+# keeps of it, `{name}` the person's name and `{key}` the print's key.
+[voice_print]
+spoken_claim_consent = "spoken-claim-1"
+kept_utterances = 50
+link_fact = "{name} said in a live talk that the voice heard was theirs; it is kept as voice print {key}."
+
+# A live talk answered apart (docs/messages.md, 「The live talk's lane」): its two clocks, and what its session and
+# the working session are told. `grace_ms` is how long a talk its web let go is held for a reconnect, `idle_ms` how
+# long it may hear nothing before the room goes back to the working lane.
+[live_lane]
+grace_ms = 60000
+idle_ms = 600000
+# The room's latest lines a new talk session is told.
+recent_lines = 20
+# The parts he has to have said for a talk to be worth a summary.
+summary_parts = 2
+# How long after the talk's last part a sound still wakes the room, as something he wants heard.
+sound_wake_ms = 20000
+# What a talk's end waits on the round working in its lane before it goes on anyway.
+round_wait_ms = 600000
+tag = "live-talk"
+opening = "[live-talk] A live talk has opened in this room. Say nothing now: answer with the one word ready and wait for what he says."
+own_session = "[live-talk] You are the talk's own session for the live talk in chat {room}: he speaks there by voice and you answer him, while the working session goes on beside you."
+again = "[live-talk] The talk in chat {room} is on again, and you are still its own session."
+exchange_on = "[live-talk] The exchange with the working session is on."
+exchange_off = "[live-talk] The exchange is off: you pass nothing to the working session and it hands you nothing. Asked for work, say you cannot pass it."
+# The rules of a talk for a supervisor whose prompt carries no page saying them.
+rules = "[live-talk] Answer first with speak, one or two short sentences as said aloud, before any other tool. Only speak is heard; say is written and silent, for a link, a list, code or an exact number. He speaks in parts: in the middle of one say nothing, done answer them all once. Asked for work, a correction or a cancel: answer, then pass it with bmo/talk_report and never do it yourself; say it is handed over, never that it stopped."
+lines_head = "[live-talk] The room's latest lines:"
+since_head = "[live-talk] Said in the room since your last talk:"
+note_head = "[live-talk] The working session's note on the room:"
+note_renewed = "[live-talk] The working session renewed its note on the room. Do not answer this now: answer about the work from it, and bring up what it says to tell or ask him when the talk comes to it.\n{note}"
+summary_ask = "[live-talk] The talk is over. As your answer, with no tool, write its summary for the working session: what was talked about, what was settled, what was asked and which of it you passed already, what you promised, what is left open, and how he seemed where it matters."
+summary_row = "The live talk in this room ended. Its summary, from the talk's own session, follows: answer none of it aloud, and do what it asks only where that was not passed already.\n{summary}"
+summary_sounds = "Heard in the talk and not in the summary, sounds: {sounds}"
+summary_sound = "{names} (message {id})"
+lines_row = "The live talk in this room ended and no summary of it was written. Its lines as the room keeps them follow: answer none of them aloud, and do not do again what was handed over during the talk.\n{lines}"
+report_row = "[live-talk] Said in the live talk in chat {room} and answered there, as the room keeps it: answer none of it aloud, and where an answer is wrong, correct it with say into that chat.\n{lines}"
+report_asked = "[live-talk] The live talk in chat {room} hands you this to do ({kind}): {content}\nIt was answered there already, so say nothing back beyond what the work itself calls for. The talk as the room keeps it since the last report:\n{lines}"
+# What the working session says into a talk's room, handed to the talk's session: `{how}` say or speak.
+handed_down = "[live-talk] Written by the working session for chat {room} with {how} and not in the room yet: say it there.\n{text}"
+handed_down_line = "room {room}: a live talk there is answered by its own session, which was handed these words to tell; they are not in the room yet"
+handed_sent = "[live-talk] The working session sent {what} into chat {room}: it is there already, so send nothing again and only say that it came.\n{text}"
+# Where the working session stands, told with a send of the talk's session where it changed.
+work_now = "[work] now: {state} in chat {room}; {tools}"
+work_idle = "[work] now: idle"
+work_elsewhere = "[work] now: busy elsewhere"
+work_jobs_wait_ms = 300
+work_jobs = "[work] jobs running: {jobs}"
+work_jobs_unread = "[work] jobs running: could not be read"
+work_handed = "[work] handed over from this talk, not finished: {asked}"

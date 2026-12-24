@@ -6,7 +6,6 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use receiver_ports::agency::{
@@ -29,29 +28,30 @@ pub struct StandInSession {
   pub started_for: Mutex<Vec<String>>,
   pub sends: Mutex<Vec<SendAsk>>,
   events: broadcast::Sender<Event>,
+  // The ends its runs came to, which the agency keeps for a follower that missed one.
+  ends: Mutex<Vec<Event>>,
   // How many sends, from the first, stand working until let go; and the letting go.
   holding: Mutex<usize>,
   let_go: Notify,
   working: Mutex<bool>,
-  // Whether the next send it carries is named, its session.changed told, only once the test names it; and the naming.
-  naming_late: Mutex<bool>,
-  name: Notify,
   // What every send's end says beside its session, where a test sets it: its answer otherwise.
   ending: Mutex<Option<serde_json::Value>>,
   // The answers the sends give in their order, ahead of `answer`, where a test scripts them.
   script: Mutex<VecDeque<String>>,
   // The sends, counted from 1, that stand working until let go, where a test names some.
   held_sends: Mutex<Vec<usize>>,
-  // How long each send works before it ends.
-  working_for: Mutex<Duration>,
   // Why the session's prefix changed, as its state names it, where a test sets it.
   prefix_change: Mutex<Option<String>>,
   // Whether its state says the agency opened it without the handoff it was owed.
   handoff_lost: Mutex<bool>,
+  handoff_skipped: Mutex<bool>,
+  // Why the agency owes a replacement of its own, as its state names it, where a test sets it.
+  replacement_owed: Mutex<Option<String>>,
   // The generation its state names: none until a test sets one.
   generation: Mutex<serde_json::Value>,
-  // The provider its state names.
+  // The provider and model its state names.
   provider: Mutex<String>,
+  model: Mutex<String>,
   // The tokens its state says it carries, of a window of 200,000, and whether its program carries its own fold.
   carried: Mutex<i64>,
   folds_itself: Mutex<bool>,
@@ -79,6 +79,8 @@ pub struct StandInSession {
   // Each send it carried, by its number: whether it stands working yet and its end once it came, as the agency's
   // store is what its output read answers from.
   runs: Mutex<std::collections::BTreeMap<i64, (bool, Option<serde_json::Value>)>>,
+  talks: Mutex<std::collections::HashSet<String>>,
+  failing_at: Mutex<Option<String>>,
 }
 
 impl StandInSession {
@@ -90,17 +92,18 @@ impl StandInSession {
       started_for: Mutex::default(),
       sends: Mutex::default(),
       events: broadcast::channel(64).0,
+      ends: Mutex::default(),
       holding: Mutex::new(0),
       let_go: Notify::new(),
       working: Mutex::new(false),
-      naming_late: Mutex::new(false),
-      name: Notify::new(),
       ending: Mutex::default(),
       script: Mutex::default(),
       held_sends: Mutex::default(),
-      working_for: Mutex::new(Duration::ZERO),
       prefix_change: Mutex::default(),
       handoff_lost: Mutex::default(),
+      handoff_skipped: Mutex::default(),
+      model: Mutex::new("model-a".to_owned()),
+      replacement_owed: Mutex::default(),
       generation: Mutex::new(json!(null)),
       logged: Mutex::default(),
       provider: Mutex::new("provider-a".to_owned()),
@@ -115,6 +118,8 @@ impl StandInSession {
       says: Mutex::default(),
       says_sends: Mutex::default(),
       runs: Mutex::default(),
+      talks: Mutex::default(),
+      failing_at: Mutex::default(),
     }
   }
 
@@ -182,11 +187,6 @@ impl StandInSession {
     self
   }
 
-  /// Kept for the tests that once showed an instruction stage's send: no stage runs any more.
-  pub fn showing_stages(self) -> Self {
-    self
-  }
-
   /// Its state names this reason for a changed prefix from now on.
   pub fn prefix_changed(&self, why: &str) {
     *self.prefix_change.lock().unwrap() = Some(why.to_owned());
@@ -195,6 +195,26 @@ impl StandInSession {
   /// Its state says, from now on, whether the agency opened it without the handoff it was owed.
   pub fn handoff_lost(&self, lost: bool) {
     *self.handoff_lost.lock().unwrap() = lost;
+  }
+
+  /// Its state says, from now on, whether that handoff was left unasked on purpose.
+  pub fn handoff_skipped(&self, skipped: bool) {
+    *self.handoff_skipped.lock().unwrap() = skipped;
+  }
+
+  /// Its state names this model from now on.
+  pub fn now_on_model(&self, model: &str) {
+    *self.model.lock().unwrap() = model.to_owned();
+  }
+
+  /// Its state names no replacement the agency owes from now on.
+  pub fn replacement_made(&self) {
+    *self.replacement_owed.lock().unwrap() = None;
+  }
+
+  /// Its state names this reason for a replacement the agency owes from now on.
+  pub fn replacement_owed(&self, why: &str) {
+    *self.replacement_owed.lock().unwrap() = Some(why.to_owned());
   }
 
   /// Its state says it is past every fold share from now on, and whether its program carries its own fold.
@@ -244,24 +264,6 @@ impl StandInSession {
     self
   }
 
-  /// The next send it carries stands working unnamed, no `session.changed` told of it, until `name_it`, so
-  /// whatever comes for its room meanwhile is waiting at once when the send is first named.
-  pub fn naming_late(self) -> Self {
-    *self.naming_late.lock().unwrap() = true;
-    self
-  }
-
-  /// The send standing unnamed is named.
-  pub fn name_it(&self) {
-    self.name.notify_one();
-  }
-
-  /// Every send works this long before it ends.
-  pub fn working_for(self, long: Duration) -> Self {
-    *self.working_for.lock().unwrap() = long;
-    self
-  }
-
   /// The first send stands working once it started, until `let_go`.
   pub fn holding_the_first(self) -> Self {
     *self.holding.lock().unwrap() = 1;
@@ -283,12 +285,6 @@ impl StandInSession {
   /// agent `agent`'s own round does with its `say` tool on road `via`; a send of quiet instructions says nothing.
   pub fn says_through(&self, receiver: bmo_receiver::receiver::Receiver, agent: &str, via: &str) {
     *self.says.lock().unwrap() = Some((receiver, agent.to_owned(), via.to_owned()));
-  }
-
-  /// Each send numbered in `sends`, counted from 1, says its answer too, whatever its prompt holds.
-  pub fn saying_in(self, sends: &[usize]) -> Self {
-    *self.says_sends.lock().unwrap() = sends.to_vec();
-    self
   }
 
   /// The send standing working ends.
@@ -322,6 +318,11 @@ impl StandInSession {
       .collect()
   }
 
+  /// The ends kept, which carry no event number and so stand only past no mark.
+  pub fn kept_ends(&self) -> Vec<Event> {
+    self.ends.lock().unwrap().clone()
+  }
+
   /// An event published on its stream.
   pub fn told(&self, kind: &str, data: serde_json::Value) {
     let _ = self.events.send(Event {
@@ -331,14 +332,43 @@ impl StandInSession {
     });
   }
 
+  /// Every send into a session whose id holds `part` ends failed from now on.
+  pub fn failing_at(self, part: &str) -> Self {
+    *self.failing_at.lock().unwrap() = Some(part.to_owned());
+    self
+  }
+
+  /// The session and the prompt of every send, in order.
+  pub fn carried(&self) -> Vec<(String, String)> {
+    self
+      .sends
+      .lock()
+      .unwrap()
+      .iter()
+      .map(|send| (send.session.clone(), send.prompt.clone()))
+      .collect()
+  }
+
   pub fn start(&self, agent: &str, scope: Scope) -> BoxFuture<'_, Answer<Session>> {
+    // A live talk has a session of its own, which is resumed once a send has gone into it.
+    let (id, resumed) = match scope {
+      Scope::LiveTalk { room } => {
+        let id = format!("{agent}@live-{room}");
+        let resumed = self.talks.lock().unwrap().contains(&id);
+
+        (id, resumed)
+      }
+      _ => (self.id.clone(), false),
+    };
+
     self.starts.lock().unwrap().push(scope);
     self.started_for.lock().unwrap().push(agent.to_owned());
 
     let session = Session {
-      id: self.id.clone(),
+      id,
       agent: agent.to_owned(),
       scope,
+      resumed,
     };
 
     Box::pin(async move { Ok(session) })
@@ -348,7 +378,7 @@ impl StandInSession {
     let state = SessionState {
       session: self.id.clone(),
       provider: Some(self.provider.lock().unwrap().clone()),
-      model: Some("model-a".to_owned()),
+      model: Some(self.model.lock().unwrap().clone()),
       place: json!(null),
       generation: self.generation.lock().unwrap().clone(),
       context: json!({ "carried": *self.carried.lock().unwrap(), "window": 200000 }),
@@ -358,6 +388,8 @@ impl StandInSession {
       role: None,
       prefix_change_reason: self.prefix_change.lock().unwrap().clone(),
       handoff_lost: *self.handoff_lost.lock().unwrap(),
+      handoff_skipped: *self.handoff_skipped.lock().unwrap(),
+      replacement_owed: self.replacement_owed.lock().unwrap().clone(),
     };
 
     Box::pin(async move { Ok(state) })
@@ -427,14 +459,12 @@ impl StandInSession {
         *holding = holding.saturating_sub(1);
         holds
       };
-      let working_for = *self.working_for.lock().unwrap();
       let answer = if hidden {
         String::new()
       } else {
         self.script.lock().unwrap().pop_front().unwrap_or_else(|| self.answer.clone())
       };
 
-      let names_late = !hidden && std::mem::take(&mut *self.naming_late.lock().unwrap());
       let run = format!("run-{number}");
 
       *self.working.lock().unwrap() = true;
@@ -443,18 +473,11 @@ impl StandInSession {
         self.runs.lock().unwrap().insert(number as i64, (true, None));
       }
 
-      if names_late {
-        self.name.notified().await;
-      }
-
-      self.told("session.changed", json!({ "session": self.id, "run": run, "at": 0 }));
+      self.talks.lock().unwrap().insert(send.session.clone());
+      self.told("session.changed", json!({ "session": send.session, "run": run, "at": 0 }));
 
       if holds {
         self.let_go.notified().await;
-      }
-
-      if !working_for.is_zero() {
-        tokio::time::sleep(working_for).await;
       }
 
       if let Some(act) = self.acting.lock().unwrap().as_ref() {
@@ -480,6 +503,13 @@ impl StandInSession {
         .unwrap()
         .as_ref()
         .is_some_and(|words| send.prompt.contains(words.as_str()));
+      let fails = fails
+        || self
+          .failing_at
+          .lock()
+          .unwrap()
+          .as_ref()
+          .is_some_and(|part| send.session.contains(part.as_str()));
       let mut ended = if fails {
         json!({ "outcome": "failed", "reason": "the program died" })
       } else {
@@ -493,6 +523,14 @@ impl StandInSession {
 
       ended["run"] = json!(run);
       ended["delivery"] = ended.get("delivery").cloned().unwrap_or_else(|| json!("taken"));
+      let told = json!({ "session": send.session, "run": run, "at": 0, "end": ended });
+
+      // Kept before the run reads ended, as the agency publishes an end before it says the run is over.
+      self.ends.lock().unwrap().push(Event {
+        kind: "session.changed".to_owned(),
+        data: told.clone(),
+        ..Event::default()
+      });
       *self.working.lock().unwrap() = false;
 
       // The hidden sends answer under the next carried send's number, so they stand in the read store under
@@ -501,7 +539,7 @@ impl StandInSession {
         *standing = (false, Some(ended.clone()));
       }
 
-      self.told("session.changed", json!({ "session": self.id, "run": run, "at": 0, "end": ended }));
+      self.told("session.changed", told);
 
       Ok(Delivery::Delivered)
     })
@@ -574,6 +612,7 @@ pub async fn agent_says(
     text: text.to_owned(),
     reply: false,
     reply_to: None,
+    as_is: vec![],
   });
   let request = Request::post("/sends")
     .header("authorization", format!("Bearer {TOKEN}"))

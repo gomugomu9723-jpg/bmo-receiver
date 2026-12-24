@@ -2,7 +2,7 @@
 
 The readings the code holds a chat answer and the owner's words to: the answer's own sentences, with code and
 anything it quotes set aside, and whether a text waits for something to happen before it can be done. Nothing
-on the send path asks the session again over what a reading finds.
+on the send path asks the session again over what these two readings find.
 
 ## Where the readings stand
 
@@ -21,30 +21,43 @@ on the send path asks the session again over what a reading finds.
 - Everything the machine itself says to a chat session is English: the round's system lines, a quiet instruction
   and the result it carries, and the note a replaced session holds of its own past.
 - English is the language this machine talks to its agents in; it is not the language of the room.
-- **The language an answer is written in is the agent's own judgement.** No round names a language and nothing
-  reads one off a message: the agent answers each person in the language it knows for that person — what the
-  brain holds of them, their country and the language they usually speak, and how the conversation with them has
-  gone — and the agent's manual states the rule. A message carrying commands, paths or code in another language
-  is still the message of the person who wrote it, and what it quotes never decides the language of the answer.
-- **Nothing on the send path reads the language.** No check, stage or withholding reads the language of the
-  answer, and an answer in a language a person does not write goes out as the agent wrote it.
+- **With no setting, the language an answer is written in is the agent's own judgement.** No round names a
+  language and nothing reads one off a message: the agent answers each person in the language it knows for that
+  person, and the agent's manual states the rule. Nothing on the send path reads such an answer's language.
+- **A supervisor's `messageLanguage` holds its written words** (`GET /supervisors/{name}` of the agency, one of
+  `ko`, `en`, `ja` and `zh-CN`), over the person's and the account's language. It is read afresh for each send; while
+  the agency does not answer, the value last read holds, and none where none was read.
+- **What is judged** is a `say`'s words, a `speak`'s `text` and the caption of a picture, a file or a voice note,
+  where they go straight into a room. A handed order goes out as the words of the supervisor it is handed to, under that one's setting.
+- **What is set aside:** code, quotations, quoted lines, shell lines, links, paths, mentions, and the phrases the
+  call names in `asIs`.
+- **How a sentence is told** (`policy/output-language.toml`): by the scripts its words are written in. A few
+  foreign words in a row are read as a name, as is a row of capitalised Latin words; words of another script also
+  refuse a sentence they outnumber. A text with no word of the chosen language passes only as a few Latin words.
+  For English, a long sentence in Latin letters is told apart from other languages by `whatlang`; a short one is
+  not.
+- **A sentence in another language refuses the send** `output-language` and nothing goes out; the session writes it
+  again. Nothing is translated on the way.
+- **`voiceLanguage` holds what is said aloud** (`ko` or `en`). A `speak` whose `text` is in it is said as ever, the
+  engine told the language. One whose `text` is not names `spoken` in that language, which the voice says in its
+  place with no check against `text` (`speak-other-language`, `spoken-language`). A sound file goes out only with a
+  `transcript`, it and `said` in that language (`voice-untranscribed`): the receiver hears none of the sound.
+- **`briefingLanguage` holds voice briefings** (`docs/voiced-notices.md`, 「The language a briefing is read in」).
+- **Words that stand in a language only by their `asIs` phrases name the engine no language,** so it reads theirs
+  off the words.
+- **A session is told of the three** by one `[language]` line at the head of a round's prompt, on the first round
+  of a session or a generation of it where one is set, and on the first after they change, lifting included. What
+  was told is kept in the settings table under the agent and the session's scope once the round's send is taken.
 
 ## A promise stands on a record
 
-- **A session's memory is gone the next time it is replaced**, so a promise about what the agent will do from now on
-  (to do something some way on, to check first next time, to keep something in mind, and a promise to behave some way
-  only for this session above all) stands only where the same round wrote it down: a working rule or standard as a note,
-  which the digest carries into the room's rulebook and the library; something to do later as a memory; what to do
-  whenever a situation comes back as a memory carrying a condition; a change to code or to a manual as an item or words
-  appended to one. A promise kept only in this session is no promise at all.
+- **A session's memory is gone the next time it is replaced**, so a promise to do something later stands only where
+  the same round wrote it down, as an item or as a memory. A fault is never answered with a promise to act otherwise:
+  it is mended in that round or by an item filed in it, and a memory alone is no prevention of it.
 - **Recording a promise is the agent's own**, with its tools, in the round that made it. A supervisor that wants a room
   held to it chains a stage whose text asks whether the promise was recorded; no item round of the receiver's asks.
   Where a promise was filed as a row that waits on a happening with nothing set to wake it, the brain refuses the row
   and names what it waits on.
-- **What a run wrote is kept beside it** (`run_records`, `docs/store.md`): each recording call of a tool or of a `bmo`
-  verb that did not fail, read by the record its catalogue entry declares for what it named. A row filed or appended in
-  the room by bmo-job since the round began counts the same way. The keeps stand so a reader can tell what a round recorded
-  without asking it again; no reading of them withholds a message.
 
 ## A rule the owner sets stands on a row
 

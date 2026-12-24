@@ -1,7 +1,9 @@
 # Reminders and watches
 
-A reminder wakes an agent in its room at a moment; a watch wakes it once a condition holds. Neither the receiver
-nor the brain holds one. Each is a call of the wait tool, `wait`, under `tools/wait/`, that bmo-cli's `bmo use`
+A promise to act at a time or once something happens is a memory with a `schedule` in the agent's brain, which
+keeps it and wakes the agent through `POST /instructions` (the brain's `docs/design.md`, 「Schedules」). The wait tool
+is for the check of a command and for a short wait inside the work under way: a reminder of it wakes an agent in its
+room at a moment, a watch once a check holds, and neither the receiver nor the brain holds one. Each is a call of the wait tool, `wait`, under `tools/wait/`, that bmo-cli's `bmo use`
 runs on its own (bmo-cli's `docs/api.md`, 「The tool verb」): the call waits for its moment or its condition, and
 its end wakes the agent through the receiver with what the call answered and the memory the agent gave it to
 carry. The receiver keeps no reminder table, serves no reminder route, and its send tool holds no reminder entry.
@@ -36,6 +38,8 @@ send tool's (`docs/chat-mcp.md`). A session reaches it through the toolbook and 
   comes or someone stops it, whether the tool host keeps it (the pocket unit's `docs/api.md`, `POST /use`) or the
   caller's own unit does (bmo-cli's `docs/api.md`, 「The caller's own unit」).
 - **A watch** is `bmo use bmo/wait --async` with the `check`, the `note`, and `every` as it needs.
+- **A wait on a person's answer in a room is the answer watch** (`bmo/answer_watch_open`, `docs/chat-mcp.md`,
+  「The rooms tool」), not a `check`.
 - **Either names its room and its agent,** `--room` and `--agent`. A session that spans several rooms carries no
   room of its round in its shell, so a call naming none is kept with no room: the receiver queues its wake in the owner's
   private chat, and the console's list of what waits for a room stands it there rather than under the room it was
@@ -44,14 +48,16 @@ send tool's (`docs/chat-mcp.md`). A session reaches it through the toolbook and 
 - **Cancelling one** is stopping its unit, `bmo-use-<id>` as `bmo use --async` answered it; the stop is that
   unit's end, and its last word wakes the agent with the failure, so the agent learns the wait is gone.
 
-## A wait the tool host's restart ends
+## A wait across the tool host's restart
 
 - **A call of the wait never holds the tool host's stop.** Its entry is `ends_at_stop` (the pocket unit's
   `docs/api.md`, 「The manifest」): a deployment of the tool host waits for no wait to end before its flip, and the
-  stop ends every call of it as it begins, each answering as failed because the host stopped.
-- **That end wakes the agent like any other,** so the agent reads that the host stopped and sets the reminder or
-  the watch again from its note and its memory, for the moment or the check it had; a moment past by then is
-  answered at once.
+  stop ends every call of it as it begins.
+- **A call the tool host keeps is taken up again at its next start,** its entry being `idempotent` too: the stop
+  wakes nobody, and the call runs again from its record under the same id, handed `first_asked_at`.
+- **`seconds` count from the first asking,** and a moment past by then is answered at once. A watch runs its check
+  at once and counts its runs from 1 again.
+- **A call whose session has expired by then is cancelled,** and the agent is woken with that.
 
 ## Its end wakes the agent in its room
 

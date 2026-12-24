@@ -1,8 +1,7 @@
 # The round
 
 How a round and its send are made and what the round leaves: what reaches the agent, the one send the round asks of
-the agent's session, the words that arrive while it works, the work behind a round, the voice note, the switches of the
-supervisor's brain and reference, the room's situation note and the record each round leaves. What the agent says goes
+the agent's session, the words that arrive while it works, the work behind a round, the voice note, the room's situation note and the record each round leaves. What the agent says goes
 into a room through the send tool and its siblings alone (`docs/messages.md`, 「What an agent can send back」). A quiet
 instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet instruction」).
 
@@ -29,8 +28,8 @@ instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet in
   session's program wrote past its text is cut out before anything reads it, and a text left with nothing is no
   text.
 - **Every tool the round has is open in it:** reading and writing memories, searching, filing a job and every send.
-  A send of a round's own room goes straight into it, and one asked for another room is handed to that room's
-  supervisor (`docs/messages.md`, 「Words handed to the room's supervisor」).
+  A send of words into a room the agent answers goes straight into it, and one for another supervisor's room is
+  handed to that supervisor (`docs/messages.md`, 「Words handed to the room's supervisor」).
 - **A round runs every supervisor's alike.** No agent's rounds are exempt, and no step stands between the agent and a
   room: what a round says is what it sends. A console talk, a typed line, the touch and the line before a fold are
   no rounds of a room.
@@ -69,19 +68,6 @@ instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet in
 - **The transcript is not the message's words.** The archived text stays the service's voice mark and its caption; the
   transcript stands on its own column and the console reads it under the player.
 
-## A supervisor whose brain or reference is off
-
-- **A supervisor's brain switch and reference switch are the agency's settings,** `brainOn` and `referenceOn` among
-  its settings (the agency's `docs/supervisors.md`, 「Its settings」), both read by the receiver from the one settings
-  page, asked afresh as a round composes its send; a switch its settings do not say, a supervisor the agency does not
-  know, or an agency that does not answer reads as on, so every round runs as it did.
-- **Where either is off, nothing of the brain reaches the supervisor's rounds from the receiver:** the reference switch
-  off closes what the receiver carries exactly as the brain switch off does, since the index and the core are the
-  round's reference: the round carries no index, no hint and no due line (`docs/bmo-window.md`, 「What every round
-  carries」), the round's core is not asked of the gate's reference selection, and a round carries no thread.
-- **The tools that reach the brain are the agency's to leave out** of the supervisor's session record under the same
-  switch (the agency's `docs/supervisors.md`).
-
 ## The situation note
 
 - **The note is an analysis of the room, and it sends nothing.** Its send writes the note and nothing else: it
@@ -98,15 +84,23 @@ instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet in
   replaced when it changes, with the row of the room's record it has read to. It is the room's live state, not the
   agent's long-term memory: the brain's `situation` rows are rules for a situation, while this note is written and
   read by the receiver alone. It stands in no round's send.
-- **The note is written when no room waits on the session, never by a round.** Two moments write it, each one send a
-  room on the agent's one session across rooms: a handoff and a keepalive touch. A round in another room never waits
-  on one. A room is owed a note from the agent's answer in it until its note is updated, kept in
-  `<agent>_notes_owed` (`docs/store.md`), the last of them the room last answered in.
-- **The update send is one line.** It is the system's own line naming the room (`chat-round.toml`,
-  `[situation]`, `tag`, `line`) and carries neither the note nor the room's messages; the session reads the room for
+- **The note is written by a send of its own, never by a round.** A handoff and a keepalive touch write it, each one
+  send a room on the agent's one session across rooms. A room is owed a note from the agent's answer in it until its
+  note is updated, kept in `<agent>_notes_owed` (`docs/store.md`), the last of them the room last answered in.
+- **Where live talks are told of the work, a working round renews it.** For a supervisor whose talks are on, answered
+  apart and exchanging (`docs/messages.md`, 「The live talk」), a working round that said a line or took quiet
+  instructions, or any one while a talk of its stands, renews the room's note `renew_wait_ms` after it ends, rounds
+  close together sharing one send; a supervisor on one session also renews the note of each room a talk stands in.
+  It is asked though the room's record holds nothing new, on the session that room's rounds go on, whatever the
+  supervisor's session scope. Neither the round nor the talk waits on it. A talk standing in the room is told a note
+  that changed.
+- **The update send is one line.** It is the system's own line naming the room and what the note holds: what is under
+  way and how far, what is settled, open or waiting on whom, what was promised, and what to tell or ask the person
+  (`chat-round.toml`, `[situation]`, `tag`, `line`). It carries neither the note nor the room's messages; the session reads the room for
   itself. Its answer is the note, and the row of the last message the note has read to is kept with it, where the room
   has no note yet at the newest of the latest messages the policy names (`recent_messages`). A send that answers
-  nothing leaves the note's words as they stood but takes its position forward. Where more messages stand between the
+  nothing leaves the note's words as they stood but takes its position forward. The send is carried as a quiet round
+  of the room: words that come while it works are pushed into it (「What came in meanwhile」). Where more messages stand between the
   note's mark and the newest than `gap_messages`, the position is taken over the newest `gap_messages` alone instead
   of the whole gap. The note stays under `ceiling_chars`.
 - **The console reads the note beside each judgement.** The note as it stood when a round opened stands on every
@@ -117,7 +111,7 @@ instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet in
 ## What came in meanwhile
 
 - **Words that come while the send works go into it.** Words the room queue hands over while a send of the lane's
-  round works, the working room's own and any other room's on the same lane, are pushed into it at its next look
+  round works, the working room's own and any other room's on the same lane, are pushed into it as they arrive
   (`docs/bmo-window.md`, 「The openings」, `push`): the paragraph is the lines a round's own send carries, chat lines
   and system lines in the order they arrived, each chat line keeping its room tag, and the agent's program takes them
   between tool calls. The send takes the quiet instructions delivered meanwhile for the working room in the same
@@ -128,11 +122,12 @@ instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet in
   own sends. Another room's messages are read in that room's own conversation: its read mark advances, its
   conversation is marked answered and its queued mark clears, and it opens no round for them; its message batch,
   read position and window stay that room's.
-- **All waiting words join.** Every waiting word of the lane goes into its working send at the next look, whatever
+- **All waiting words join.** Every waiting word of the lane goes into its working send as it arrives, whatever
   its sender and room; each line names the room and sender it came under, and the agent judges who spoke.
-- **What no push put in waits for its own room's next round.** Words the send refused, words whose provider takes
-  none while it works, and words that came while the push was held back wait in their own room's buffer and open
-  that room's next round. Where another room waits for the lane, the next round takes the lane after the rooms
+- **What no push put in waits in its own room.** Words the send refused or met with a wait on a person wait in
+  their own room's buffer and are offered again every `look_ms` (`chat-round.toml`, `[pushing]`) while the
+  send works. What it has not taken by its end, as where its provider takes no words while it works, opens that
+  room's next round. Where another room waits for the lane, the next round takes the lane after the rooms
   already waiting for it.
 - **A send whose run failed showed nothing:** the words pushed into it go back to each room's own buffer, and that
   room's round opens after the working one; a round that is stopped gives back every word pushed into it, and an
@@ -158,6 +153,3 @@ instruction is a row of the instruction table (`docs/bmo-window.md`, 「Quiet in
   and how many pieces that session's earlier rounds in the room read in full, as `docs/unified-bmo.md`, 「Replacing
   the session」 counts them: the end rows of the room after the session's last release alone, a `held` piece counting
   nothing.
-- **The log is read by round** (`GET /rounds/pipeline`): the rounds a reader names, as a screen names those its
-  messages stand under, in the order of their names; or, where it names none, the room's newest rounds, at most `limit`
-  of them (20 by default, 200 at most), oldest first, the page's `more` saying older rounds stand.

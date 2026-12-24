@@ -21,7 +21,7 @@ use crate::now_ms;
 use crate::receiver::agent_pictures::People;
 use crate::receiver::files::Handed;
 use crate::receiver::incoming::{Arriving, Incoming};
-use crate::receiver::{Context, Inbound, NotReceived, Receiver, reads, rows};
+use crate::receiver::{Context, Inbound, NotReceived, Receiver, hearing, reads, rows};
 use crate::roads::providers::{self, Carried, Delivery, FileLimit, SaidBy};
 use crate::roads::{Road, record};
 use crate::routes::message_files::inside;
@@ -253,7 +253,24 @@ pub(super) struct FilesForm {
   caption: String,
   reply: Option<String>,
   voice: bool,
+  /// The live talk a part was said in, by its name.
+  pub talk: Option<String>,
+  /// The part as the voice engine told it, as JSON.
+  pub part: Option<String>,
+  /// The sound as the voice engine told it, as JSON.
+  pub sound: Option<String>,
+  /// The agent's voice the part was said over, as JSON.
+  pub cut: Option<String>,
+  /// Words that alone make a live talk's part pass unkept, such as a listener's murmurs of assent.
+  pub passing: Vec<String>,
   given: Vec<Incoming>,
+}
+
+impl FilesForm {
+  /// The files the form carried, taken from it.
+  pub fn take_files(&mut self) -> Vec<Incoming> {
+    std::mem::take(&mut self.given)
+  }
 }
 
 fn unreadable(why: axum::extract::multipart::MultipartError) -> Refusal {
@@ -279,6 +296,15 @@ pub(super) async fn files_form(mut form: Multipart, data_root: &DataRoot) -> Res
     match name.as_str() {
       "account" => read.account = leading_integer(&field.text().await.map_err(unreadable)?),
       "name" => read.name = Some(field.text().await.map_err(unreadable)?),
+      "talk" => read.talk = Some(field.text().await.map_err(unreadable)?),
+      "part" => read.part = Some(field.text().await.map_err(unreadable)?),
+      "sound" => read.sound = Some(field.text().await.map_err(unreadable)?),
+      "cut" => read.cut = Some(field.text().await.map_err(unreadable)?),
+      "passing" => {
+        let words = field.text().await.map_err(unreadable)?;
+
+        read.passing = words.split(',').map(str::to_owned).collect();
+      }
       "text" | "caption" => read.caption = field.text().await.map_err(unreadable)?,
       "replyTo" => read.reply = Some(field.text().await.map_err(unreadable)?),
       "voice" => {
@@ -494,7 +520,12 @@ async fn kept_and_woken(
 
 // A kept message carried to the room's other providers. It stands in the room whatever the carry does, so a carry
 // that fails is written to the log and never into the answer (docs/api.md, 「Sends」).
-async fn carried_after_keeping(receiver: &Receiver, kept: &Inbound, said_by: SaidBy, what: Carried) {
+pub(super) async fn carried_after_keeping(
+  receiver: &Receiver,
+  kept: &Inbound,
+  said_by: SaidBy,
+  what: Carried,
+) {
   if let Err(why) = carried(receiver, kept, said_by, what).await {
     eprintln!(
       "bmo-receiver: message {} in room {} is kept, and was not carried to the room's other providers: {}",
@@ -668,10 +699,14 @@ pub async fn forward(
     name,
     said_by,
   } = forwarder(&receiver, account, asked.name.as_deref()).await?;
+  // A copy keeps no sound, so a spoken line goes on as its words alone.
+  let words = hearing::unmarked(receiver.db(), room, message, source.text.clone())
+    .await
+    .map_err(store)?;
   let kept = record::Kept {
     chat_id: asked.to,
     number: None,
-    text: &source.text,
+    text: &words,
     reply_to: None,
     via: Road::Record.key(),
     sender_id: Some(sender_id),
@@ -679,6 +714,7 @@ pub async fn forward(
     agent: None,
     voice: None,
     line: None,
+    files_follow: false,
   };
   let copy = record::keep(receiver.db(), receiver.news(), &People::of(&receiver), kept)
     .await
@@ -694,7 +730,7 @@ pub async fn forward(
       sender_id: Some(sender_id),
       sender_name: name.clone(),
       sent_at: now_ms(),
-      text: source.text.clone(),
+      text: words.clone(),
       image_path: None,
       image_state: None,
       transcript: None,
@@ -745,9 +781,9 @@ pub async fn forward(
           mime: file.mime,
           bytes: file.bytes,
         }],
-        caption: source.text.clone(),
+        caption: words,
       },
-      None => Carried::words(&source.text),
+      None => Carried::words(&words),
     },
   };
 

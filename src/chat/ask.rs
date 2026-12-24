@@ -1,36 +1,40 @@
-//! One send of a conversational agent's session (docs/bmo-window.md, 「The window」; the agency's `docs/api.md`,
-//! 「Sessions」): the receiver composes it and hands it across the boundary, the agency carries it into the
-//! agent's program and answers with what the session said. The scope is the receiver's declaration — one session
-//! across the rooms for an agent whose registration keeps it so, a room's session otherwise — and a session the
-//! road says may not be resumed is ended here and started again, the note it left riding at the head of the
-//! fresh one's first send. What the send's run leaves in the agency's log is drawn into the room's picture of
-//! the round as it goes.
+//! One send of a conversational agent's session (docs/bmo-window.md, 「The shape」; the agency's
+//! `docs/api.md`, 「Sessions」): the receiver composes it and hands it across the boundary, the agency
+//! carries it into the agent's program and answers with what the session said. The scope is the receiver's
+//! declaration — one session across the rooms for an agent whose registration keeps it so, a room's session
+//! otherwise — and a session the road says may not be resumed is ended here and started again, the note it
+//! left riding at the head of the fresh one's first send. What the send's run leaves in the agency's log is
+//! drawn into the room's picture of the round as it goes.
 
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use receiver_codes::SessionReason;
 use receiver_policy::chat_round::CHAT_ROUND;
 use receiver_policy::handover::HANDOVER;
-use receiver_ports::agency::{Agency, Delivery, Event, Said, Scope, SendAsk, SendRoom, Session};
+use receiver_ports::agency::{
+  Agency, Delivery, Event, Said, Scope, SendAsk, SendRoom, Session, SessionState,
+};
 use receiver_ports::http::PortFailure;
 
-use super::attach::{Followed, Probed, Step};
+use super::attach::{Followed, Probed, Reading, Step, answered_within, reading};
 use super::cache::{
   Leaving, Route, active_route, owe_replacement, owed_replacement, remember, reset_reason,
   settle_replacement, spend_force, waits_for_quiet,
 };
 use super::context::{loaded_in, remember_room};
 use super::conversation::{
-  Aside, Asking, BoxFuture, Carrying, CutBy, Failure, Follower, Held, Reply, unified_session,
+  Aside, Asking, BoxFuture, Carrying, CutBy, Failure, Follower, Held, Offer, Reply, unified_session,
 };
+use super::doing::Doing;
 use super::generation::{self, Standing};
 use super::handoff::{self, Note, carried_note};
 use super::lane::{Lane, agent_of};
+use super::loops;
 use super::progress::RunProgress;
+use super::round_log::Before;
 use crate::now_ms;
 use crate::receiver::Receiver;
 use crate::room_record::RoomForget;
@@ -41,20 +45,9 @@ use crate::run_lines::thinking_of;
 // starting from cold at once is the shape of abuse.
 const LAUNCH_GAP: Duration = Duration::from_secs(10);
 
-static OPENED: Mutex<u64> = Mutex::new(0);
-
 // The events a round's send is followed by: its naming, its end, the prompt changing under it, and what it
 // waits for while its program is held back (the agency's `docs/api.md`, 「sessions」).
 const RUN_KINDS: &[&str] = &["session.changed", "system-prompt-changed"];
-
-/// A fresh name for one run of a room's conversation, since two runs of a room can open in the same moment.
-pub fn chat_run_name(chat_id: i64) -> String {
-  let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
-
-  *opened += 1;
-
-  format!("chat:{chat_id}:{}:{}", now_ms(), *opened)
-}
 
 // A room whose registration is removed is a room the receiver has not launched for, should it come again.
 fn forget_room(receiver: &Receiver, room: i64) -> BoxFuture<'_, ()> {
@@ -142,6 +135,25 @@ pub async fn replace_owed(receiver: &Receiver, agent: &str, behind: Option<i64>)
       return false;
     }
   };
+
+  // A replacement the agency owes is its own to make: its handoff request stands in for the receiver's.
+  if let Ok(state) = agency.state(&old).await
+    && let Some(owed) = state.replacement_owed
+  {
+    if let Err(why) = spend_force(db, agent).await {
+      eprintln!("{agent}: the word to start afresh was not spent: {}", why.detail);
+    }
+
+    if let Err(why) = settle_replacement(db, agent).await {
+      eprintln!("{agent}: the replacement owed was not settled: {}", why.detail);
+    }
+
+    println!(
+      "{agent}: session {old} owed a replacement ({reason}) and the agency owes its own ({owed}), which it makes"
+    );
+
+    return false;
+  }
 
   // A session no send of the receiver's went on holds nothing to hand over: the debt is settled as it stands.
   let went_on = active_route(db, agent)
@@ -279,7 +291,31 @@ fn send_of(asking: &Asking, session: &Session, prompt: &str, files: Vec<String>)
     round: Some(rounds::of_round(asking.chat_id)),
     files,
     key: Some(key_of(asking)),
+    handoff: asking.handoff,
   }
+}
+
+// The session a send goes on, as `Carry::opening` leaves it.
+struct Opening {
+  session: Session,
+  note: Option<String>,
+  replaced: Vec<SessionReason>,
+  answered: Option<u64>,
+  judged: bool,
+}
+
+// A send that ran, as `Carry::concluded` reads it.
+struct Ran {
+  session: Session,
+  standing: SessionState,
+  delivered: Delivery,
+  ended: Value,
+  judged: bool,
+  replaced: Vec<SessionReason>,
+  started_id: String,
+  cut: bool,
+  run: Option<String>,
+  before: Before,
 }
 
 /// The carrying of a composed round into the agent's session, as the conversations hold it: the receiver it
@@ -494,6 +530,435 @@ impl Carry {
     let standing = read.clone().unwrap_or_default();
     let opened = Standing::of(&read);
 
+    let Opening {
+      session,
+      note,
+      replaced,
+      answered,
+      judged,
+    } = match Lane::of_key(agent).live_room() {
+      Some(room) => self.talk_opening(agent, room, started, opened, &asking.prompt).await?,
+      None => self.opening(asking, agent, unified, started, &standing, opened).await?,
+    };
+    let replacing = !replaced.is_empty();
+
+    let loaded = loaded_in(receiver, Some(session.id.as_str()))
+      .await
+      .map_err(|why| Failure::Failed(why.detail))?;
+    let before = Before {
+      session: Some(session.id.clone()),
+      loads: loaded,
+    };
+    // A new session's first send opens on the handoff note, then the send.
+    let prompt = match note {
+      Some(note) => format!("{note}\n{}", asking.prompt),
+      None => asking.prompt.clone(),
+    };
+
+    // The room's files the prompt names go with it, so the agency lays them where the session's program opens them.
+    let files = crate::receiver::files::named_in(receiver.db(), chat_id, &prompt)
+      .await
+      .map_err(|why| Failure::Failed(why.detail))?;
+    let send = send_of(asking, &session, &prompt, files);
+    let mark = heard_mark(receiver).await;
+    let bound = receiver.answer_within();
+    let pace = receiver.re_attach_pace();
+    let mut followed = Followed::open(agency.clone(), &session.id, RUN_KINDS, mark, pace, bound).await;
+
+    // The send is sent apart, so the room's picture of it can be drawn from the run's log while it works; a send
+    // whose connection is cut is no end of it, which the round follows on and re-attaches to.
+    let sent = send.clone();
+    let port = agency.clone();
+    // From its send to its end the round waits on the agency: a handoff the agency asks meanwhile, ahead of the
+    // fresh session this send goes on, is not held behind the round (docs/unified-bmo.md, 「Replacing the session」).
+    let mixed = follower.opens_on_relay().await;
+    let at_agency = receiver.waits_on_agency(agent);
+    let looping = loops::begin(receiver, &Lane::of_key(agent), chat_id, mixed);
+    let mut sending = tokio::spawn(async move { port.send(&sent).await });
+    let mut sent_done = false;
+    let mut delivered: Option<Delivery> = None;
+    let mut carrying: Option<String> = None;
+
+    let handed = handed_of(&asking.context);
+    let mut picture = RunProgress::starting(&handed);
+    let mut after: i64 = 0;
+    let mut ended: Option<Value> = None;
+    // An end heard while the send is unanswered and the round's run unnamed, kept aside until the send says
+    // whose it was: the round's own where the send went in, the run holding the session where it was refused.
+    let mut early: Option<Value> = None;
+    let mut look = tokio::time::interval(self.look.max(Duration::from_millis(1)));
+    // The push under way, polled beside the stream and the look so a slow answer stops neither.
+    let mut pushing: Option<BoxFuture<'_, Offered>> = None;
+    let mut last_said: Option<Said> = None;
+
+    look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    while ended.is_none() {
+      // A look offers the working send the words that came for its room and reads its run's log as an event
+      // does, so the picture moves while the round works between its events.
+      let looked = tokio::select! {
+        step = followed.next(), if early.is_none() => {
+          match step? {
+            Step::Ended(end) if !sent_done && followed.run().is_none() => early = Some(end),
+            Step::Ended(end) => ended = Some(end),
+            Step::Event(Event { kind, data, .. }) => {
+              // What the send waits for stands on its picture until the agency says it clears.
+              if kind == "session.changed"
+                && data
+                  .get("run")
+                  .and_then(Value::as_str)
+                  .is_some_and(|run| followed.run().as_deref() == Some(run))
+              {
+                picture = picture.waited(data.get("waiting"));
+              }
+
+              if kind == "system-prompt-changed"
+                && let Err(why) = generation::expect(db, agent, &session.id).await
+              {
+                eprintln!(
+                  "{agent}: session {}'s coming generation was not written down: {}",
+                  session.id, why.detail
+                );
+              }
+            }
+            // No run of the session was named since the send went out: a send whose connection was cut goes
+            // again under its key, and one still waiting is waited on. A send that answered names a run that
+            // ended with no end the round could read, so the round fails, uncounted.
+            Step::Unnamed if delivered.is_some() => {
+              return Err(Failure::Transport(format!(
+                "session {}'s send ended with no event of it the agency still keeps",
+                session.id
+              )));
+            }
+            Step::Unnamed => {
+              if sent_done {
+                println!("session {}: its send was never named, so it is sent again under its key", session.id);
+
+                let sent = send.clone();
+                let port = agency.clone();
+
+                sending = tokio::spawn(async move { port.send(&sent).await });
+                sent_done = false;
+              }
+            }
+          }
+
+          false
+        }
+        done = &mut sending, if !sent_done => {
+          sent_done = true;
+
+          match done {
+            Ok(Ok(delivery)) => {
+              delivered = Some(delivery);
+              ended = early.take();
+            }
+            // The session is in another run, a handoff's, a replacement's or one the agency runs of its own: the
+            // round waits for that run's end and sends its own again, counting nothing (docs/bmo-window.md,
+            // 「Every road into the agent」). The stream is opened anew past that end, so it is never read as
+            // the round's own.
+            Ok(Err(why)) if handoff::busy(&why) && !asking.once => {
+              eprintln!(
+                "session {}: its send was refused, the session being in another run; the round waits for that \
+                 run to end and sends its own again: {why}",
+                session.id
+              );
+
+              if early.take().is_none() {
+                other_run_ended(&mut followed).await?;
+              }
+
+              let past = followed.mark().or(mark);
+
+              followed = Followed::open(agency.clone(), &session.id, RUN_KINDS, past, pace, bound).await;
+              // A run named before the refusal was the other one.
+              follower.unnamed();
+              carrying = None;
+
+              let sent = send.clone();
+              let port = agency.clone();
+
+              sending = tokio::spawn(async move { port.send(&sent).await });
+              sent_done = false;
+            }
+            // A send tried once that no run was ever named for never went in, so it is not waited for.
+            Ok(Err(why)) if super::attach::unreachable(&why) && !(asking.once && followed.run().is_none()) => {
+              eprintln!("session {}: the send was cut: {why}", session.id);
+              ended = early.take();
+              followed.severed();
+            }
+            Ok(Err(why)) => return Err(fault_of(why)),
+            Err(_) => {
+              ended = early.take();
+              followed.severed();
+            }
+          }
+
+          false
+        }
+        offered = async {
+          match pushing.as_mut() {
+            Some(push) => push.await,
+            None => std::future::pending().await,
+          }
+        } => {
+          pushing = None;
+
+          if let Some(said) = offered.said {
+            if said != Said::Delivered && last_said != Some(said) {
+              println!(
+                "chat {chat_id}: words pushed into the working send were answered {said:?}; they are offered again"
+              );
+            }
+
+            last_said = Some(said);
+          }
+
+          // A push answered that no such run is going says so of a send that answered; a look that carried no
+          // words asked the agency nothing, so the run's output is read for it.
+          let gone = match followed.run() {
+            Some(_) if offered.run_gone => sent_done,
+            Some(_) if offered.unasked && sent_done => match followed.probe().await {
+              Probed::Gone => true,
+              Probed::Going => false,
+            },
+            _ => false,
+          };
+
+          if gone {
+            cut_unheard(&mut followed, &session.id);
+          }
+
+          false
+        }
+        _ = follower.arrived(), if pushing.is_none() && followed.run().is_some() => {
+          pushing = Some(Box::pin(pushed(agency.as_ref(), &session.id, follower)));
+
+          false
+        }
+        _ = look.tick() => {
+          match followed.run() {
+            Some(_) if pushing.is_none() => {
+              pushing = Some(Box::pin(pushed(agency.as_ref(), &session.id, follower)));
+            }
+            // A send answered whose run no event ever named cuts the following; while its request is still open
+            // the agency holds the round, and no look cuts it.
+            None if delivered.is_some() => cut_unheard(&mut followed, &session.id),
+            _ => {}
+          }
+
+          true
+        }
+      };
+
+      // The run carrying the round, once the agency names it, carries the rows its prompt holds.
+      if let Some(run) = followed.run()
+        && carrying.as_deref() != Some(run.as_str())
+      {
+        follower.carried_by(&session.id, &run).await;
+        carrying = Some(run);
+      }
+
+      if ended.is_some() {
+        break;
+      }
+
+      if let Some(run) = followed.run() {
+        let since = if after == 0 { None } else { Some(after) };
+
+        // A read that failed leaves the picture as it stands until the next look.
+        let lines = match answered_within(bound, "the run's log", agency.run_log(&run, since)).await {
+          Ok(lines) => lines,
+          Err(why) => {
+            if looked {
+              eprintln!("session {}: the run's log was not read for its picture: {why}", session.id);
+            }
+
+            continue;
+          }
+        };
+
+        // The first trace of the program at work: a line the picture read as its own, or a block it is writing.
+        let mut at_work = false;
+
+        for line in lines {
+          let id = line.get("id").and_then(Value::as_i64);
+
+          // A line already read changes nothing, so a log that answers more than was asked reads each once.
+          if after != 0 && id.is_some_and(|id| id <= after) {
+            continue;
+          }
+
+          if let Some(read) = picture.logged(&line) {
+            picture = read;
+            at_work = true;
+          }
+
+          if thinking_shown && let Some(thought) = thinking_of(&line).last() {
+            picture = picture.thought(thought);
+          }
+
+          after = id.unwrap_or(after);
+        }
+
+        // The block still being written, which no line says yet, read after the lines that may have said it.
+        let open = answered_within(bound, "the open block", agency.open_block(&session.id))
+          .await
+          .ok()
+          .flatten();
+
+        picture = picture.with_open(open.as_ref().map(|block| (block.kind.as_str(), block.bytes)));
+        follower.progressed(&picture);
+        looping.saw(Doing::of(&picture, open.as_ref().map(|block| block.kind.as_str())));
+
+        // Where the program has been seen at work, the messages this round's own send handed it stand read in its
+        // room (docs/messages.md, 「Read counts」).
+        if at_work || open.is_some() {
+          follower.mark_handed().await;
+        }
+      }
+    }
+
+    // The agency may already have taken what a push under way carries, so its answer settles before the round
+    // does: words given back unanswered would be handed a second time. One unanswered past the bound is dropped, and
+    // the round's finish gives its words back.
+    if let Some(push) = pushing.take()
+      && tokio::time::timeout(bound, push).await.is_err()
+    {
+      eprintln!("session {}: the push under way at the send's end was not answered", session.id);
+    }
+
+    drop(pushing);
+
+    let run = followed.run();
+    let cut = followed.was_severed();
+
+    drop(followed);
+    drop(at_agency);
+    drop(looping);
+
+    // The send answers once the run has ended; one whose connection was cut leaves its delivery to what its end
+    // says, the words taken where it names nothing else.
+    if !sent_done {
+      match tokio::time::timeout(bound, &mut sending).await {
+        Ok(Ok(Ok(delivery))) => delivered = Some(delivery),
+        Ok(Ok(Err(why))) if !super::attach::unreachable(&why) && delivered.is_none() => {
+          return Err(fault_of(why));
+        }
+        Ok(_) => {}
+        Err(_) => {
+          eprintln!("session {}: its send was not answered after the run ended", session.id);
+          sending.abort();
+        }
+      }
+    }
+
+    let delivered = delivered
+      .or_else(|| {
+        ended
+          .as_ref()
+          .and_then(|end| end.get("delivery"))
+          .and_then(|delivery| serde_json::from_value(delivery.clone()).ok())
+      })
+      .unwrap_or(Delivery::Delivered);
+
+    // A session's first send opens it as the agency carries the send; a state it has not answered for
+    // yet is read as the fresh session's, with nothing of a request behind it.
+    let ended_read = answered_within(bound, "the session's state", agency.state(&session.id)).await;
+    let standing = match &ended_read {
+      Ok(standing) => standing.clone(),
+      Err(why) => {
+        eprintln!("chat {chat_id}: the state of session {} was not read after its send: {why}", session.id);
+        Default::default()
+      }
+    };
+
+    // The generation the session answered on is kept for the next send: one the agency opened while this send
+    // ran is the next send's to release (docs/unified-bmo.md, 「Replacing the session」).
+    let marker = generation::after(answered, opened, Standing::of(&ended_read).at(), replacing);
+
+    if let Err(why) = generation::keep(db, agent, &session.id, marker).await {
+      eprintln!("{agent}: session {}'s generation was not written down: {}", session.id, why.detail);
+    }
+
+    let ran = Ran {
+      session,
+      standing,
+      delivered,
+      ended: ended.clone().unwrap_or(Value::Null),
+      judged,
+      replaced,
+      started_id,
+      cut,
+      run,
+      before,
+    };
+
+    self.concluded(agent, chat_id, follower, ran).await
+  }
+
+  // A talk's session is the agency's to keep or open, so it is never replaced or handed off here: what rides at the
+  // head of its send is the talk's note, where the session has not been told of it. A session opened anew holds
+  // nothing, so what is kept as told to it is forgotten.
+  async fn talk_opening(
+    &self,
+    agent: &str,
+    room: i64,
+    started: Session,
+    opened: Standing,
+    asked: &str,
+  ) -> Result<Opening, Failure> {
+    let receiver = &self.receiver;
+
+    // A session opened anew holds nothing of the talk it would be asked to sum up.
+    if !started.resumed && asked == CHAT_ROUND.live_lane.summary_ask {
+      return Err(Failure::Failed("the talk's session is gone".to_owned()));
+    }
+
+    if !started.resumed {
+      super::output_language::untold(receiver, &agent_of(agent), Scope::LiveTalk { room })
+        .await
+        .map_err(|why| Failure::Failed(why.detail))?;
+
+      super::room_brief::forget(receiver.db(), &started.id)
+        .await
+        .map_err(|why| Failure::Failed(why.detail))?;
+
+      if let Err(why) = receiver.units().agency.forget_loads(&started.id).await {
+        eprintln!("chat {room}: the loads of session {} were not forgotten: {why}", started.id);
+      }
+    }
+
+    let note = super::talk_lane::note(receiver, room, started.resumed)
+      .await
+      .map_err(|why| Failure::Failed(why.detail))?;
+
+    Ok(Opening {
+      session: started,
+      note,
+      replaced: vec![],
+      answered: opened.at(),
+      judged: false,
+    })
+  }
+
+  // The session this send goes on and the note riding at its head: the session as it stands, or the fresh one a
+  // replacement or a generation the agency opened leaves it.
+  async fn opening(
+    &self,
+    asking: &Asking,
+    agent: &str,
+    unified: bool,
+    started: Session,
+    standing: &SessionState,
+    opened: Standing,
+  ) -> Result<Opening, Failure> {
+    let receiver = &self.receiver;
+    let db = receiver.db();
+    let chat_id = asking.chat_id;
+    let scope = scope_of(agent, unified, chat_id);
+    let started_id = started.id.to_owned();
+
     // The one session an agent keeps across its rooms, where its head or its road moved, is asked for its
     // handoff, let go here and started again, the note it left riding at the head of the new one's first send
     // (docs/unified-bmo.md, 「Replacing the session」). A room's own session is the agency's to resume.
@@ -505,8 +970,9 @@ impl Carry {
     };
     // A round that goes on the session as it stands judges no replacement.
     let judged = unified && !asking.standing;
-    let reason = if judged {
-      reset_reason(db, agent, &asked, &standing)
+    // A replacement the agency owes is its own to make; the round still keeps what it stood on.
+    let reason = if judged && standing.replacement_owed.is_none() {
+      reset_reason(db, agent, &asked, standing)
         .await
         .map_err(|why| Failure::Failed(why.detail))?
     } else {
@@ -594,314 +1060,53 @@ impl Carry {
     // 「Replacing the session」).
     let lost = match &note {
       None if standing.handoff_lost && !clean => {
-        Some(handoff::fallback(receiver, agent, (!unified).then_some(chat_id), SessionReason::Asked).await)
+        let room = (!unified).then_some(chat_id);
+
+        Some(if standing.handoff_skipped {
+          handoff::recorded(receiver, agent, room).await
+        } else {
+          handoff::fallback(receiver, agent, room, SessionReason::Asked).await
+        })
       }
       _ => None,
     };
     let note = note.or_else(|| lost.as_ref().map(carried_note));
 
-    let loaded = loaded_in(receiver, Some(session.id.as_str()))
-      .await
-      .map_err(|why| Failure::Failed(why.detail))?;
-    let before = super::round_log::Before {
-      session: Some(session.id.clone()),
-      loads: loaded,
-    };
-    // A new session's first send opens on the handoff note, then the send.
-    let prompt = match note {
-      Some(note) => format!("{note}\n{}", asking.prompt),
-      None => asking.prompt.clone(),
-    };
+    Ok(Opening {
+      session,
+      note,
+      replaced,
+      answered,
+      judged,
+    })
+  }
 
-    // The room's files the prompt names go with it, so the agency lays them where the session's program opens them.
-    let files = crate::receiver::files::named_in(receiver.db(), chat_id, &prompt)
-      .await
-      .map_err(|why| Failure::Failed(why.detail))?;
-    let send = send_of(asking, &session, &prompt, files);
-    let mark = heard_mark(receiver).await;
-    let mut followed =
-      Followed::open(agency.clone(), &session.id, RUN_KINDS, mark, receiver.re_attach_pace()).await;
-
-    // The send is sent apart, so the room's picture of it can be drawn from the run's log while it works; a send
-    // whose connection is cut is no end of it, which the round follows on and re-attaches to.
-    let sent = send.clone();
-    let port = agency.clone();
-    // From its send to its end the round waits on the agency: a handoff the agency asks meanwhile, ahead of the
-    // fresh session this send goes on, is not held behind the round (docs/unified-bmo.md, 「Replacing the session」).
-    let at_agency = receiver.waits_on_agency(agent);
-    let mut sending = tokio::spawn(async move { port.send(&sent).await });
-    let mut sent_done = false;
-    let mut delivered: Option<Delivery> = None;
-    let mut carrying: Option<String> = None;
-
-    let handed = handed_of(&asking.context);
-    let mut picture = RunProgress::starting(&handed);
-    let mut after: i64 = 0;
-    let mut ended: Option<Value> = None;
-    // An end heard while the send is unanswered and the round's run unnamed, kept aside until the send says
-    // whose it was: the round's own where the send went in, the run holding the session where it was refused.
-    let mut early: Option<Value> = None;
-    let mut look = tokio::time::interval(self.look.max(Duration::from_millis(1)));
-    let mut quiet_until: Option<tokio::time::Instant> = None;
-
-    look.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
-    while ended.is_none() {
-      // A look offers the working send the words that came for its room and reads its run's log as an event
-      // does, so the picture moves while the round works between its events.
-      let looked = tokio::select! {
-        step = followed.next(), if early.is_none() => {
-          match step? {
-            Step::Ended(end) if !sent_done && followed.run().is_none() => early = Some(end),
-            Step::Ended(end) => ended = Some(end),
-            Step::Event(Event { kind, data, .. }) => {
-              // What the send waits for stands on its picture until the agency says it clears.
-              if kind == "session.changed"
-                && data
-                  .get("run")
-                  .and_then(Value::as_str)
-                  .is_some_and(|run| followed.run().as_deref() == Some(run))
-              {
-                picture = picture.waited(data.get("waiting"));
-              }
-
-              if kind == "system-prompt-changed"
-                && let Err(why) = generation::expect(db, agent, &session.id).await
-              {
-                eprintln!(
-                  "{agent}: session {}'s coming generation was not written down: {}",
-                  session.id, why.detail
-                );
-              }
-            }
-            // No run of the session was named since the send went out: a send whose connection was cut goes
-            // again under its key, and one still waiting is waited on. A send that answered names a run that
-            // ended with no end the round could read, so the round fails, uncounted.
-            Step::Unnamed if delivered.is_some() => {
-              return Err(Failure::Transport(format!(
-                "session {}'s send ended with no event of it the agency still keeps",
-                session.id
-              )));
-            }
-            Step::Unnamed => {
-              if sent_done {
-                println!("session {}: its send was never named, so it is sent again under its key", session.id);
-
-                let sent = send.clone();
-                let port = agency.clone();
-
-                sending = tokio::spawn(async move { port.send(&sent).await });
-                sent_done = false;
-              }
-            }
-          }
-
-          false
-        }
-        done = &mut sending, if !sent_done => {
-          sent_done = true;
-
-          match done {
-            Ok(Ok(delivery)) => {
-              delivered = Some(delivery);
-              ended = early.take();
-            }
-            // The session is in another run, a handoff's, a replacement's or one the agency runs of its own: the
-            // round waits for that run's end and sends its own again, counting nothing (docs/bmo-window.md,
-            // 「Rounds」). The stream is opened anew past that end, so it is never read as the round's own.
-            Ok(Err(why)) if handoff::busy(&why) => {
-              eprintln!(
-                "session {}: its send was refused, the session being in another run; the round waits for that \
-                 run to end and sends its own again: {why}",
-                session.id
-              );
-
-              if early.take().is_none() {
-                other_run_ended(&mut followed).await?;
-              }
-
-              let past = followed.mark().or(mark);
-
-              followed =
-                Followed::open(agency.clone(), &session.id, RUN_KINDS, past, receiver.re_attach_pace()).await;
-
-              let sent = send.clone();
-              let port = agency.clone();
-
-              sending = tokio::spawn(async move { port.send(&sent).await });
-              sent_done = false;
-            }
-            Ok(Err(why)) if super::attach::unreachable(&why) => {
-              eprintln!("session {}: the send was cut: {why}", session.id);
-              ended = early.take();
-              followed.severed();
-            }
-            Ok(Err(why)) => return Err(fault_of(why)),
-            Err(_) => {
-              ended = early.take();
-              followed.severed();
-            }
-          }
-
-          false
-        }
-        _ = look.tick() => {
-          let running = followed.run();
-          let asked = running.is_some() && quiet_until.is_none_or(|until| tokio::time::Instant::now() >= until);
-          let mut offered = Offered::default();
-
-          if asked {
-            offered = pushed(agency.as_ref(), &session.id, follower).await;
-            quiet_until = offered.quiet_until;
-          }
-
-          // The agency no longer works the send and the stream told no end of it: the round re-attaches and
-          // reads the end the agency kept. A push that went in answers that the run stands going; a look
-          // that carried no words reads the run's output, and a run read gone, or a send answered whose run no
-          // event ever named, cuts the following — its re-attachment may still give the end whole off the events
-          // kept.
-          let gone = match running {
-            Some(_) if offered.run_gone => true,
-            Some(_) if offered.unasked => match followed.probe().await {
-              Probed::Gone => true,
-              Probed::Going => false,
-            },
-            None => delivered.is_some(),
-            _ => false,
-          };
-
-          if gone {
-            match (running, delivered.is_some()) {
-              (Some(run), _) => eprintln!(
-                "session {}: run {run} is no longer going and no end of it was heard; re-attaching to read it",
-                session.id
-              ),
-              (None, true) => eprintln!(
-                "session {}: its send answered and no run of it was ever named; re-attaching to read what stands",
-                session.id
-              ),
-              (None, false) => {}
-            }
-
-            followed.cut();
-          }
-
-          true
-        }
-      };
-
-      // The run carrying the round, once the agency names it, carries the rows its prompt holds.
-      if let Some(run) = followed.run()
-        && carrying.as_deref() != Some(run.as_str())
-      {
-        carrying = Some(run);
-
-        follower.carried_by(&session.id).await;
-      }
-
-      if ended.is_some() {
-        break;
-      }
-
-      if let Some(run) = followed.run() {
-        let since = if after == 0 { None } else { Some(after) };
-
-        // A read that failed leaves the picture as it stands until the next look.
-        let lines = match agency.run_log(&run, since).await {
-          Ok(lines) => lines,
-          Err(why) => {
-            if looked {
-              eprintln!("session {}: the run's log was not read for its picture: {why}", session.id);
-            }
-
-            continue;
-          }
-        };
-
-        for line in lines {
-          let id = line.get("id").and_then(Value::as_i64);
-
-          // A line already read changes nothing, so a log that answers more than was asked reads each once.
-          if after != 0 && id.is_some_and(|id| id <= after) {
-            continue;
-          }
-
-          let text = line
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| serde_json::to_string(&line).unwrap_or_default());
-
-          // A line holding a record or an event is read as that; one the agency filed already told apart, as what
-          // it names.
-          if let Some(read) = picture.read(&text).or_else(|| picture.filed(&line)) {
-            picture = read;
-          }
-
-          if thinking_shown && let Some(thought) = thinking_of(&line).last() {
-            picture = picture.thought(thought);
-          }
-
-          after = id.unwrap_or(after);
-        }
-
-        // The block still being written, which no line says yet, read after the lines that may have said it.
-        let open = agency.open_block(&session.id).await.ok().flatten();
-
-        picture = picture.with_open(open.as_ref().map(|block| (block.kind.as_str(), block.bytes)));
-        follower.progressed(&picture);
-      }
-    }
-
-    let run = followed.run();
-    let cut = followed.was_severed();
-
-    drop(followed);
-    drop(at_agency);
-
-    // The send answers once the run has ended; one whose connection was cut leaves its delivery to what its end
-    // says, the words taken where it names nothing else.
-    if !sent_done {
-      match sending.await {
-        Ok(Ok(delivery)) => delivered = Some(delivery),
-        Ok(Err(why)) if !super::attach::unreachable(&why) && delivered.is_none() => {
-          return Err(fault_of(why));
-        }
-        _ => {}
-      }
-    }
-
-    let delivered = delivered
-      .or_else(|| {
-        ended
-          .as_ref()
-          .and_then(|end| end.get("delivery"))
-          .and_then(|delivery| serde_json::from_value(delivery.clone()).ok())
-      })
-      .unwrap_or(Delivery::Delivered);
-
-    // A session's first send opens it as the agency carries the send; a state it has not answered for
-    // yet is read as the fresh session's, with nothing of a request behind it.
-    let ended_read = agency.state(&session.id).await;
-    let standing = match &ended_read {
-      Ok(standing) => standing.clone(),
-      Err(why) => {
-        eprintln!("chat {chat_id}: the state of session {} was not read after its send: {why}", session.id);
-        Default::default()
-      }
-    };
-
-    // The generation the session answered on is kept for the next send: one the agency opened while this send
-    // ran is the next send's to release (docs/unified-bmo.md, 「Replacing the session」).
-    let marker = generation::after(answered, opened, Standing::of(&ended_read).at(), replacing);
-
-    if let Err(why) = generation::keep(db, agent, &session.id, marker).await {
-      eprintln!("{agent}: session {}'s generation was not written down: {}", session.id, why.detail);
-    }
-
-    let ended: Value = ended.clone().unwrap_or(Value::Null);
+  // What the send that ran leaves behind, and the answer the round is given of it.
+  async fn concluded(
+    &self,
+    agent: &str,
+    chat_id: i64,
+    follower: &Follower,
+    ran: Ran,
+  ) -> Result<Reply, Failure> {
+    let receiver = &self.receiver;
+    let db = receiver.db();
+    let Ran {
+      session,
+      standing,
+      delivered,
+      ended,
+      judged,
+      replaced,
+      started_id,
+      cut,
+      run,
+      before,
+    } = ran;
     let answer = ended.get("answer").and_then(Value::as_str).unwrap_or_default();
     let outcome = ended.get("outcome").and_then(Value::as_str).unwrap_or_default();
+
+    let compacted = ended.get("compacted").and_then(Value::as_bool).unwrap_or(false);
 
     if delivered == Delivery::Delivered {
       let _ = remember_room(receiver, &session.id, chat_id).await;
@@ -909,7 +1114,7 @@ impl Carry {
       // A send whose program compacted the session inside it left what it was handed, and what the session held
       // before, as a summary alone: the record of what it holds is let go as after a fold, so the next send hands
       // it in full again (docs/unified-bmo.md, 「The system prompt and the room switch」).
-      if ended.get("compacted").and_then(Value::as_bool).unwrap_or(false) {
+      if compacted {
         super::fold::forget_held(receiver, agent, chat_id, &session.id).await;
       }
 
@@ -953,38 +1158,67 @@ impl Carry {
         },
         None => Failure::Failed(reason),
       }),
-      _ => Ok(Reply {
-        text: answer.to_owned(),
-        mode: standing.provider,
-        account: None,
-        session: Some(session.id),
-        context_tokens: standing.context.get("carried").and_then(Value::as_i64),
-        context_window: standing.context.get("window").and_then(Value::as_i64),
-        fold_ratio: standing.fold_ratio,
-        folds_itself: standing.folds_itself,
-        replaced: replaced.clone(),
-        run: run.clone(),
-        before,
-      }),
+      _ => {
+        // A short answer can end before the round ever reads the log: a send the agency answered that it went in is
+        // what marks the messages this round handed it (docs/messages.md, 「Read counts」).
+        if delivered == Delivery::Delivered {
+          follower.mark_handed().await;
+        }
+
+        Ok(Reply {
+          text: answer.to_owned(),
+          mode: standing.provider,
+          account: None,
+          session: Some(session.id),
+          context_tokens: standing.context.get("carried").and_then(Value::as_i64),
+          context_window: standing.context.get("window").and_then(Value::as_i64),
+          fold_ratio: standing.fold_ratio,
+          folds_itself: standing.folds_itself,
+          compacted,
+          replaced: replaced.clone(),
+          run: run.clone(),
+          before,
+        })
+      }
     }
   }
 }
 
-/// What became of an offer of the words that came for the lane's rooms while a round works: the moment before
-/// which nothing more is offered, where a refusal or a push that failed asks for that gap, whether the agency
-/// answered that no such run is going, and whether the look had no words at all and therefore asked the agency
-/// nothing.
+/// What became of an offer of the words that came for the lane's rooms while a round works: what the agency said
+/// of them, a push that failed counting as refused, whether it answered that no such run is going, and whether the
+/// look had no words at all and therefore asked the agency nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Offered {
-  pub quiet_until: Option<tokio::time::Instant>,
+  pub said: Option<Said>,
   pub run_gone: bool,
   pub unasked: bool,
+}
+
+// A run the stream told no end of, which the round re-attaches to and reads the end the agency kept.
+fn cut_unheard(followed: &mut Followed, session: &str) {
+  match followed.run() {
+    Some(run) => {
+      eprintln!(
+        "session {session}: run {run} is no longer going and no end of it was heard; re-attaching to read it"
+      )
+    }
+    None => eprintln!(
+      "session {session}: its send answered and no run of it was ever named; re-attaching to read what stands"
+    ),
+  }
+
+  followed.cut();
 }
 
 /// The words that came for the lane's rooms while its round works, offered to its send and settled on what the
 /// agency said became of them; a look with no words asks the agency nothing, and `unasked` says so.
 pub async fn pushed(agency: &dyn Agency, session: &str, aside: &dyn Aside) -> Offered {
-  let Some(words) = aside.offer().await else {
+  let Some(Offer {
+    words,
+    answers,
+    now,
+  }) = aside.offer().await
+  else {
     return Offered {
       unasked: true,
       ..Offered::default()
@@ -992,7 +1226,7 @@ pub async fn pushed(agency: &dyn Agency, session: &str, aside: &dyn Aside) -> Of
   };
   let mut run_gone = false;
   let files = aside.files(&words).await;
-  let said = match agency.push(session, &words, &files).await {
+  let said = match agency.push(session, &words, &files, &answers, now).await {
     Ok(said) => said,
     Err(why) => {
       eprintln!("session {session}: words for the working send did not go in: {why}");
@@ -1010,10 +1244,51 @@ pub async fn pushed(agency: &dyn Agency, session: &str, aside: &dyn Aside) -> Of
   aside.settle(said.into()).await;
 
   Offered {
-    quiet_until: (said == Said::Refused)
-      .then(|| tokio::time::Instant::now() + Duration::from_millis(CHAT_ROUND.pushing.refused_gap_ms)),
+    said: Some(said),
     run_gone,
     unasked: false,
+  }
+}
+
+impl Carry {
+  // The backstop beside a send being carried: answers only once the named run has read as over for the whole of
+  // the stall span with the round still going on, so whatever holds the round is let go. Another run going reads
+  // as over, except while the agent's handoff is asked: the agency then lends the session to the handoff's sends
+  // with the round's run still waiting. A read the agency did not answer says nothing either way.
+  async fn outlived(&self, agent: &str, follower: &Follower) -> Failure {
+    let receiver = &self.receiver;
+    let agency = receiver.units().agency.clone();
+    let (look, span) = receiver.stall_watch();
+    let mut over: Option<(String, Instant)> = None;
+
+    loop {
+      tokio::time::sleep(look).await;
+
+      let Some((session, run)) = follower.run() else {
+        over = None;
+        continue;
+      };
+
+      if over.as_ref().is_some_and(|(seen, _)| *seen != run) {
+        over = None;
+      }
+
+      match reading(agency.as_ref(), &session, &run, receiver.answer_within()).await {
+        Reading::Going => over = None,
+        Reading::Elsewhere if handoff::Asking::under_way(agent) => over = None,
+        Reading::Unanswered => {}
+        Reading::Over | Reading::Elsewhere => {
+          let since = over.get_or_insert_with(|| (run.clone(), Instant::now())).1;
+
+          if since.elapsed() >= span {
+            return Failure::Transport(format!(
+              "session {session}'s run {run} has read as over for {} s with its round still going on",
+              since.elapsed().as_secs()
+            ));
+          }
+        }
+      }
+    }
   }
 }
 
@@ -1024,6 +1299,12 @@ impl Carrying for Carry {
     held: &'a Held,
     follower: &'a Follower,
   ) -> BoxFuture<'a, Result<Reply, Failure>> {
-    Box::pin(self.carries(asking, held, follower))
+    Box::pin(async move {
+      tokio::select! {
+        biased;
+        ended = Box::pin(self.carries(asking, held, follower)) => ended,
+        why = self.outlived(&held.lane, follower) => Err(why),
+      }
+    })
   }
 }

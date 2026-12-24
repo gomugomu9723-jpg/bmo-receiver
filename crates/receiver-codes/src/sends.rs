@@ -63,6 +63,14 @@ pub enum SendRefusal {
      put no words in the room"
   )]
   Quiet { agent: String, room: i64 },
+  /// The agent's round asked a send into a room where a person said words its program has not read; `words` are
+  /// their lines.
+  #[error(
+    "nothing was sent into the room {room}: these words came there that you had not read:\n{words}\nThey may \
+     show once more as new messages. Answer them together with what you were saying, once; where they have nothing \
+     to do with it, make the same call again unchanged"
+  )]
+  NewWords { room: i64, words: String },
   /// `speak` named an emotion outside the set an answer is said with.
   #[error("{emotion} is not an emotion an answer is said with; name one of {emotions}, or none")]
   SpeakEmotion { emotion: String, emotions: String },
@@ -72,6 +80,9 @@ pub enum SendRefusal {
   /// `speak` asked where no voice engine is named, so nothing is spoken.
   #[error("no voice engine is named, so the answer goes out written; nothing was marked")]
   SpeakNoEngine,
+  /// `speak` named spoken words the voice engine's check refused; the engine's sentence says which word failed.
+  #[error("{found}")]
+  SpeakUnconverted { found: String },
   /// `brief` named an emotion outside the set a briefing is said with.
   #[error("{emotion} is not an emotion a briefing is said with; name one of {emotions}, or none")]
   BriefEmotion { emotion: String, emotions: String },
@@ -81,6 +92,33 @@ pub enum SendRefusal {
   /// `brief` asked where no voice engine is named, so no briefing was made.
   #[error("no voice engine is named, so no briefing was made")]
   BriefNoEngine,
+  /// Words of the agent's own that are not in the language its setting holds them to.
+  #[error(
+    "what goes out here is written in {language}, and this is not: “{sentence}”. Write it again in {language}; a \
+     translation that was asked for or a quoted original goes in asIs exactly as the words hold it, and code and \
+     commands go in backticks"
+  )]
+  OutputLanguage { language: String, sentence: String },
+  /// The written words of a `speak` that are not in the voice language, with no spoken words beside them.
+  #[error(
+    "what is said aloud here is in {language}, and `text` is not: “{sentence}”. Keep `text` as it is written and \
+     give in `spoken` the words to say in {language}"
+  )]
+  SpeakOtherLanguage { language: String, sentence: String },
+  /// Spoken words, or a sound's transcript, that are not in the voice language.
+  #[error(
+    "what is said aloud here is in {language}, and this is not: “{sentence}”. Say it in {language} with speak; a \
+     translation that was asked for or a quoted original goes in asIs exactly as the words hold it"
+  )]
+  SpokenLanguage { language: String, sentence: String },
+  /// A sound file sent with no transcript where what is said is held to a language.
+  #[error(
+    "what is said aloud here is in {language}: give in `transcript` what the sound says, or say the words with speak"
+  )]
+  VoiceUntranscribed { language: String },
+  /// A phrase of `asIs` the words do not hold.
+  #[error("the words do not hold “{phrase}” as asIs names it: write each phrase exactly as they hold it")]
+  AsIsAbsent { phrase: String },
 }
 
 impl SendRefusal {
@@ -101,11 +139,19 @@ impl SendRefusal {
       | Self::Unnumbered { .. }
       | Self::ArchivedRoom { .. }
       | Self::Quiet { .. }
+      | Self::NewWords { .. }
       | Self::SpeakVoiceless { .. }
       | Self::SpeakNoEngine
       | Self::BriefVoiceless { .. }
       | Self::BriefNoEngine => StatusCode::CONFLICT,
-      Self::SpeakEmotion { .. } | Self::BriefEmotion { .. } => StatusCode::BAD_REQUEST,
+      Self::SpeakEmotion { .. } | Self::BriefEmotion { .. } | Self::AsIsAbsent { .. } => {
+        StatusCode::BAD_REQUEST
+      }
+      Self::SpeakUnconverted { .. }
+      | Self::OutputLanguage { .. }
+      | Self::SpeakOtherLanguage { .. }
+      | Self::SpokenLanguage { .. }
+      | Self::VoiceUntranscribed { .. } => StatusCode::UNPROCESSABLE_ENTITY,
     }
   }
 }

@@ -1,5 +1,5 @@
-//! The back notice a restart leaves the owner's session (docs/voiced-notices.md, 「Deploy and restart」), and the
-//! deployment briefing naming what went live since the owner was last briefed (docs/wake.md, 「Quiet
+//! The back notice a restart leaves the owner's session (docs/voiced-notices.md, 「What each path says」),
+//! and the deployment briefing naming what went live since the owner was last briefed (docs/wake.md, 「Quiet
 //! instructions」).
 
 use serde::Deserialize;
@@ -48,7 +48,6 @@ pub struct Briefing {
 #[serde(deny_unknown_fields)]
 pub struct Restart {
   pub fresh_minutes: i64,
-  pub ride_minutes: i64,
   pub kind: String,
   pub unannounced: Unannounced,
   pub deployed: Deployed,

@@ -4,6 +4,7 @@
 use serde::de::DeserializeOwned;
 
 pub mod answer_reading;
+pub mod brain_signals;
 pub mod chat_health;
 pub mod chat_round;
 pub mod commands;
@@ -13,17 +14,18 @@ pub mod handover;
 pub mod keepalive;
 pub mod kept;
 pub mod open_files;
+pub mod output_language;
 pub mod owner_facts;
 pub mod person_joins;
 pub mod presence;
 pub mod providers;
+pub mod resends;
 pub mod resident_run;
 pub mod rest;
 pub mod restart;
 pub mod roads;
 pub mod roles;
 pub mod room_moves;
-pub mod run_lines;
 pub mod scripts;
 pub mod talk;
 pub mod tool_host;

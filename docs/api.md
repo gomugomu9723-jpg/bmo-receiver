@@ -30,11 +30,11 @@ of its own.
   the receiver's own, which every unit calling it and every shell of the machine holds, and the console's, the
   credential the configuration names under `[console]` for the console relay alone (`docs/boundary-api.md`,
   「Configuration」). Either reaches every route but the routes that file a person's words: `POST /rooms/{roomId}/words`,
-  `POST /rooms/{roomId}/word-files`, an edit (`PATCH /rooms/{roomId}/messages/{messageId}`) and a forward
-  (`POST /rooms/{roomId}/messages/{messageId}/forwards`). Those take the console's token, or the key of a unit that
+  `POST /rooms/{roomId}/word-files`, an edit (`PATCH /rooms/{roomId}/messages/{messageId}`), a forward
+  (`POST /rooms/{roomId}/messages/{messageId}/forwards`) and the three of 「The live talk」 that open a talk, let it go and take a part. Those take the console's token, or the key of a unit that
   holds `receiver/words:*`, and a call under the receiver's own is refused 403 `forbidden` before anything is read or written, so no shell holding the receiver's
   token speaks in a room as a person; a deployment naming no console token refuses them to every caller. The cache
-  warmer's ping is the one route outside the bearer check: its URL carries the receiver's token as `token`, since
+  warmer's ping is one of the routes outside the bearer check, with the federation's: its URL carries the receiver's token as `token`, since
   the warmer sends no header. A unit calling under a key of its own sends it as the bearer, and the receiver asks the
   web unit whether the unit holds the relation the route needs (`docs/receiver.md`, 「Who may call the
   receiver」): 403 `forbidden` where it does not, 503 `not-ready` where the service does not answer.
@@ -118,7 +118,7 @@ placeholder that never moves; the package is never taken from a registry, and no
 | Route | Body or query | Answers |
 |---|---|---|
 | `GET /rooms` | | a page of `Room`, the pinned ones first |
-| `POST /rooms` | `provider`, a chat service's key; and one of `roomId`, the room as that service numbers it, `contactId`, a contact to start a one-to-one with, or `contactIds`, the contacts to start a group with; `title`, optional, and required with `contactIds` as the group's title; `accountId`, optional, the person's account the room is added through: the room of their messenger account `roomId` names, or the conversation started in it with `contactId` or `contactIds` (`docs/receiver.md`, 「Adding a room」); with a `provider`, the relay's `Owner-Key` names the account adding it, which owns it, and an addition naming none is refused 400 `bad-request`. With no `provider`, `title` and `supervisors`, the agents that answer it, make an agent room on the record alone, with no chat service behind it, `openedBy`, optional, the account that opens it and is its first member, and `listed`, optional, false to add it off the console's room list; a `listed` with a `provider` is refused 400 `bad-request` | 201, the `Room` added |
+| `POST /rooms` | `provider`, a chat service's key; and one of `roomId`, the room as that service numbers it, `contactId`, a contact to start a one-to-one with, or `contactIds`, the contacts to start a group with; `title`, optional, and required with `contactIds` as the group's title; `accountId`, optional, the person's account the room is added through: the room of their messenger account `roomId` names, or the conversation started in it with `contactId` or `contactIds` (`docs/receiver.md`, 「Adding a room」); with a `provider`, the relay's `Owner-Key` names the account adding it, which owns it, and an addition naming none is refused 400 `bad-request`. The adding account becomes a member of a shared room, and a room already added is added again by an account that is no member where it owns the room or the room is in its own messenger account's rooms; one that is a member is refused 409 `room-added`. With no `provider`, `title` and `supervisors`, the agents that answer it, make an agent room on the record alone, with no chat service behind it, `openedBy`, optional, the account that opens it and is its first member, `ownPrograms`, optional, the agents of `supervisors` that keep a program of their own there from its start (another name, or `ownPrograms` with a `provider`, is refused 400 `bad-request`), and `listed`, optional, false to add it off the console's room list; a `listed` with a `provider` is refused 400 `bad-request` | 201, the `Room` added |
 | `GET /rooms/{roomId}` | | one `Room` |
 | `GET /rooms/{roomId}/registration` | `by` (a platform administrator, in a room they govern) | the room's registration: `added`, `providers` and `chosen`, `answerers`, `readOnly`, and `readOnlyBy`, the chat services reading it in the owner's account alone |
 | `GET /rooms/{roomId}/own-room` | | `supervisor`: the supervisor whose default one-to-one room this is, null for any other room and for a room whose supervisor the agency no longer lists; asks the agency, which the room reads do not, and a 502 `upstream-failed` where it does not answer (`docs/receiver.md`, 「Removing a room's registration」) |
@@ -128,7 +128,7 @@ placeholder that never moves; the package is never taken from a registry, and no
 | `PUT /rooms/{roomId}/archive` | `by` (an account that governs the room, by the relation store's rules); `archived` | the archive as it now stands; `not-room-leader` (403) for anyone else, `not-found` (404) for a room the receiver does not hold |
 | `GET /rooms/{roomId}/title` | | `title`, or null |
 | `PUT /rooms/{roomId}/title` | `title`, the name the room is to stand under | the `title` it now stands under; `bad-request` (400) for an empty one, `not-found` (404) for a room the receiver does not hold, `titled-by-service` (409) for a room a chat service carries, whose title is its service's |
-| `GET /rooms/{roomId}/answerers` | | `default`, `voice`, and a page of `Answerer`, every supervisor standing in the room, named or by its account there, the ones turned off among them: `agentName`, `defaultAnswerer` (whether it is the supervisor the receiver's default answerer setting names), `named` (the room names it), `byAccount` (one of its accounts is a member of the room, read off the last listing of its members), `on` (it answers there) and `voice` (`own-account` where its words go out through its own account in the room or in the service's own voice, the account the service answers the room by being one it holds, `owner-account` where they go in the account of the person who owns it, `none` where it has neither and so speaks and is woken nowhere there, with `voiceless` saying why: `no-owner-account` where its registration names no owner account, `avatar-off` where its words would go in a person's own account and the room's avatar switch is off, `unregistered` where the agency registers no such agent and `agency-unread` where the agency's list could not be read, `record` in a room on the record alone, where no chat account carries them and they stand under the agent's own number); and `ownerVoice`, whether an agent with no account of its own in the room can answer it in the owner's account: null where it can, else why not, `code` and the chat service's `provider`, `label` and `reason` (below) |
+| `GET /rooms/{roomId}/answerers` | | `default`, `voice`, and a page of `Answerer`, every supervisor standing in the room, named or by its account there, the ones turned off among them: `agentName`, `defaultAnswerer` (whether it is the supervisor the receiver's default answerer setting names), `named` (the room names it), `byAccount` (one of its accounts is a member of the room, read off the last listing of its members), `on` (it answers there) and `voice` (`own-account` where its words go out through its own account in the room or in the service's own voice, the account the service answers the room by being one it holds, `owner-account` where they go in the account of the person who owns it, `none` where it has neither and so speaks and is woken nowhere there, with `voiceless` saying why: `no-owner-account` where its registration names no owner account, `avatar-off` where its words would go in a person's own account and the room's avatar switch is off, `unregistered` where the agency registers no such agent and `agency-unread` where the agency's list could not be read, `record` in a room on the record alone, where no chat account carries them and they stand under the agent's own number) and `ownProgram` (whether it keeps a program of its own there: its own choice, else the room's); and `ownerVoice`, whether an agent with no account of its own in the room can answer it in the owner's account: null where it can, else why not, `code` and the chat service's `provider`, `label` and `reason` (below) |
 | `PUT /rooms/{roomId}/supervisors/{supervisorName}/answering` | `on` | `agentName`, `on`; `unknown-supervisor` (404) for a name the agency does not register |
 | `POST /rooms/{roomId}/supervisors` | `supervisor`, one supervisor's name, named beside those the room names already | `supervisors`, the list as it now stands, and `runningWork` (below); `unknown-supervisor` (404) for a name the agency does not register |
 | `DELETE /rooms/{roomId}/supervisors/{supervisorName}` | | `supervisors`, the list as it now stands, the others the room names left as they were, and `runningWork` (below) |
@@ -149,6 +149,7 @@ placeholder that never moves; the package is never taken from a registry, and no
 | `PUT /rooms/{roomId}/own-program` | `ownProgram`, true or false | `ownProgram`, as it now stands; `bad-request` (400) for a body without a boolean `ownProgram`, `private-room` (403) in another account's private room |
 | `PUT /rooms/{roomId}/avatar-mode` | `by` (an account that governs the room, by the relation store's rules); `avatarMode`, true or false | `avatarMode`, as it now stands; `bad-request` (400) for a body without a boolean `avatarMode`, `not-room-leader` (403) for anyone else, `not-found` (404) for a room the receiver does not hold (`docs/receiver.md`, 「A room's avatar switch」) |
 | `PUT /rooms/{roomId}/listed` | `listed`, true or false | `listed`, as it now stands; `bad-request` (400) for a body without a boolean `listed`, `private-room` (403) in another account's private room |
+| `PUT /rooms/{roomId}/holder` | `holder`, the unit that holds the room; names no account | `holder`, as it now stands; `bad-request` (400) for a blank or missing `holder`, or a call that names an account |
 | `PUT /rooms/{roomId}/brief` | `brief`, the room's brief, or null to take it away | `brief`, as it now stands, null where the room has none; `bad-request` (400) for a `brief` that is neither text nor null, `private-room` (403) in another account's private room |
 | `GET /providers/{key}/contacts` | `after` (a contact number), `limit`, `accountId` (the account whose contacts are listed) | a page of `AccountContact` (`id`, `name`, `kind`, `roomId`, `held`, `added`), `more`, and `listedAt`, the moment the provider last listed that page: the contacts of the provider's account, or of the account `accountId` names, answered off the last listing the same way the rooms of it are, per the messenger account the page was read through and by the provider's own refusal in place of a page it listed before |
 | `GET /providers/{key}/people` | `name` (the name searched for, not blank), `accountId` (the account the search is for) | a page of `AccountContact` (`id`, `name`, `kind`, `roomId`, `held`, `added`) with `more` false: the people the provider finds on its platform under the name beyond the contacts, asked now in that account through the messenger account its person set, waited on within the search's bound and kept nowhere; each is a contact `POST /rooms` starts a one-to-one with, and an empty page found nobody |
@@ -174,6 +175,8 @@ placeholder that never moves; the package is never taken from a registry, and no
 | `PUT /accounts/{account}/identity` | `name?`, the name the identity goes by from then | `account` and `sender`, the account's record identity, made where it does not stand; the account's own tuple written where the relation store does not hold it, `upstream-failed` (502) where the store does not answer |
 | `GET /accounts/{account}/rooms` | | `rooms`, the numbers of the rooms the account is a member of in the console, its private rooms among them |
 | `GET /accounts/{account}/linked-rooms` | | `rooms`, the numbers of the rooms the account's linked messenger identities reach: each room one of them has a message in, and each one's one-to-one the receiver holds, another account's private room and a sealed room left out; `senders`, those identities as the web unit links them; `upstream-failed` (502) where the web unit does not answer |
+| `GET /accounts/{account}/voices` | | `voices`, the voices claimed in the account's live talks and the print under its own number (`docs/messages.md`, 「Claiming a voice」), each `key`, `name`, `seconds` of speech and `consentedAt`, one the voice engine keeps no print of left out; `upstream-failed` (502) where the engine does not answer |
+| `DELETE /accounts/{account}/voices/{key}` | | 204: the link ended in each agent's brain, the print deleted and the record removed; `not-found` (404) for a key that is not the account's, `upstream-failed` (502) where the brain or the engine does not answer, which may be asked again |
 | `GET /accounts/{account}/removal` | `Owner-Key` the relation store names a platform administrator | `counts`, what the account's removal would take now, by kind; nothing written |
 | `DELETE /accounts/{account}` | `Owner-Key` the relation store names a platform administrator | `removed`, what the removal took, by kind |
 | `GET /org-units/{unit}/removal` | `company`; `Owner-Key` the relation store names a platform administrator | `counts`, empty: the receiver keys nothing by an organisation unit |
@@ -183,7 +186,7 @@ placeholder that never moves; the package is never taken from a registry, and no
 | `POST /pinned-rooms` | `room`, one room stood last; `account?` | `roomIds` |
 | `DELETE /pinned-rooms/{roomId}` | `account?` | `roomIds` |
 | `PUT /room-holders/{holderName}` | `address`, `holdings` (each `name` and `effect`: `kept` or `warns`) | 204 |
-| `DELETE /rooms/{roomId}` | `by` (a platform administrator, in a room they govern), `dryRun` | what the removal would do, or what it took |
+| `DELETE /rooms/{roomId}` | `by` (a platform administrator, in a room they govern; needed without `holder`), `holder` (the unit that holds the room, removing it as itself; names no account), `dryRun` | what the removal would do, or what it took |
 
 - **A change of a room's supervisors cuts no round running in it.** A round of a supervisor the room named before
   the change, or names after it, finishes as it started, and the list holds from the room's next round. So the
@@ -192,7 +195,7 @@ placeholder that never moves; the package is never taken from a registry, and no
   and `stop`, the three branches a change may take for running work.
 - **A `Room`** is `id`, `title` (or null), `messageCount`, `lastMessageAt` (or null), `pinned`, `senders`, the
   people that have stood as a sender, `supervisors`, the names of the supervisors the room names to answer it, in
-  name order, empty where it names none, `privateOf`, `registered`, `listened`, whether the receiver
+  name order, empty where it names none, `privateOf`, `personAndSupervisor`, `registered`, `listened`, whether the receiver
   listens to the room: it stands on the console's room list, being an added room, a room
   naming supervisors, a pinned room, or a room on the listen list (`allowed_chats`, `docs/store.md`), one the owner
   allowed with his allow command and has not denied since, and the owner has not denied it (`denied_chats`). Every room's messages are kept whether it is
@@ -203,8 +206,9 @@ placeholder that never moves; the package is never taken from a registry, and no
   own account where that is in the room, and in its owner's account where it is not (`docs/receiver.md`, 「A room's
   chat providers」). It also carries `ownProgram`, whether the room keeps a program of its own, `listed`, whether it
   stands on the console's room list, `avatarMode`, whether an agent's words may go out in a person's own messenger
-  account there (`docs/receiver.md`, 「A room's avatar switch」), `brief`, the room's brief or null (below), and `pair`
-  (below).
+  account there (`docs/receiver.md`, 「A room's avatar switch」), `federated`, whether it is shared with other
+  servers (`docs/federation.md`), `brief`, the room's brief or null (below), `pair`
+  (below), and `holder`, the unit that holds the room, or null (below).
 - **`pair`** is the two sender numbers a room's last kept member list holds, in the order its chat service listed
   them, where it holds exactly two people and each has a number; null for a room of any other count, one whose
   members were never kept or no longer stand (`docs/receiver.md`, 「A listing is read beside the call」), and one on
@@ -221,18 +225,28 @@ placeholder that never moves; the package is never taken from a registry, and no
   or A. The receiver answers both from the room's record, confirmed by the relation store (the account must hold `owner`
   on the room; a store that does not answer finds none), never from a room's members or providers, so a group room
   every other member has left reads null and not sealed. No read asks the agency for them.
+- **`personAndSupervisor`** is true where the room holds one person and one supervisor, the room a console shows as a
+  one-to-one and whose read counts are the receiver's own mark (`docs/messages.md`, 「Read counts」). Every private
+  room, of an account or sealed, does. Any other room does only where the receiver holds it alone, one account is its
+  member and it names at most one supervisor, a supervisor turned off among them and the default answerer standing
+  where it names none. It is read apart from `privateOf`, which says who may write. A room a chat service carries is
+  never judged by its member list.
 - **A room may keep a program of its own** (`docs/unified-bmo.md`, 「A room with a program of its own」).
-  `PUT /rooms/{roomId}/own-program` sets it, false where it was never set: every supervisor's rounds in such a
-  room go on a session and a serial lane of the room's own, beside that supervisor's rounds in its other rooms,
-  so a round there never waits on a round of another room and none of another room waits on it. A change holds
-  from the room's next round and cuts no round running. The service that holds the room writes it, as it writes the
-  room's supervisors and its keeping choice.
+  `PUT /rooms/{roomId}/own-program` sets it for the room, false where it was never set, and
+  `PUT /rooms/{roomId}/supervisors/{supervisorName}/own-program` sets one supervisor's own choice, which holds over
+  the room's. A supervisor's rounds where it keeps one go on a session and a serial lane of the room's own, beside
+  its rounds in its other rooms, so a round there never waits on a round of another room and none of another room
+  waits on it. A change holds from the room's next round and cuts no round running. The service that holds the room
+  writes it, as it writes the room's supervisors and its keeping choice.
 - **A room may stand off the console's room list.** `PUT /rooms/{roomId}/listed` sets it, true where it was never
   set; a room off the list belongs to another unit's screen, which shows it in a page of its own. Every room answer,
   the room list's among them, still carries the room, with `listed` false, and the console leaves it out.
+- **A unit may hold a room.** `PUT /rooms/{roomId}/holder` sets the holder, a unit's own call naming no account.
+  Every room answer carries it as `holder`, null for a room no unit holds. A held room's removal is refused 409
+  `held-room`, and `DELETE /rooms/{roomId}?holder=` is the holder's own removal.
 - **A room's brief** is a text the service that holds the room sets for it with `PUT /rooms/{roomId}/brief`: what
-  the room is for. It is the room's record the console and the brain read; no round carries it. A blank brief is
-  none.
+  the room is for. It is the room's record, and a round's `[room-brief]` line tells it to a session that does not
+  hold it as it stands (`docs/bmo-window.md`, 「What every round carries」). A blank brief is none.
 - **Every write in a room names the account it acts for** where the console acts for a person: `account`, a number,
   in the body or the query; `by` where a route takes one; or the relay's `Owner-Key`. Wherever it is named it is one
   account, and two that differ are refused 400 `bad-request`. Every route that changes a room, a message in it or
@@ -294,7 +308,7 @@ placeholder that never moves; the package is never taken from a registry, and no
     for, so a screen tells two providers of one room apart by it.
   - An `AccountRoom` is the room as the service answers it, `id`, `title` (or null) and `privateTo`
     (or null), the one person of a one-to-one, with `held`, whether the receiver already holds the room (its own, one it
-    keeps a title or a message of, or one added), and `added`, whether the receiver added it. A room held and never
+    keeps a message of, one kept as an account's private room, or one added; a title alone is not held), and `added`, whether the receiver added it. A room held and never
     added is `held` and not `added`. The page and its `more` are the service's; `after` and
     `limit` are handed to it as they came.
   - An `AccountContact` is the contact as the service answers it, `id`, `name`, `kind` (`person` or `bot`) and
@@ -407,7 +421,11 @@ placeholder that never moves; the package is never taken from a registry, and no
   `docs/receiver.md`, 「Who governs a room」). In another account's private room or a sealed one every caller is
   refused 403 `private-room` first, as every write is; then anyone the relation store names no platform
   administrator 403 `not-administrator`, and one in a room they do not govern 403 `not-room-leader`. The refusals
-  of `docs/codes.md` (`RoomRemovalRefusal`) stand for them too, a supervisor's default room among them (409 `own-room`). `dryRun=true` answers the preview and writes nothing; the answer names
+  of `docs/codes.md` (`RoomRemovalRefusal`) stand for them too, a supervisor's default room among them (409
+  `own-room`) and a room a unit holds (409 `held-room`). The holding unit removes its own room with `holder`, naming
+  no account (400 `bad-request` where one is named): neither the administrator nor a leader is asked for, the hold
+  refuses nothing and every other refusal stands, and a room that unit does not hold is 404 `not-found`.
+  `dryRun=true` answers the preview and writes nothing; the answer names
   `goes`, `stays`, `pictures`, `settings`, `folders`, `warned` (each a `RoomRemovalWarning` of `docs/codes.md`, its
   `code` beside its fields), `warns` (each declared holder's answer), `units` and, for the removal itself, `taken`,
   `cleared`, `holders` and `couldNot` (each a `RemovalLeft` of `docs/codes.md`). No field of either answer carries a
@@ -463,6 +481,7 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 | `PATCH /rooms/{roomId}/messages/{messageId}` | `text`, `account?` | the `Message` as it now stands, `notCarried` as above |
 | `PUT /rooms/{roomId}/messages/{messageId}/speaker` | `agentName` | the `Message` as it now stands, filed as that agent's line on the record alone (`docs/messages.md`, 「The archive」); `message-not-agents` where it stands under another sender than the agent's own number in the room |
 | `DELETE /rooms/{roomId}/messages/{messageId}` | `account?` | the `Message` as it now stands, `notCarried` as above |
+| `POST /rooms/{roomId}/messages/{messageId}/resends` | `account?` | the `Message` as it now stands, each held send of it taken up once and tried behind the answer; `message-forbidden` for one who did not write it, `room-archived` in an archived room |
 | `GET /stickers` | | `items`, each `emoji`: the stickers the record keeps |
 | `POST /rooms/{roomId}/stickers` | `emoji`, `account?` | 201, the `Message` the sticker was kept as |
 | `GET /rooms/{roomId}/messages/{messageId}/metadata` | | `metadata`, what the chat service handed over beside it, or null |
@@ -473,6 +492,7 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 | `POST /rooms/{roomId}/file-fills` | `FileFill`: `rows`, `dryRun` | `FileFills` |
 | `POST /rooms/{roomId}/line-mends` | `LineMend`: `dryRun`, `fetchFiles` | `LineMends` |
 | `GET /rooms/{roomId}/day-start` | `from` (epoch milliseconds) | `messageId`, the first message a person said at or after it, or null |
+| `GET /rooms/{roomId}/message-hits` | `q` | `items`, the numbers of every message of the room carrying `q`, oldest first |
 | `GET /rooms/{roomId}/pictures` | `at`, `before`, `after`, `limit` | a page of `Picture`, `before` and `total` |
 | `GET /avatars` | `after`, `limit` | a page of `Avatar`: the profile pictures kept, oldest taken first |
 | `GET /rooms/{roomId}/avatar` | | the room's kept profile picture, as its bytes |
@@ -483,6 +503,11 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 - **`q` searches the room:** the page holds only the messages whose words carry the text, case set aside and
   read as given (no pattern), newest page first and walked by `before`, each in the one message shape; `by`
   narrows it as it narrows any page, and a deleted message's cleared words carry nothing.
+- **`message-hits` finds a phrase in the whole room:** `q`, the space around it set aside, is read as given (no
+  pattern), case set aside, in a message's words, its sender's name, the name that person goes by, its agent's name,
+  what was heard in a voice note and its kept files' names. Every message carrying it is answered by number, with
+  no page and no bound; a blank `q` answers none. A message whose words a deletion cleared is left out, and so is
+  a client's opening in a one-to-one.
 - **`holding` lists what the room's messages hold:** the page holds only the messages holding that kind, one of
   five (`docs/room-files.md`, 「A room's files by kind」):
   - `media`, a picture the message stored that is no sticker, a kept file of kind `video` or `animation`, or a
@@ -518,14 +543,15 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   that is more than one; null on any other),
   `replyToMessageId` (or null), `quotedPassage` (the part of the answered message the reply quotes, where its sender chose it; null for a reply to the whole message), `answerSeconds`, `round`, `album`, `via`, `readerAccount` (the person's account whose messenger account carried the line in, or null for every line a service read through its own account: `docs/receiver.md`, 「A room read through a person's account」), `agentName` (or null), `voice` (or null),
   `transcript` (the words heard in a voice note, or null), `voiceSeconds` (how long the recording ran, or null),
-  `voiceState` (`heard`, `failed`, or null), `fileState` (`gathering` while the message's file is on its way, `failed` where it cannot arrive, or null: `docs/room-files.md`, 「Message files」), `kind` (`sticker` for a sticker the record sent and for a message a chat service handed a sticker over on, as its picture or as a file of any type (`docs/room-files.md`, 「What the console reads of them」), `thinking` for a thinking block a record holds as a message, `fixed-line` for a fixed line the receiver said into the room itself (`docs/voiced-notices.md`, 「Lines that stay fixed」) and for a line a chat service handed over (「The chat services」), or null for any other), `line` (on a message of kind `fixed-line`, the line it was said from, its `code` and its `fields`: as `docs/codes.md`, 「Fixed lines」, names them on the receiver's own, and as the chat service handed them over on a provider's, a code the receiver does not know among them, and null on any other), `place` (the place the message shares, its `latitude`, `longitude`, `live` and, where the chat service names the place, `title` and `address`, as the latest edit left them; null where it shares none), `editedAt`, `deletedAt` and
+  `voiceState` (`heard`, `failed`, or null), `heardSpeaker` and `heardUnknown` (on a voice message of a live talk, the shown name of the person whose voice it sounded like, and the number of an unrecognised voice within the talk; null where none is shown: `docs/messages.md`, 「Who spoke」), `sounds` (on a message of kind `live-sound`, its labels, each `name`, `code` and `score`; null on any other), `fileState` (`gathering` while the message's file is on its way, `failed` where it cannot arrive, or null: `docs/room-files.md`, 「Message files」), `kind` (`live-sound` for a sound of a live talk that is no speech, `sticker` for a sticker the record sent and for a message a chat service handed a sticker over on, as its picture or as a file of any type (`docs/room-files.md`, 「What the console reads of them」), `thinking` for a thinking block a record holds as a message, `fixed-line` for a fixed line the receiver said into the room itself (`docs/voiced-notices.md`, 「Lines that stay fixed」) and for a line a chat service handed over (「The chat services」), or null for any other), `line` (on a message of kind `fixed-line`, the line it was said from, its `code` and its `fields`: as `docs/codes.md`, 「Fixed lines」, names them on the receiver's own, and as the chat service handed them over on a provider's, a code the receiver does not know among them, and null on any other), `place` (the place the message shares, its `latitude`, `longitude`, `live` and, where the chat service names the place, `title` and `address`, as the latest edit left them; null where it shares none), `editedAt`, `deletedAt` and
   `pinnedAt` (epoch milliseconds, or null), `reactions`, each `emoji` with `by`, who put it there (an agent's name
   or a person's number), `forwardedFrom` (`room`, `messageId` and `senderName` of the message it copies, or null),
   `situation` (the room's situation note as it stood when the round that judged this message opened — its `text`,
   and `changed`, which is false since no round writes the note, the owner's private chat's messages included — or
   null on a message no round judged under a note; `docs/instruction.md`, 「The situation note」), and `files`, each a `KeptFile` (`kind`, `source`,
-  `storedPath`, `summary`, `collectedAt`). `readCount` is how many people other than its sender have read the message, every chat service of
-  its room that tells reads counted together, or null where none of them tells one (`docs/messages.md`, 「Read counts」).
+  `storedPath`, `summary`, `collectedAt`). `readCount` is how many people other than its sender have read the message, every read teller of
+  its room counted together — the chat services that tell reads, or the receiver's own mark where the room holds
+  one person and one supervisor (`docs/messages.md`, 「Read counts」) — or null where none of them tells one.
   `undelivered` is the chat services a message said on this side did not go
   to, empty on any other message: each entry its `provider` key, empty where no road of the room carries words; its
   `reason` (`refused` where the service turned it down or did not answer, `no-voice` where it has no voice to say the
@@ -536,7 +562,10 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   where the message carried none or none was named. Each is an `UnsentFile`: its `name`, as its writer called it,
   and its `bytes`, where the receiver measured the file. No bound of the service's stands here, since no service
   tells the receiver what it holds a file to; the code is what says a size was the reason. Whoever shows these
-  words them in its own language; no service's sentence reaches a screen. `notCarried` stands on the answer of an act on a message alone, and only where one of the
+  words them in its own language; no service's sentence reaches a screen. An `undelivered` entry also says its
+  `state` (`waiting` to be tried again, `sending` now, `held` for its writer), `unsure` where the send got no answer
+  and the service may hold the message, and `resend` where its writer may send it again
+  (`docs/receiver.md`, 「Sending again」). `notCarried` stands on the answer of an act on a message alone, and only where one of the
   room's chat services did not take that act: each entry its `provider` key, its `reason` (`no-copy` where the service holds no number
   for the message, `refused` where the service turned the act down in the voice named and in the room's own voice where that was tried,
   `no-service` where the room's list names a provider no chat service stands under, `no-voice` where it has no voice to act in), the
@@ -653,7 +682,7 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 
 | Route | Body or query | Answers |
 |---|---|---|
-| `POST /instructions` | `agentName?`, `room?`, `said` (`fact` or `order`), `sort`, `summary?`, `kind?`, `cause?` (`reply` or `housekeeping`), `events?`, `agentOnly?`, `ridesUntil?`, `ridesForGood?`, `via?`, `run?`, `publisher?`, `line?` | 201, `{id}` |
+| `POST /instructions` | `agentName?`, `room?`, `said` (`fact` or `order`), `sort`, `summary?`, `kind?`, `cause?` (`reply` or `housekeeping`), `events?`, `agentOnly?`, `ridesUntil?`, `ridesForGood?`, `via?`, `run?`, `publisher?`, `once?`, `line?` | 201, `{id}` |
 | `GET /instructions/{instructionId}` | | `id`, `state` (`pending`, `handed` or `delivered`); 404 where the row was let go — withdrawn, replaced, or ended without a send carrying it (`docs/bmo-window.md`, 「Quiet instruction」) — though the row stays kept |
 | `DELETE /instructions/{instructionId}` | | 204 |
 
@@ -693,18 +722,50 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   (`docs/voiced-notices.md`, 「Lines that stay fixed」): for a fact a person must not wait for a round to hear, such
   as a run of theirs finding no supply left while no send can go out in the room. It is said once, as the row is
   written: an instruction repeated says nothing again, and a row for a room whose registration is gone says no line.
-  Only a line a unit composes is taken, `supply-closed` alone; any other, and one that does not read as its code's
-  fields, is refused 400 `bad-request`.
+  Only a line a unit composes is said, `supply-closed` and `research-failed`; one that is the receiver's own to say
+  is refused 400 `bad-request`. A line that does not read (an unknown code, or fields its code cannot take) is
+  logged and left unsaid, and the instruction is queued all the same, so a notice is never dropped for a line the
+  receiver cannot say.
 - **An instruction repeated is not queued again** (`docs/bmo-window.md`, 「Quiet instruction」): one whose agent,
   room, publisher, kind, sort, events, run and words are those of a row still waiting, or of a row let go as
   failed within the instruction policy's `repeat_minutes`, writes nothing and is answered 201 with that row's id.
+- **One marked `once`** is queued a single time for its `publisher` and `kind`: any row already written under the
+  two, delivered or let go, is answered 201 with its id, whatever the words, room and agent of the call. It names
+  both, else it is refused 400 `bad-request`, and it keeps its `kind` where it goes to a private room for a removed
+  one.
 - **A withdrawn instruction** that was handed or is gone is no refusal; it is simply no longer pending.
+
+## The live talk
+
+| Route | Body | Answers |
+|---|---|---|
+| `POST /rooms/{roomId}/live-talks` | `account`, `name` (the account's shown name), `since` (the moment the talk was switched on, epoch milliseconds) | `talk`, the talk's name, `<roomId>-<since>`; `voices`, `[{key, name}]`, the print under the account's number and the voices claimed in its talks; `names`, the words the talk's hearing is to be told of, the most wanted first: the call names of the agent talked with, then those voices' names, a voice with no shown name left out, and no call names where the agency does not list its agents |
+| `DELETE /rooms/{roomId}/live-talks` | `account`, `since` | nothing; the account's talk switched on then is let go, and no other |
+| `POST /rooms/{roomId}/live-parts` | a form: `talk`, `part` (the `part` event of the voice engine's hearing stream, as JSON), `passing?` (words separated by commas), `cut?` (`{messageId, seconds}` as JSON, the agent's voice the part was said over) and one `file`, the part's sound | `messageId`, the message the part is kept as, or null where it left nothing; `speaker`, the name of the voice recognised, and `unknown`, the number of an unrecognised one, each or null |
+| `PUT /rooms/{roomId}/live-parts/{messageId}/claim` | `asker`, as `POST /sends` takes it, `name?` | nothing; the voice that spoke the part is saved (`docs/messages.md`, 「Claiming a voice」) |
+| `POST /rooms/{roomId}/live-sounds` | a form: `talk`, `sound` (the `sound` event of the voice engine's hearing stream, as JSON) and one `file`, the sound | `messageId`, the message of kind `live-sound` the sound is kept as (`docs/messages.md`, 「Sounds」) |
+| `POST /rooms/{roomId}/talk-reports` | `asker`, as `POST /sends` takes it, `kind` (`ask`, `correction` or `cancel`), `content` | nothing; what the talk's own session hands its supervisor's working session, sent at once with the talk's lines. Refused to any other session (`not-talk-session`) and where the exchange is off (`exchange-off`) |
+
+- **Who answers a talk is the supervisor's setting** (`liveAnswer`, `liveExchange`; `docs/messages.md`, 「The live
+  talk」), read as the talk opens.
+- **A talk is opened in a supervisor's own room, answered by that supervisor, or in the speaker's own private room or
+  a shared room of one person and one supervisor whose one person is the speaker (`personAndSupervisor`), answered by
+  the agent that speaks there**, 403 `not-own-room` anywhere else. It is checked there once and held by the running
+  service.
+- **A part is taken under the held talk of the room in the path,** and speaks as that talk's account; 404 `no-talk`
+  where none is held, after which the caller opens the talk again. 500 `unkept` where the part was not kept.
+- **A part is answered once it is in the room and handed to its agents,** with no answer of theirs waited on
+  (`docs/messages.md`, 「The live talk」). A part of no words, or whose every word is among `passing` (case and
+  punctuation aside), leaves nothing.
+- **A claim is taken from the part's own supervisor in a working round of its own:** 403 `not-own-round` or
+  `not-their-part` otherwise, 404 `no-part` for a part the running service no longer holds, 409 `unjudged` where the
+  voice was not judged and 409 `not-saved` where it was not saved.
 
 ## Sends
 
 | Route | Body or query | Answers |
 |---|---|---|
-| `POST /sends` | `asker` (`room?`, `via?`, `agentName?`, `began?`, `by?`, `job`, `from?`), `tool`, `input`; the `say`, `photo`, `file`, `voice`, `sticker` and `talk` acts take an optional `replyTo`, the message in the room the send replies to | `lines`, what the act said, and `refusal` where it ended in one; `handed`, the instruction's number, where it was handed to the room's supervisor |
+| `POST /sends` | `asker` (`room?`, `via?`, `agentName?`, `began?`, `by?`, `session?`, `job`, `from?`), `tool`, `input`; the `say`, `photo`, `file`, `voice`, `sticker` and `talk` acts take an optional `replyTo`, the message in the room the send replies to; `photo` and `file` take an optional `ownerMessage` (「A photo send」) | `lines`, what the act said, and `refusal` where it ended in one; `handed`, the instruction's number, where it was handed to the room's supervisor. A `say` or `speak` of a working session into a room whose live talk another session answers is handed to that session (`docs/messages.md`, 「The live talk」) |
 | `GET /rooms/{roomId}/send-verbs` | `via` | a page of the verbs of the road a send naming `via` goes out on in the room |
 | `POST /rooms/{roomId}/words` | `account`, `name` (the account's shown name), `text`, `replyTo?`, `mentions?` (people the text names, each `{ offset, length, person }`: a span of `text` as written, in UTF-16 units, and the person's number; the spans are moved to the trimmed text, one that falls outside it or is empty is dropped, and the rest go to the room's chat services as the send's mentions), `quotedPassage?` (the part of the message `replyTo` names that the words quote, one passage; refused 400 `bad-request` without `replyTo`, a blank one is none; the row keeps it as `quotedPassage`, and a chat service that declares `quote` is handed it as the quote of its answer where it holds the message, any other has it put before the words as a block quote, one `> ` line to each line. More quotes than that one stand in `text` as block quotes of their own) | 201, `id`, the message kept |
 | `POST /rooms/{roomId}/word-files` | a form: `account`, `name`, `text?` (the caption), `replyTo?`, up to ten `file` fields, and `voice?` (`true` to send the one file as a voice note) | `id`, `sent` (each `name`, `id`), `checking`, `failed` (each `name` and `reason`, a `FileUnsent` of `docs/codes.md`) |
@@ -755,7 +816,7 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 - **A quiet round sends nothing.** While a round of an agent works in a room that no room's words opened and that
   holds only agent-only rows, a send that agent asks into that room, of any act and from no job, is refused
   `quiet` (`docs/bmo-window.md`, 「Quiet instruction」). Words a push puts into its send make it a room's round.
-- **A `say`** is handed, or refused in its own round's room. With `reply`, asked from a round of another room,
+- **A `say` that does not go straight out** is handed. With `reply`, asked from a round of another room,
   the room it is handed to is armed to relay its answer back once the round carrying it has sent its message
   (`docs/messages.md`, 「Words handed to the room's supervisor」).
 - **A photo send** is one picture or several as one album: each `url` is a web address or a file under the data
@@ -763,12 +824,15 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   road to fetch; a file goes from the disk it stands on, read only as the send carries it, and one with a label
   drawn into it goes as the drawn bytes. An address that is neither is refused before anything
   goes, and every picture that did not go is named with why. A picture kept in the room is filed under its
-  message (`docs/pictures.md`, 「A picture an agent sent」).
+  message (`docs/pictures.md`, 「A picture an agent sent」). A picture another room keeps is refused unless
+  `ownerMessage` names the owner's message in the asking round that asked for it or allowed it
+  (`docs/room-files.md`, 「The owner's word」).
 - **A file send** is one document, or several files as one album: each file a `path` on this machine and an
   optional `name`, with an optional `caption`. The files go to the verb the room's road declares, `document` for
   one file and `album` for several, each from the disk it stands on and read only as the send carries it
   (bmo-chat's `docs/protocol.md`, 「Files carried as parts」), never whole in the receiver's memory; a file a room's
-  folder holds goes only into that room, and a job sends none.
+  folder holds goes into another room only on the owner's word, named by `ownerMessage` as for a photo send, and a
+  job sends none.
   A file past the largest the room takes (「A route that takes files」 above) is refused before anything goes, as
   is a voice note's. Each file that went is filed under its message (`docs/room-files.md`, 「Message files」).
 - **A voice note** is an OGG/Opus file at `path`, with its `caption`, what it `said` and the `transcript` read out,
@@ -789,7 +853,7 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   beside the message, never in the provider's own voice naming the account. Words from any account but its own in a private room are refused 403
   `private-room`, an `account` or `name` missing 400 `bad-request`, and a web unit that cannot say which account is
   the owner's 502 `upstream-failed`. Every one of these routes is the console
-  relay's alone, under the console's token or a key holding `receiver/words:*` (「Auth」 above), and refused 403
+  relay's alone, under the console's token or a key holding `receiver/words:*` (`docs/receiver.md`, 「Who may call the receiver」), and refused 403
   `forbidden` under the receiver's own.
 - **Words from the console** are archived in the room under a console number. A file past the largest the room takes is refused 413
   `too-large`; a `replyTo` the archive does not hold is refused 409.
@@ -838,9 +902,9 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   pin first.
 - **A forward** copies a message into another room: kept there under a console number as the forwarding
   account's, under the sender it speaks as (the owner's for the owner's account, its record identity for any other)
-  and the `name` given, else the name that identity last went by, its words the message's own, marked `forwardedFrom`
-  with the room, the message and who said it, and carried to that room's providers as every kept message is, so
-  it goes out on the room's own road. It wakes nobody. A message or a room the receiver does not hold is refused
+  and the `name` given, else the name that identity last went by, its words the message's own (a spoken line's
+  without the voice mark), marked `forwardedFrom` with the room, the message and who said it, and carried to that
+  room's providers as every kept message is, so it goes out on the room's own road. It wakes nobody. A message or a room the receiver does not hold is refused
   404 `not-found`, a forward that names no account or into the room it stands in 400 `bad-request`, a deleted message 409 `conflict`, and a
   forward out of or into another account's private room 403 `private-room`.
 
@@ -869,7 +933,8 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 
 - **The stream** opens with `event: run`, replays the ring of the last 500 events after the cursor, a reader
   naming no run being handed none and starting at the present, then the picture and each working round's present
-  `run-progress`, then the typing marks that stand and the presence known in the rooms, then sends each as an event
+  `run-progress`, then the typing marks, the presence known in the rooms and the loops that run, then sends each as an
+  event
   named for its kind, a `: ping` comment every fifteen seconds, and `event: stopping` when the service stops on
   purpose.
 - **What goes into the stream:** a message the receiver kept or wrote again — its words edited, its files filed
@@ -882,6 +947,14 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   chat service's new read count of it, as `message.changed`, carrying the room and the message, the picture
   whenever it changes as `live.changed`, a typing mark as `typing` and a presence as `presence` (「Typing and
   presence」 below), and what `POST /events` says: `message.created`, `briefing.created` or `avatars.changed`.
+- **`loop` says a supervisor's loop runs**, one event a room and supervisor, with no id and standing for a screen
+  opened late: `chatId`, `messageId` null, `speaker` `{id: null, name}`, `on`, `since` and `movedAt` in epoch
+  milliseconds; `here`, true where all the loop works on is this room's; `alone`, true where the room holds the
+  supervisor and the person it serves and no one else; `state`, one of `thinking`, `writing`, `command`,
+  `reading`, `editing`, `searching`, `web`, `tool` and `working`; `tokens`, what the loop wrote; and `work`,
+  `{said: string | null, tools: [{name, text, state}]}`, only where `here` or `alone` is true and there is
+  something to show, `state` null while a call runs (`docs/receiver.md`, 「The event stream」). A reader that does
+  not read `alone` takes it as false.
 - **A round's events name whose round it is.** Every event a conversation tells of its room's round — `run-started`,
   `run-progress`, `sent`, `run-failed` and `waited` among them — and the round as the picture holds it
   carry `speaker`, `{id, name}`: `name` is the registration name of the agent whose round it is, the default
@@ -890,13 +963,14 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   agent — or null where the room gives it none. The speaker is read as each round begins, so an event told of a
   room no round has begun in yet carries none.
 - **A round ends as one of `sent`, `skipped`, `waited`, `run-stopped`, `run-failed` or `run-cut`.** `run-cut` is a
-  round the agency's restart or the rest cut before it ended, which the room's next round continues
+  round whose send the agency lost or the rest cut before it ended, which the room's next round continues
   (`docs/bmo-window.md`, 「Quiet instruction」); it carries `cut`, `agency` or `rest`, and `detail`, what the round
   read of it. `run-failed` is a round that broke.
 - **`run-progress` carries the working round's picture** as `progress`, with `chatId` and `messageId`, sent only
   where the picture changed (`docs/receiver.md`, 「The event stream」): its
   `phase`, `tool`, token counts and `spent`, its last `actions` with `droppedActions` and `droppedContext`, and
-  `said`, the round's last three progress lines, oldest first, each `{text, before}` — the words it wrote and then
+  `said`, the round's one progress line — `[{text, before}]` while the round stands at a step and `[]` where it
+  stands at none, the line ending with the call it led — the words it wrote and then
   went on working, run into one line and cut at 240 characters, never its answer
   (`docs/receiver.md`, 「The event stream」) — and `thinking`, the last thinking block the run wrote, cut at the
   policy's ceiling, on a round working in the owner's private chat and null on every other
@@ -936,9 +1010,50 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 
 - **The points** are `room-title` (the room's title, or null), `typed-line` (the context a typed line goes on
   with, or null) and `road-verbs` (the verbs the road performs).
-- **The warmer's ping** is the one route outside the bearer check; the token stands in the URL the receiver
+- **The warmer's ping** is one of the routes outside the bearer check, with the federation's; the token stands in the URL the receiver
   registered. Its body is the warmer's own published body, `kind` among it optional, and a `skipped` answer
   carries its code (`docs/codes.md`, 「SkipReason」), which the warmer requires of every skip.
+
+## Federation
+
+What another server of a federated room reaches (`docs/federation.md`). These stand outside the bearer check: each
+but the first is answered only to a request signed with the asking server's key, and a server with no address
+answers `federation-off`.
+
+| Route | Takes | Answers |
+|---|---|---|
+| `GET /federation/v1/server` | | this server's signed key document |
+| `PUT /federation/v1/events` | `events` | `kept`, how many were new and truly signed |
+| `POST /federation/v1/rooms/{room}/missing` | `have`, the newest events the asker holds | `events` not among or before them, oldest first, and `more` |
+| `POST /federation/v1/rooms/{room}/join` | `token`, or `join`, the signed join event | `prev` and `depth` the join follows, or the room's `events` |
+| `GET /federation/v1/media/{hash}` | | the encrypted file's bytes |
+
+A person's own federated rooms are made and come into behind the bearer, under the console relay's credential or
+a key that holds a person's words, the `account` named being the one `Owner-Key` names.
+
+| Route | Takes | Answers |
+|---|---|---|
+| `POST /federation/rooms` | `account`, `title` | `room`, the new room with the account its owner |
+| `POST /federation/joins` | `account`, `code` | `room`, the room the code names, joined |
+| `POST /rooms/{roomId}/federation/invites` | `by`, and `grants`, `hours` (24, at most 720) where given | `code`, `tokenId` and `expiresAt` |
+
+A federated room's members and rights are read and changed under `/rooms/{roomId}/federation`. A change names
+who makes it, as `by` or `Owner-Key`, is judged by the room's rules before it is signed and answers 204; a member
+is named by its user id. An account taken out of the room (`DELETE /rooms/{roomId}/accounts/{account}`) leaves
+it for every server; the owner cannot be taken out.
+
+| Route under `/rooms/{roomId}/federation` | Takes | Does or answers |
+|---|---|---|
+| `GET` | | `room`, `server`, `owner`, `admins`, `members` (`user`, `name`, `server`, `sponsor`, `grants`, `permissions`), `settings`, `transfer`, `succession` (`claims`, `open`, `votes`, `voters`), `servers`, `behind` |
+| `PUT /settings` | the settings to change | changes them; those of succession and history by the owner alone |
+| `PUT`, `DELETE /admins/{user}` | | appoints or dismisses an admin |
+| `PUT /grants/{user}` | `permissions` | the member holds those from now on |
+| `POST /kicks` | `user` | puts the member out |
+| `POST /leave` | | leaves |
+| `DELETE /invites/{tokenId}` | | takes the code back, for its issuer, the owner or an admin |
+| `POST /ownership` | `to` | offers the ownership |
+| `POST /ownership/accept` | | takes it up |
+| `POST /votes` | `candidate` | votes in an open succession |
 
 ## The voice briefing
 
@@ -957,7 +1072,8 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   as it stands there, whichever way `on` stands. It answers at once with the engine's `briefingId` and `making`
   while the engine speaks it, or `ready` once it can be heard; no round writes a script. It is refused 409
   `voiceless` where the line's agent has no voice, 404 `not-found` where the message is no agent's line with
-  words, and 502 `unreachable` where no voice engine is configured or the engine did not answer. The sound is
+  words, 502 `unreachable` where no voice engine is configured or the engine did not answer, and 502 `untranslated`
+  where the line could not be put into the agent's briefing language. The sound is
   the engine's: the console reads it there by the briefing's id. Making one writes a briefing the engine keeps
   for the room in the line's room, so another account's ask in a private room is refused 403 `private-room`.
 
@@ -983,7 +1099,7 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   did not send is waited for: the receiver waits for that send's end on the agency's event stream and asks again,
   however long it takes. The handoff send answers `room`, carrying its block, and where none is named the
   room of a room's own session, else the agent's own room or the private room of the account owning it. `reason` names why a fresh session is coming, for the receiver's journal.
-- **`clean: true` starts the fresh session clean.** The standing session is asked one send, marked `CLEAN CLOSE.`,
+- **`clean: true` starts the fresh session clean.** The standing session is asked one send, the line `clean close`,
   in which it consolidates its brain and tells the brain it folds exactly as the handoff send does, and writes
   no handoff file and nothing else; it writes no owed situation note either. Nothing is kept for the fresh
   session: a note kept for it before is let go, and its first send opens on no handoff, no transcript and no word
@@ -1070,18 +1186,6 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 |---|---|---|
 | `GET /rounds/openings` | `room`, `rounds` (comma-separated; a round is named by the number its room had then) | a page of `{round, instructions}`, each instruction `id`, `sort`, `summary`, `createdAt` |
 | `GET /rounds/openings/{instructionId}` | `room` | `id`, `text`: one quiet instruction whole |
-| `GET /rounds/pipeline` | `room`, `rounds` (comma-separated), `limit` | a page of `{round, rows}`, each row a `PipelineRound` |
-
-- **A `PipelineRound`** is one send of a round, or its end (`docs/instruction.md`, 「The round log」):
-  `id`, `agentName`, `number` (from 1: the round's own send, then its end), `question` (the row's name: `message`
-  for the round's own send, empty for its end), `kind` (`round` or `end`), `answerChars`, `changed`, `outcome`
-  (`answered` or `failed` for the send, `message` for the end), `detail` (or null: a send that failed says there why
-  its run failed, `none given` where nothing was named), `answer` (or null: the text the send ended on, which no room
-  reads), `ms`, `at` and `reads`: on the end, what the round read from the brain, each `path`, `holds` (or null) and
-  `how` (`attached`, `held` or `read`; `docs/instruction.md`, 「The round log」), and empty on every other row;
-  `session` and `loaded`: on the end, the agency session the round's send ran on (or null) and how many pieces that
-  session's earlier rounds in the room read in full (`docs/instruction.md`, 「The round log」), and null on every
-  other row; `versions`, always empty. The rows of a round stand in the order they were written.
 
 ## Supervisors
 
@@ -1091,7 +1195,10 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 | `DELETE /supervisors/{supervisorName}` | `by`, `forgetBrain`, `force` | 204; `unknown-supervisor` (404), `seeded` (409), `default-answerer` (409), `running` (409), `action` (400) |
 | `POST /supervisors/{supervisorName}/resets` | `conversation`, `person`, `dryRun`, `by` | the agency's answer to the reset as it came; `unknown-supervisor` (404) |
 | `GET /supervisors/{supervisorName}/rooms` | | a page of `SupervisorRoom` (`id`, `title`, `named`, `alone`): the rooms it answers |
-| `GET /acting-account` | `supervisor`, the agent | `supervisor`, `account`, the account the agent's verbs act as, `administrator`, whether the relation store names that account a platform administrator, `personalRound`, whether the round that agent carries now answers that account's own words and nobody else's, and `folders`, the folders that are that account's own ground on this machine; `unknown-supervisor` (404), `no-agent` (409), `units-supervisor` (409), `no-owner-account` (409) |
+| `GET /supervisors/{supervisorName}/watches` | `chat` (optional), one room's alone | a page of `AnswerWatch` (`id`, `agent`, `chat`, `person`, `asked`, `awaited`, `why`, `then`, `madeAt`): the supervisor's standing answer watches, oldest first |
+| `POST /supervisors/{supervisorName}/watches` | `chat`, `person`, the sender the awaited person's lines stand under, `asked`, `awaited`, `why` and `then`, none blank | 201, the `AnswerWatch`; `not-found` (404) for a room the receiver does not hold (`docs/wake.md`, 「Who reaches the session」) |
+| `DELETE /supervisors/{supervisorName}/watches/{watchId}` | | `closed`, true; `not-found` (404) where the supervisor keeps no watch of that number |
+| `GET /acting-account` | `supervisor`, the agent; `room` (optional), the room the call comes from | `supervisor`, `account`, the account the agent's verbs act as, `administrator`, whether the relation store names that account a platform administrator, `personalRound`, whether the round that agent carries now answers that account's own words and nobody else's, false where the room named is not the one a supervisor of one room is held to, `room`, the one room a supervisor of one room is held to and absent otherwise, and `folders`, the folders that are that account's own ground on this machine; `unknown-supervisor` (404), `no-agent` (409), `units-supervisor` (409), `no-owner-account` (409) |
 | `GET /acting-ground` | `supervisor`, the agent | `supervisor`, `subject`, the relation store's subject the agent's ground is judged as (`user:<account>` or `unit:<unit>`), `account` and `unit`, the one of them it acts as and null for the other, and `folders`, that ground's folders on this machine; `unknown-supervisor` (404), `no-agent` (409), `no-owner-account` (409) |
 | `GET /default-answerer` | | `supervisor`, the platform's own BMO, the agent the configuration names |
 
@@ -1122,6 +1229,13 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   the caller sets. A supervisor the agency does not register is
   refused 404 `unknown-supervisor`. The agent verbs act as the account the route answers on every route they ask
   (`docs/verbs.md`).
+- **A supervisor of one room** (the agency's `boundRoom`) is held to that room everywhere the receiver answers for
+  it (`docs/wake.md`, 「A supervisor of one room」). `GET /acting-account` answers its `room`, which it leaves out for any
+  other agent, `administrator` false whatever its owner is, and in `folders` that room's three alone, which
+  `GET /acting-ground` and the reach of a path answer too. It reads no other room's messages. Seating it in another
+  room or in a new one, a watch on another room, an instruction naming another room and an answer asked back from
+  its room to another are refused `room-bound` (409), and its send to another room answers the same refusal in
+  words. Its removal takes its rows of rooms turned off, windows and watches with it.
 - **The folders that are an account's own ground** (`folders`) are answered for every account, a platform
   administrator's as any other's. They are what the agency answers of the account, its isolation home and the work folder of every
   agent whose owner account it is (its `GET /person-ground/{ownerAccount}`), and beside them the three folders of
@@ -1142,6 +1256,9 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
 - **`personalRound` says whether the round a supervisor carries now answers one person's own words,** the ground a
   tool of that person's own data acts on. It is read off the round the receiver is carrying for the named supervisor
   at the moment it answers.
+  - A call naming its `room` is judged by the rounds carried in that room alone: true where there is at least one
+    and every one of them is the account's own, whatever other rooms carry and whatever is typed into the program.
+    A call naming none is judged by every round the supervisor carries, as below.
   - Where the round holds people's words, it is that account's own only where every one of them is of that person, by
     whichever of his sender numbers the web unit links to the account, in a private room and in a group alike. A
     speaker the web unit links to no account is somebody else, and a web unit answering nothing links nothing. A
@@ -1166,8 +1283,10 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   supervisor carries a round at the same time; a round the receiver carries into the same program must be that
   account's own as well. A typist the agency names no account for opens nothing, and an agency that does not
   answer reads as no typed line.
-- **A round the receiver does not carry answers false:** a handoff, a consolidation, the warmer's touch, a voice
-  briefing, a situation note written on its own and a line read aloud. A supervisor carrying no round now, typed or
+- **The session's own sends are recorded only from the words pushed into them:** a consolidation, the warmer's
+  touch and a situation note's send answer false until a push puts words in, and from then on hold the record those
+  words make in their room, judged as a round's is.
+- **A round the receiver does not carry answers false:** a handoff, a voice briefing and a line read aloud. A supervisor carrying no round now, typed or
   carried, answers false, and so does the same supervisor to another receiver process than the one carrying the
   round, which holds no record of it.
 - **Every answer carries `personalRound`,** and every supervisor is judged the same way for the account it acts
@@ -1204,8 +1323,8 @@ What becomes of the two rooms is `docs/receiver.md`, 「A room given another num
   does not hold (`GET /repositories`) is refused as `repository` before anything is written.
 - **Removing a supervisor asks the agency for its half and takes the receiver's.** Before it asks the agency
   anything, the receiver reads the supervisor (`GET /supervisors/{supervisorName}`): one the agency does not
-  register is refused `unknown-supervisor`, one the deployment seeds `seeded` with its `label`, and the one the
-  default answerer setting names `default-answerer` with its `label`. It then asks the agency's
+  register is refused `unknown-supervisor`, one the deployment seeds `seeded` with its `label`, and the
+  platform's own BMO, the agent the configuration names, `default-answerer` with its `label`. It then asks the agency's
   `DELETE /supervisors/{supervisorName}` with `rooms`, every room that names it, read there as rooms it shares so
   each keeps its record, and `forgetBrain` and `force` as the console gave them; the agency's `running` comes back
   as `running` with the `label`. Once the agency has taken its half, the receiver lets go of every number it gave
@@ -1256,10 +1375,10 @@ and in this repository's delivery report.
 | Unit | What the receiver reaches it for |
 |---|---|
 | the agency | supervisors, roles and repositories, sessions and their sends, events and hooks, the rest and whether a supervisor's road answers through it, a room's holdings, the supervisors added and removed, a supervisor's reset, a run's log, a room forgotten, a session's loaded documents, the deployment's documents |
-| bmo-job | a room's holdings, the questions the owner answers in his chat, the items a round filed, the queue moved |
-| the gate | a round's reference, the brain's index, a room's judgements, a new supervisor's gate options |
-| the brain | the agent's brain, whether a consolidation is due for a round, a session's fold reported |
-| the web unit | the account model: a sender's user, a user's senders, a fixed line rendered |
+| bmo-job | the questions the owner answers in his chat, the queue moved |
+| the gate | the brain's index, a room's judgements, a new supervisor's gate options |
+| the brain | the agent's brain, a session's fold reported |
+| the web unit | a sender's user, a user's senders, a fixed line rendered |
 | the cache warmer | the consumer and its one target, the chat touch |
 | each chat service | every provider route of the protocol, through `bmo-chat-client`, its avatar routes among them for the profile pictures the receiver keeps and serves |
 
